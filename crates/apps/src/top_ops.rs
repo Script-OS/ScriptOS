@@ -19,9 +19,9 @@ use crate::cmd::{
 use crate::line_edit::Esc;
 use core::cell::UnsafeCell;
 use shared::{
-    Error, Message, WS_OP_CHAN_METRICS, WS_OP_FREEZE, WS_OP_LIST, WS_OP_STATUS, WS_OP_THAW,
-    WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING, WS_STATUS_FLAG_DAEMON,
-    WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
+    Error, Message, WS_OP_CHAN_METRICS, WS_OP_FREEZE, WS_OP_LIST, WS_OP_SCHED_INFO, WS_OP_STATUS,
+    WS_OP_THAW, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING,
+    WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
 };
 use sos_services::ansi_fb::{Color, FrameBuffer, Rect, DEFAULT_COLS, DEFAULT_ROWS};
 use sos_services::bin_protocol::BIN_APPS;
@@ -37,8 +37,8 @@ use sos_services::syscall;
 const TICKS_PER_MS: u64 = 10_000;
 /// 交互等待轮询步长（10 ms @ 10 MHz；交由内核 `wfi` 休眠，保证低空闲 CPU 与瞬时按键响应）。
 const POLL_STEP_TICKS: u64 = 100_000;
-/// 进程采样表最大槽位数（PID 1..16）。
-const MAX_PROC_SAMPLES: usize = 15;
+/// 进程采样表最大槽位数（PID 1..MAX_PROCS）。
+const MAX_PROC_SAMPLES: usize = shared::MAX_PROCS - 1;
 /// Workspace 最大槽位数（ws 0..8）。
 const MAX_WS_SAMPLES: usize = 8;
 /// Workspaces 面板可见行数（rows 5..=8）。
@@ -73,6 +73,7 @@ const EMPTY_PROC_ROW: ProcRow = ProcRow {
         cap_denials: 0,
         mapped_pages: 0,
         state: 0,
+        weight: 0,
     },
     delta_sys: 0,
 };
@@ -89,9 +90,9 @@ struct PrevSnapshot {
     prev_ticks: u64,
     prev_ws_slices: [u64; MAX_WS_SAMPLES],
     prev_ws_seen: [bool; MAX_WS_SAMPLES],
-    prev_proc_sys: [u32; 16],
-    prev_proc_ipc: [u32; 16],
-    prev_proc_seen: [bool; 16],
+    prev_proc_sys: [u32; shared::MAX_PROCS],
+    prev_proc_ipc: [u32; shared::MAX_PROCS],
+    prev_proc_seen: [bool; shared::MAX_PROCS],
 }
 
 impl PrevSnapshot {
@@ -100,9 +101,9 @@ impl PrevSnapshot {
         prev_ticks: 0,
         prev_ws_slices: [0; MAX_WS_SAMPLES],
         prev_ws_seen: [false; MAX_WS_SAMPLES],
-        prev_proc_sys: [0; 16],
-        prev_proc_ipc: [0; 16],
-        prev_proc_seen: [false; 16],
+        prev_proc_sys: [0; shared::MAX_PROCS],
+        prev_proc_ipc: [0; shared::MAX_PROCS],
+        prev_proc_seen: [false; shared::MAX_PROCS],
     };
 }
 
@@ -269,7 +270,8 @@ fn proc_name(pid: usize, e_pid: usize, e_tag: u32, j_pid: usize, j_tag: u32) -> 
         5 => "service-blk",
         6 => "service-vfs",
         7 => "service-assembler",
-        8 => "shell",
+        8 => "service-net",
+        9 => "shell",
         p if p == e_pid && e_pid != 0 => tag_name(e_tag),
         p if p == j_pid && j_pid != 0 => tag_name(j_tag),
         _ => "app",
@@ -285,7 +287,8 @@ struct WsRow {
     daemon: bool,
     interactive: bool,
     foreground: bool,
-    hart: usize,
+    eff_weight: u32,
+    hart: Option<usize>,
     slices: u64,
     delta_slices: u64,
 }
@@ -298,7 +301,8 @@ const EMPTY_WS_ROW: WsRow = WsRow {
     daemon: false,
     interactive: false,
     foreground: false,
-    hart: 0,
+    eff_weight: 0,
+    hart: None,
     slices: 0,
     delta_slices: 0,
 };
@@ -442,17 +446,27 @@ fn compose_dashboard(
             let interactive = (sdata & WS_STATUS_FLAG_INTERACTIVE) != 0;
             let foreground = (sdata & WS_STATUS_FLAG_FOREGROUND) != 0;
             let (merr, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
-            let (slices, last_hart) = if merr == Error::Success {
-                (((m2 >> 32) & 0xFFFF) as u64, ((m2 >> 48) & 0xFF))
+            let slices = if merr == Error::Success {
+                ((m2 >> 32) & 0xFFFF) as u64
             } else {
-                (0, if interactive { 0 } else { 1 })
-            };
-            let hart = if slices > 0 {
-                last_hart
-            } else if interactive {
                 0
+            };
+            let (ierr, sinfo) = syscall::workspace(WS_OP_SCHED_INFO as usize, id, 0);
+            let (eff_weight, hart) = if ierr == Error::Success {
+                let eff = ((sinfo >> 16) & 0xffff) as u32;
+                let raw_h = (sinfo >> 32) & 0xff;
+                (eff, (raw_h < 0xff).then_some(raw_h))
             } else {
-                1
+                (
+                    if foreground {
+                        400
+                    } else if interactive {
+                        100
+                    } else {
+                        50
+                    },
+                    None,
+                )
             };
             let delta_slices = if snap.initialized && snap.prev_ws_seen[id] {
                 if slices >= snap.prev_ws_slices[id] {
@@ -481,6 +495,7 @@ fn compose_dashboard(
                 daemon,
                 interactive,
                 foreground,
+                eff_weight,
                 hart,
                 slices,
                 delta_slices,
@@ -554,7 +569,7 @@ fn compose_dashboard(
         2,
         4,
         76,
-        b"WS       TYPE  STATE HART SLICES   +SLICE  ACTIVITY",
+        b"WS       TYPE  STATE WT    H  SLICES  +SLICE  ACTIVITY",
         Color::Yellow,
         Color::Default,
         true,
@@ -609,21 +624,38 @@ fn compose_dashboard(
             is_self || is_sel,
         );
 
-        let mut hart_s = LineBuf::<6>::new();
-        hart_s.push_str("h");
-        hart_s.push_dec(w.hart as u64);
-        fb.draw_text(23, y, 4, hart_s.as_bytes(), Color::White, Color::Default, false);
+        let mut wt_s = LineBuf::<6>::new();
+        wt_s.push_dec(w.eff_weight as u64);
+        fb.draw_text(
+            23,
+            y,
+            5,
+            wt_s.as_bytes(),
+            if w.foreground { Color::Cyan } else { Color::White },
+            Color::Default,
+            w.foreground,
+        );
 
-        let mut sl_s = LineBuf::<10>::new();
+        let mut hart_s = LineBuf::<4>::new();
+        match w.hart {
+            Some(h) => {
+                hart_s.push_str("h");
+                hart_s.push_dec(h as u64);
+            }
+            None => hart_s.push_str("-"),
+        }
+        fb.draw_text(29, y, 2, hart_s.as_bytes(), Color::White, Color::Default, false);
+
+        let mut sl_s = LineBuf::<8>::new();
         sl_s.push_dec(w.slices);
-        fb.draw_text(28, y, 8, sl_s.as_bytes(), Color::White, Color::Default, false);
+        fb.draw_text(32, y, 7, sl_s.as_bytes(), Color::White, Color::Default, false);
 
-        let mut ds_s = LineBuf::<10>::new();
+        let mut ds_s = LineBuf::<8>::new();
         ds_s.push_str("+");
         ds_s.push_dec(w.delta_slices);
         let ds_active = w.delta_slices > 0;
         fb.draw_text(
-            37,
+            40,
             y,
             7,
             ds_s.as_bytes(),
@@ -637,7 +669,7 @@ fn compose_dashboard(
         } else {
             (w.slices as usize, max_slices as usize)
         };
-        fb.draw_bar(45, y, 32, bar_val, bar_max, color, Color::Default);
+        fb.draw_bar(48, y, 29, bar_val, bar_max, color, Color::Default);
     }
 
     // 3. 进程 S3 遥测面板（行 10..=22）
@@ -672,9 +704,9 @@ fn compose_dashboard(
     }; MAX_PROC_SAMPLES];
     let mut pn = 0usize;
     let mut max_pages = 32usize;
-    let mut proc_seen_now = [false; 16];
+    let mut proc_seen_now = [false; shared::MAX_PROCS];
 
-    for pid in 1..16usize {
+    for pid in 1..shared::MAX_PROCS {
         if pn >= MAX_PROC_SAMPLES {
             break;
         }

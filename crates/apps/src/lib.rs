@@ -610,6 +610,123 @@ pub mod cmd {
         }
     }
 
+    /// F5：解析 `caps supervise-fault <svc>` 受监督系统服务标识，返回 `(pid, canonical_name)`（host 可测）。
+    pub fn parse_supervised_service(name: &str) -> Option<(usize, &'static str)> {
+        match name {
+            "reg" | "ipc-reg" | "service-ipc-reg" => Some((3, "service-ipc-reg")),
+            "store" | "service-store" => Some((4, "service-store")),
+            "blk" | "service-blk" => Some((5, "service-blk")),
+            "vfs" | "service-vfs" => Some((6, "service-vfs")),
+            "asm" | "assembler" | "service-assembler" => Some((7, "service-assembler")),
+            "net" | "service-net" => Some((8, "service-net")),
+            _ => None,
+        }
+    }
+
+    /// L2/UDP 跨 QEMU Lore 增量 CAS 同步以太网协议常量与帧编解码器（`ETHERTYPE_LORE_SYNC = 0x88B6`，host 可测）。
+    pub const NET_SYNC_ETHERTYPE: u16 = 0x88B6;
+    pub const NET_SYNC_MAGIC: [u8; 4] = *b"LSNC";
+    pub const NET_SYNC_PKT_HELLO: u8 = 1;
+    pub const NET_SYNC_PKT_DATA: u8 = 2;
+    pub const NET_SYNC_PKT_ACK: u8 = 3;
+    pub const NET_SYNC_ROLE_SERVER: u8 = 1;
+    pub const NET_SYNC_ROLE_CLIENT: u8 = 2;
+    pub const NET_SYNC_HDR_LEN: usize = 26;
+    pub const NET_SYNC_FRAME_LEN: usize = 64;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct NetSyncPacket {
+        pub pkt_kind: u8,
+        pub sender_role: u8,
+        pub chan_msg_kind: u8,
+        pub subframe_len: u8,
+        pub seq: u16,
+        pub session_id: u16,
+        pub subframe: [u8; 32],
+    }
+
+    /// 将单个 `chan_frame`（或握手/确认包）封装为 64B 标准最小 L2 以太网广播帧。
+    pub fn encode_net_sync_frame(
+        pkt_kind: u8,
+        sender_role: u8,
+        chan_msg_kind: u8,
+        seq: u16,
+        session_id: u16,
+        subframe: &[u8],
+        out: &mut [u8; NET_SYNC_FRAME_LEN],
+    ) -> Option<usize> {
+        if !matches!(pkt_kind, NET_SYNC_PKT_HELLO | NET_SYNC_PKT_DATA | NET_SYNC_PKT_ACK)
+            || !matches!(sender_role, NET_SYNC_ROLE_SERVER | NET_SYNC_ROLE_CLIENT)
+            || session_id == 0
+        {
+            return None;
+        }
+        if pkt_kind == NET_SYNC_PKT_DATA {
+            if subframe.is_empty() || subframe.len() > 32 {
+                return None;
+            }
+        } else if !subframe.is_empty() {
+            return None;
+        }
+        out.fill(0);
+        out[0..6].fill(0xFF);
+        out[6..12].copy_from_slice(&[0x02, b'S', b'O', b'S', sender_role, 0x01]);
+        out[12..14].copy_from_slice(&NET_SYNC_ETHERTYPE.to_be_bytes());
+        out[14..18].copy_from_slice(&NET_SYNC_MAGIC);
+        out[18] = pkt_kind;
+        out[19] = sender_role;
+        out[20] = chan_msg_kind;
+        out[21] = subframe.len() as u8;
+        out[22..24].copy_from_slice(&seq.to_le_bytes());
+        out[24..26].copy_from_slice(&session_id.to_le_bytes());
+        if !subframe.is_empty() {
+            out[NET_SYNC_HDR_LEN..NET_SYNC_HDR_LEN + subframe.len()].copy_from_slice(subframe);
+        }
+        Some(NET_SYNC_FRAME_LEN)
+    }
+
+    /// 解码收到的 L2 以太网帧；非 `0x88B6`/`LSNC` 或几何越界返回 `None`。
+    pub fn decode_net_sync_frame(raw: &[u8]) -> Option<NetSyncPacket> {
+        if raw.len() < NET_SYNC_HDR_LEN {
+            return None;
+        }
+        if raw[12..14] != NET_SYNC_ETHERTYPE.to_be_bytes() || raw[14..18] != NET_SYNC_MAGIC {
+            return None;
+        }
+        let pkt_kind = raw[18];
+        let sender_role = raw[19];
+        let chan_msg_kind = raw[20];
+        let subframe_len = raw[21] as usize;
+        let seq = u16::from_le_bytes([raw[22], raw[23]]);
+        let session_id = u16::from_le_bytes([raw[24], raw[25]]);
+        if !matches!(pkt_kind, NET_SYNC_PKT_HELLO | NET_SYNC_PKT_DATA | NET_SYNC_PKT_ACK)
+            || !matches!(sender_role, NET_SYNC_ROLE_SERVER | NET_SYNC_ROLE_CLIENT)
+            || session_id == 0
+            || subframe_len > 32
+            || NET_SYNC_HDR_LEN + subframe_len > raw.len()
+        {
+            return None;
+        }
+        if pkt_kind == NET_SYNC_PKT_DATA && subframe_len == 0 {
+            return None;
+        }
+        if pkt_kind != NET_SYNC_PKT_DATA && subframe_len != 0 {
+            return None;
+        }
+        let mut subframe = [0u8; 32];
+        subframe[..subframe_len]
+            .copy_from_slice(&raw[NET_SYNC_HDR_LEN..NET_SYNC_HDR_LEN + subframe_len]);
+        Some(NetSyncPacket {
+            pkt_kind,
+            sender_role,
+            chan_msg_kind,
+            subframe_len: subframe_len as u8,
+            seq,
+            session_id,
+            subframe,
+        })
+    }
+
     /// 判断参数是否为统一帮助标志（`help` / `-h` / `--help`，供多子命令工具使用）。
     pub fn is_help_flag(s: &str) -> bool {
         matches!(s, "help" | "-h" | "--help")
@@ -676,6 +793,28 @@ pub mod cmd {
         }
     }
 
+    /// 解析 `ws attention <id|name> <high|normal|low|1..10000>` 权重参数（host 可测）。
+    pub fn parse_ws_attention(s: &str) -> Option<usize> {
+        match s {
+            "high" => Some(400),
+            "normal" => Some(100),
+            "low" => Some(50),
+            _ => {
+                if s.is_empty() || s.len() > 5 {
+                    return None;
+                }
+                let mut acc = 0usize;
+                for b in s.bytes() {
+                    if !b.is_ascii_digit() {
+                        return None;
+                    }
+                    acc = acc.checked_mul(10)?.checked_add((b - b'0') as usize)?;
+                }
+                (1..=10_000).contains(&acc).then_some(acc)
+            }
+        }
+    }
+
     /// ws 子命令 → syscall 12 op 码（shared WS_OP_*；/bin/ws 用，host 可测）。
     /// 未知子命令 → None（结构化 usage，不猜测）。
     pub fn ws_sub_op(sub: &str) -> Option<u32> {
@@ -687,6 +826,7 @@ pub mod cmd {
             "restart" => Some(shared::WS_OP_RESTART),
             "switch" => Some(shared::WS_OP_SWITCH),
             "rename" => Some(shared::WS_OP_SET_NAME),
+            "attention" => Some(shared::WS_OP_SET_WEIGHT),
             "grow" => Some(shared::WS_OP_GROW),
             "quota" => Some(shared::WS_OP_QUOTA),
             "shrink" => Some(shared::WS_OP_SHRINK),
@@ -694,6 +834,7 @@ pub mod cmd {
             "thaw" => Some(shared::WS_OP_THAW),
             "daemon" => Some(shared::WS_OP_DAEMON),
             "logs" => Some(shared::WS_OP_VCON_DUMP),
+            "irqs" => Some(shared::WS_OP_SCHED_INFO),
             _ => None,
         }
     }
@@ -715,7 +856,7 @@ pub mod cmd {
     /// vfs 路径上限（与 service_shell PATH_MAX / vfs split_path 同值 128）。
     pub const SHELL_PATH_MAX: usize = 128;
 
-    /// REPL 分发分类（v1 内建 = cd/exit/help/about/feat/history；其余 PATH exec）。
+    /// REPL 分发分类（v1 内建 = cd/exit/help/about/feat/history/jobs/fg；其余 PATH exec）。
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum ShellCmd {
         Empty,
@@ -732,6 +873,8 @@ pub mod cmd {
         Unalias,
         Pkg,
         History,
+        Jobs,
+        Fg,
         Path,
     }
 
@@ -751,7 +894,112 @@ pub mod cmd {
         (b"unalias", ShellCmd::Unalias),
         (b"pkg", ShellCmd::Pkg),
         (b"history", ShellCmd::History),
+        (b"jobs", ShellCmd::Jobs),
+        (b"fg", ShellCmd::Fg),
     ];
+
+    /// `/bin/kill` 目标类型（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum KillTarget {
+        Pid(usize),
+        Job(u32),
+    }
+
+    /// `/bin/kill` 命令行解析结果（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum KillCmd {
+        Help,
+        Kill(KillTarget),
+    }
+
+    /// 解析 `/bin/kill <pid|%job>`（支持 `-h`/`--help`；拒绝空参数、多参数、`%0`、非数字，host 可测）。
+    pub fn parse_kill_args(args: &[&str]) -> Result<KillCmd, ()> {
+        match args {
+            ["-h"] | ["--help"] => Ok(KillCmd::Help),
+            [spec] => {
+                if let Some(rest) = spec.strip_prefix('%') {
+                    let id = parse_pos_u32(rest).ok_or(())?;
+                    Ok(KillCmd::Kill(KillTarget::Job(id)))
+                } else {
+                    let pid = parse_pid(spec).ok_or(())?;
+                    Ok(KillCmd::Kill(KillTarget::Pid(pid)))
+                }
+            }
+            _ => Err(()),
+        }
+    }
+
+    /// Shell `fg [job_id|%job_id]` 解析结果（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum FgCmd {
+        Help,
+        Latest,
+        Job(u32),
+    }
+
+    /// 解析 `fg [job | %job]` 参数（host 可测）。
+    pub fn parse_fg_arg(arg: &[u8]) -> Result<FgCmd, ()> {
+        let (first, rest) = split_cmd(arg);
+        if first.is_empty() {
+            return Ok(FgCmd::Latest);
+        }
+        if !rest.is_empty() {
+            return Err(());
+        }
+        if is_help_opt_bytes(first) {
+            return Ok(FgCmd::Help);
+        }
+        let s = core::str::from_utf8(first).map_err(|_| ())?;
+        let num = s.strip_prefix('%').unwrap_or(s);
+        let id = parse_pos_u32(num).ok_or(())?;
+        Ok(FgCmd::Job(id))
+    }
+
+    /// 解析 `jobs [-h|--help]` 参数（返回 `Ok(true)` 表示帮助，`Ok(false)` 表示列举，host 可测）。
+    pub fn parse_jobs_arg(arg: &[u8]) -> Result<bool, ()> {
+        let (first, rest) = split_cmd(arg);
+        if first.is_empty() {
+            return Ok(false);
+        }
+        if rest.is_empty() && is_help_opt_bytes(first) {
+            return Ok(true);
+        }
+        Err(())
+    }
+
+    /// 引号感知剥离行尾后台执行运算符 `&`（host 可测）：
+    /// - 引号内的 `&` 按字面保留，返回 `Some((trimmed, false))`；
+    /// - 合法尾部单 `&` 返回 `Some((cmd_without_amp, true))`；
+    /// - 孤立 `&` 或尾部 `&&` 返回 `None`（语法错误）。
+    pub fn split_background(line: &[u8]) -> Option<(&[u8], bool)> {
+        let trimmed = line.trim_ascii();
+        if trimmed.is_empty() {
+            return Some((trimmed, false));
+        }
+        let mut quote: Option<u8> = None;
+        let last_idx = trimmed.len() - 1;
+        for (i, &b) in trimmed.iter().enumerate() {
+            if i == last_idx && quote.is_none() && b == b'&' {
+                if last_idx > 0 && trimmed[last_idx - 1] == b'&' {
+                    return None;
+                }
+                let inner = trimmed[..last_idx].trim_ascii();
+                if inner.is_empty() || inner.ends_with(b"&") {
+                    return None;
+                }
+                return Some((inner, true));
+            }
+            match quote {
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                Some(q) if b == q => quote = None,
+                _ => {}
+            }
+        }
+        if quote.is_some() {
+            return None;
+        }
+        Some((trimmed, false))
+    }
 
     /// 按空格依次返回全部非空词。
     pub fn tokenize(line: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -905,6 +1153,7 @@ Workspaces & Monitor:
   ws <subcmd>         Manage interactive workspaces & compute workers
   top [-b|-n|-d]      Live 80x24 workspace & process telemetry monitor
   ps [ipc|stats]      List processes, IPC schemas, or kernel telemetry
+  kill <pid|%job>     Terminate a user process or background job
   dmesg [-c]          Print or clear boot, kernel & service log
   df / free / uptime  Show space table, MM memory pools, or system uptime
   uname [-a|-s|-r|-m] Print OS name, version, architecture, or full info
@@ -938,6 +1187,7 @@ Files & Text:
 
 Shell Builtins:
   cd [path | -]       Change dir (bare -> /data; '-' -> previous dir)
+  jobs / fg [job]     List background jobs or bring a job to foreground
   export / unset      Manage environment variables (printenv to inspect)
   alias / unalias     List, define, or remove service aliases (with call)
   history [-w|-c]     Show, save (/disk/.history), or clear history
@@ -945,7 +1195,8 @@ Shell Builtins:
   help / exit         Show this reference or shut down cleanly
 
 Shell Syntax & Hotkeys:
-  a | b | c | d       Up to 4-stage pipeline; < in, > trunc, >> append
+  a | b | c | d       Concurrent 4-stage streaming pipes; < in, > / >> out
+  cmd &               Launch command in background (weight 50; jobs / fg)
   a ; b / && / ||     Sequential (;) or conditional chaining; $VAR, $?
   Ctrl-] 0..7 / l     Global quick-switch to ws 0..7 or list workspaces
   Diagnostics:        blktest (RAM disk shared-block data plane self-test)
@@ -960,23 +1211,25 @@ ws - Manage ScriptOS workspaces
 Usage: ws <subcommand> [args...]
 
 Workspaces:
-  list                     List all workspaces (name, type, state, mem)
-  create [--compute] [nm]  Create interactive workspace (32 MiB, hart 0)
-                           Use --compute for a 2 MiB hart 1 worker
+  list                     List workspaces (weight, hart, mig, mem, slices)
+  create [--compute] [nm]  Create interactive workspace (32 MiB, SMP)
+                           Use --compute for a 2 MiB parallel compute worker
   rename <id|name> <new>   Rename workspace (1..16 chars [a-zA-Z0-9_-])
   switch <id|name>         Switch foreground shell to workspace
-  status <id|name>         Show detailed state, region & slice stats
+  status <id|name>         Show state, region, weight, hart & migration stats
   logs <id|name> [--clear] Inspect (or clear) buffered virtual console log
   restart <id|name>        Destroy and recreate workspace
   destroy <id|name>        Terminate background workspace & reclaim RAM
 
 Scheduling & Memory:
+  attention <id|name> <w>  Set weight (high=400|normal=100|low=50|1..10000)
   freeze <id|name>         Freeze background workspace (0% CPU)
   thaw <id|name>           Resume a frozen workspace
   daemon <id|name> on|off  Keep workspace running when backgrounded
   quota <id|name>          Show memory allocation of workspace
-  grow <id|name> <blocks>  Grow compute worker by N x 2 MiB blocks
-  shrink <id|name> <n>     Shrink compute worker by N x 2 MiB blocks
+  grow <id|name> <blocks>  Grow workspace RAM by N x 2 MiB blocks
+  shrink <id|name> <n>     Shrink workspace RAM by N x 2 MiB blocks
+  irqs                     Show PLIC UART0 RX hardware interrupt count
 
 Cross-Workspace IPC:
   send <id|name> <msg...>  Send up to 32-byte frame to workspace
@@ -992,7 +1245,8 @@ Examples:
   ws create dev            Create named interactive workspace 'dev'
   ws switch dev            Enter workspace 'dev' ([dev] / >)
   ws rename dev lab        Rename 'dev' to 'lab' ([lab] / >)
-  ws create --compute      Spawn a parallel hart 1 compute worker
+  ws attention 1 high      Boost workspace 1 attention weight to 400
+  ws create --compute      Spawn a symmetric SMP parallel compute worker
 ";
 
     /// `/bin/more` 80 列帮助菜单。
@@ -1287,9 +1541,10 @@ lore - WorkspaceOverlay, branches, trash & CAS sync
 Usage: lore <subcommand> [args...]
 
 Overlay & Branches:
-  status                        Show current branch, dirty count & spaces
+  status                        Show branch, dirty count, spaces & volume
   commit                        Flush dirty overlay entries to Lore CAS
   discard                       Drop uncommitted overlay entries in O(1)
+  gc                            Reclaim dead CAS blobs & compact arenas
   branches                      List active Lore branches
   checkout <branch>             Switch / to an existing branch
   merge <branch>                Merge <branch> into current (.lww LWW)
@@ -1312,6 +1567,8 @@ Sync, Archives & Shadows:
   sync import-delta <f> <br>    Verify & import CAS delta into branch
   sync serve-ws <ws> [br]       Serve incremental CAS delta over ws_chan
   sync pull-ws <ws> <br>        Pull incremental CAS delta over ws_chan
+  sync serve-net [br]           Serve incremental CAS delta over service-net
+  sync pull-net <br>            Pull incremental CAS delta over service-net
   archive export <dst> [branch] Export portable .sosa archive
   archive import <src> <branch> Verify & import .sosa archive
   shadow list|mount|drop        Manage read-only remote /shadow views
@@ -1347,6 +1604,7 @@ Templates & System Policy:
 
 Isolation Self-Tests:
   check-handle                  Verify ABA handles & kernel cap boundary
+  supervise-fault <svc>         Inject fault & verify supervision recovery
   system probe                  Run 6 adversarial SystemTicket checks
   probe-stack-grow              Test K2 on-demand elastic stack growth
   probe-stack-overflow          Trigger hardware guard page fault
@@ -1395,12 +1653,28 @@ Usage: ps [subcommand]
 Subcommands:
   (none)                   List active processes in this workspace
   ipc | -i                 Show IPC-Reg typed schemas & driver contracts
-  stats | -s [pid]         Show S3 kernel syscall/IPC/page/cap telemetry
+  stats | -s [pid]         Show S3 kernel syscall/IPC/page/cap/weight stats
 
 Examples:
   ps                       List running services and user processes
   ps ipc                   Inspect service opcodes and channel tags
-  ps stats 8               Show live telemetry for shell (pid 8)
+  ps stats 9               Show live telemetry for shell (pid 9)
+";
+
+    /// `/bin/kill` 80 列帮助菜单。
+    pub const KILL_HELP: &str = "\
+kill - Terminate a running user process or background job
+
+Usage: kill <pid | %job_id>
+
+Targets:
+  <pid>                    Terminate user process by PID (protected <= 9)
+  %<job_id>                Terminate background job by Shell job ID
+  -h | --help              Show this help message
+
+Examples:
+  kill 11                  Terminate user process pid 11
+  kill %1                  Terminate background job [1]
 ";
 
     /// Shell `pkg` 内建命令 80 列分组帮助菜单。
@@ -1441,19 +1715,19 @@ Examples:
 ";
 
     /// about 正文。
-    pub const ABOUT_BODY: &str = "ScriptOS - a RISC-V microkernel research OS (QEMU virt): HS hypervisor (hivebase) + VS kernel + userland service stack (pm/mm/ipc-reg/store/assembler/blk/vfs/shell) with capabilities, CoW-snapshot filesystem and dynamic workspaces\n";
+    pub const ABOUT_BODY: &str = "ScriptOS - a RISC-V microkernel research OS (QEMU virt): HS hypervisor (hivebase) + VS kernel + 4 KiB W^X PIE service supervision tree (pm/mm/ipc-reg/store/blk/vfs/assembler/net/shell) with capabilities, CoW-snapshot filesystem and dynamic workspaces\n";
     /// about 尾句（不指向 demo）。
     pub const ABOUT_TAIL: &str = "try 'help' (command groups) and 'feat' (feature list)\n";
     /// feat 各行（含 wc；尾句不指向 demo）。
     pub const FEAT_LINES: &[&str] = &[
         "ScriptOS features:\n",
         "  fs:      ls/cat/mkdir/rm/write/wc/head/tail/touch/cmp/blake3sum/find/cp/mv + snapshot/rollback + lore (lorefs CoW snapshots at /, tmpfs at /tmp)\n",
-        "  caps:    caps [pid] - per-process cap snapshots + timeboxed grants + vfs interception (CapDenied)\n",
+        "  caps:    caps [pid] - per-process cap snapshots + timeboxed grants + vfs interception + F5 service supervision\n",
         "  crash:   run crash - F1b death records, system survives (isolation)\n",
         "  blk:     blktest - RAM disk shared-block data plane\n",
         "  wasm:    wasm executor (env.* + optional WASI Preview 1)\n",
-        "  net:     on-demand network channel service (virtio/simulated unified interface)\n",
-        "  ws:      ws create [--compute] / list / switch / freeze / thaw / daemon / destroy\n",
+        "  net:     resident supervised network service (virtio/simulated + UDP Lore sync)\n",
+        "  ws:      ws create [--compute] / list / switch / grow / shrink / freeze / thaw / daemon / destroy\n",
         "try 'help' for the command list\n",
     ];
 
@@ -2267,7 +2541,7 @@ Examples:
             let mut pos = 0usize;
             while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
                 let tok = &tok_buf[..tn];
-                if idx + 1 == count && !tok.is_empty() {
+                if count >= 3 && idx + 1 == count && !tok.is_empty() {
                     let mut path = [0u8; SHELL_PATH_MAX];
                     let n = resolve_path(cwd, tok, &mut path);
                     if n > 0 {
@@ -3155,6 +3429,18 @@ pub mod client {
             let err = syscall::handle_send(slot, msg);
             if err != Error::InvalidPid {
                 return err;
+            }
+            let _ = syscall::handle_drop(slot);
+            let (merr, fresh) = syscall::handle_mint(fallback_pid, shared::HANDLE_RIGHT_SEND);
+            unsafe {
+                (&mut *SVC_HANDLES.0.get())[idx] =
+                    if merr == Error::Success { fresh } else { usize::MAX };
+            }
+            if merr == Error::Success {
+                let ferr = syscall::handle_send(fresh, msg);
+                if ferr != Error::InvalidPid {
+                    return ferr;
+                }
             }
         }
         syscall::ipc_send(fallback_pid, msg)

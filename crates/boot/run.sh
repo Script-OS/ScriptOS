@@ -61,16 +61,21 @@ if [ "$FW_ACTUAL_SHA256" != "$FW_EXPECTED_SHA256" ]; then
     exit 1
 fi
 
-echo "[1/3] 编译 HiveBase / sos-kernel / sos-services / apps / fatimg..."
+echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 45 PIE apps / fatimg..."
 (cd "${ROOT_DIR}/crates/boot" && cargo build --target riscv64gc-unknown-none-elf --release -q)
 (cd "${ROOT_DIR}/crates/sos-kernel" && cargo build --target riscv64gc-unknown-none-elf --release -q)
-(cd "${ROOT_DIR}/crates/sos-services" && cargo build --target riscv64gc-unknown-none-elf --release -q)
+(cd "${ROOT_DIR}/crates/sos-services" && cargo build --bin service-hello --target riscv64gc-unknown-none-elf --release -q)
 (
     cd "$ROOT_DIR"
+    for svc in service-pm service-mm service-ipc-reg service-store service-blk service-vfs service-assembler service-net service-exec; do
+        RUSTFLAGS="-C relocation-model=pic -C panic=abort -C opt-level=s" \
+            cargo rustc -q --config 'profile.release.lto="fat"' -p sos-services --bin "$svc" --release --target riscv64gc-unknown-none-elf -- \
+                -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=--strip-all
+    done
     for name in echo pwd sleep wc cat head tail grep sort uniq cut tr \
         clear touch mkdir blake3sum cp dd mv write test cmp rm ls find \
         netstat snapshot rollback lore ps caps ws blktest run shell top dmesg \
-        df which free uptime uname more edit; do
+        df which free uptime uname more edit kill; do
         RUSTFLAGS="-C relocation-model=pic -C panic=abort -C opt-level=s" \
             cargo rustc -q --config 'profile.release.lto="fat"' -p apps --features sos-app --bin "$name" --release --target riscv64gc-unknown-none-elf -- \
                 -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=--strip-all
@@ -91,9 +96,9 @@ echo "[1/3] 编译 HiveBase / sos-kernel / sos-services / apps / fatimg..."
         -C link-arg=-zstack-size=4096 -C link-arg=--strip-all \
         -o target/wasm32v1-none/release/examples/wasi_demo.wasm \
         crates/apps/examples/wasi_demo.rs
-    cargo build -q -p sos-services --features pkgimg --bin pkgimg --release
+    CC_FORCE_DISABLE=1 cargo build -q -p sos-services --features pkgimg --bin pkgimg --release
 )
-(cd "${ROOT_DIR}" && cargo build -p fs --features fatimg --bin fatimg --release -q)
+(cd "${ROOT_DIR}" && CC_FORCE_DISABLE=1 cargo build -p fs --features fatimg --bin fatimg --release -q)
 
 mkdir -p target
 
@@ -169,9 +174,18 @@ check_max_size() {
         exit 1
     fi
 }
+check_max_size "${REL_DIR}/sos-kernel" 2097153
 check_max_size "${REL_DIR}/service-hello" 32768
-check_max_size "${REL_DIR}/service-vfs" 524288
-check_max_size "${REL_DIR}/service-store" 524288
+for svc in service-pm service-mm service-ipc-reg service-store service-assembler service-blk service-vfs service-net service-exec; do
+    check_max_size "${REL_DIR}/${svc}" 524288
+done
+check_max_size "${REL_DIR}/shell" 98305
+for app in echo pwd sleep wc cat head tail grep sort uniq cut tr \
+    clear touch mkdir blake3sum cp dd mv write test cmp rm ls find \
+    netstat snapshot rollback lore ps caps ws blktest run top dmesg \
+    df which free uptime uname more edit kill; do
+    check_max_size "${REL_DIR}/${app}" 48641
+done
 
 FAT_ROOT="target/fat-root"
 rm -rf "$FAT_ROOT"
@@ -190,6 +204,15 @@ import sys
 
 def verify_commands(directory):
     for path in (
+        "svc/service-pm",
+        "svc/service-mm",
+        "svc/service-ipc-reg",
+        "svc/service-store",
+        "svc/service-blk",
+        "svc/service-vfs",
+        "svc/service-assembler",
+        "svc/service-net",
+        "svc/service-exec",
         "bin/echo",
         "bin/pwd",
         "bin/sleep",
@@ -234,6 +257,7 @@ def verify_commands(directory):
         "bin/uname",
         "bin/more",
         "bin/edit",
+        "bin/kill",
     ):
         image = (directory / Path(path).name).read_bytes()
         if image[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", image, 16) != (3, 243):
@@ -257,6 +281,8 @@ def verify_commands(directory):
 verify_commands(Path(sys.argv[1]))
 PYPIE
 "$ROOT_DIR/target/release/pkgimg" --system-bin "$REL_DIR" "$SYSTEM_IMAGE"
+"$ROOT_DIR/target/release/pkgimg" --boot-bundle "${REL_DIR}/service-pm" "${REL_DIR}/service-mm" target/boot-services.bin
+"$ROOT_DIR/target/release/pkgimg" --system-services "$REL_DIR" target/system-services.bin
 # 编译标准 RISC-V 64 位位置无关 ELF (ET_DYN PIE) 并连同 .wasm 模块放入 /disk，验证双轨透明执行与 4KiB W^X
 rustc --edition 2021 --target riscv64gc-unknown-none-elf \
     -C opt-level=s -C panic=abort -C relocation-model=pic \
@@ -751,7 +777,7 @@ head wc.sos >> /tmp/readers
 tail wc.sos >> /tmp/readers
 cmp /tmp/readers /disk/selected.bin && echo readers-cmp-ok
 cat input.bin | /disk/checksum.elf
-rm /tmp/.pipe
+test -f /tmp/.pipe || echo native-pipe-no-tmp
 export READTEST=start
 cat missing.bin > /tmp/readers || export READTEST=$READTEST-missing
 cmp /tmp/readers /disk/empty.bin && echo readers-empty-ok
@@ -811,6 +837,7 @@ dd if=/safe/key.txt of=/tmp/fu/x || echo dd-cap-ok
 blake3sum /tmp/fu/a
 blake3sum /tmp/fu/empty
 cat /tmp/fu/a | blake3sum
+test -f /tmp/.pipe || echo fu-pipe-notmp
 run /bin/blake3sum < /tmp/fu/a
 run /bin/blake3sum < /tmp/fu/empty
 blake3sum /safe/key.txt || echo b3-cap-ok
@@ -980,20 +1007,20 @@ caps system probe
 cp /disk/no-store.cap /tmp/no-store.cap
 caps template load /tmp/no-store.cap
 caps template apply no-store
-caps 9
+caps 10
 caps system set-user-caps 0x0f
 caps template apply readonly
-caps 9
+caps 10
 write /tmp/ro-denied2.txt nope || echo ro-beats-user-caps
 caps template apply standard
 caps system set-user-caps 0x02
-caps 9
+caps 10
 caps system set-user-caps 0x03
 caps template apply minimal
 ls /tmp || echo minimal-ls-denied
-caps 9
+caps 10
 caps template apply standard
-caps 9
+caps 10
 /disk/unsealed-caps.elf system set-max-safe-ttl 15000 || echo unsealed-sys-denied
 /disk/unsealed-caps.elf template apply readonly || echo unsealed-tmpl-denied
 rm /tmp/no-store.cap
@@ -1017,8 +1044,8 @@ call blk xdbg 1
 caps system set-experimental off
 caps system status
 call blk xdbg 1 || echo exp-relocked-ok
-/disk/unsealed-ps.elf stats 8 || echo unsealed-stats-denied
-ps stats 8
+/disk/unsealed-ps.elf stats 9 || echo unsealed-stats-denied
+ps stats 9
 ps stats
 SOS
     cat > "$FAT_ROOT/ws-lifecycle.sos" <<'SOS'
@@ -1184,6 +1211,135 @@ run /disk/wasi_demo.wasm write trash/ws-seed/data/x deny || echo wasi-erofs-bloc
 run /disk/wasi_demo.wasm exit 7 || echo wasi-exit-7
 rm /tmp/wasi-out.txt
 SOS
+    cat > "$FAT_ROOT/smp-gc.sos" <<'SOS'
+echo smp-gc-begin
+ws daemon 1 on
+ws attention 1 high
+ws status 1
+ws list
+ws attention 1 normal
+ws attention 1 150
+ws status 1
+ws attention 1 0 || echo att-zero-denied
+ws attention 1 10001 || echo att-over-denied
+ws create --compute
+ws send 2 smp4
+sleep 1
+ws recv
+ws status 0
+ws status 2
+ws list
+ws destroy 2
+ws attention 1 normal
+ws daemon 1 off
+ws freeze 1
+lore discard
+lore fork gc-dead
+lore checkout gc-dead
+write /data/gc-churn.txt churn-v1-alpha-0123456789abcdef
+lore commit
+write /data/gc-churn.txt churn-v2-beta-fedcba9876543210
+lore commit
+write /data/gc-churn.txt churn-v3-gamma-1122334455667788
+lore commit
+write /data/gc-churn.txt churn-v4-delta-8877665544332211
+lore commit
+lore checkout keep
+lore trash delete gc-dead
+lore trash purge gc-dead
+lore status
+df
+lore gc
+lore status
+df
+echo smp-gc-end
+SOS
+    cat > "$FAT_ROOT/f3-f4.sos" <<'SOS'
+echo f3-f4-begin
+ws irqs
+which jobs fg kill
+jobs --help
+fg --help
+kill --help
+jobs
+echo a | wc -c &
+echo bg-pipe-rc-$?
+cd / &
+echo bg-builtin-rc-$?
+sleep 2 &
+jobs
+ps stats
+fg %1
+echo fg-rc-$?
+jobs
+/disk/checksum.elf < /disk/frame.bin &
+wc -c < /disk/input.bin > /tmp/fg-in-len.txt
+fg
+cat /tmp/fg-in-len.txt
+rm /tmp/fg-in-len.txt
+sleep 30 &
+sleep 30 &
+jobs
+kill %1
+kill 11
+jobs
+jobs
+kill 1 || echo kill-pm-denied
+kill 9 || echo kill-shell-denied
+kill %9 || echo kill-nojob-ok
+cat /disk/input.bin | tr aA Aa | tr aA Aa | /disk/checksum.elf
+test -f /tmp/.pipe || echo stream4-no-tmp
+cat /disk/input.bin | head -c 32 | wc -c
+ps
+echo f3-f4-script-done
+SOS
+    cat > "$FAT_ROOT/f5.sos" <<'SOS'
+echo f5-begin
+free
+ws quota 0
+ws grow 0 4
+ws quota 0
+free
+ws shrink 0 4
+ws quota 0
+free
+/disk/unsealed-caps.elf supervise-fault vfs || echo unsealed-supervise-denied
+caps supervise-fault pm || echo root-supervise-rejected
+caps supervise-fault reg
+call reg look vfs
+ps ipc
+caps supervise-fault blk
+blktest
+caps supervise-fault store
+lore status
+write /data/f5-uncommitted.txt transient-overlay-draft
+write /tmp/f5-ephemeral.txt transient-tmpfs-draft
+caps supervise-fault vfs
+test -f /data/f5-uncommitted.txt || echo vfs-uncommitted-discarded-ok
+test -f /tmp/f5-ephemeral.txt || echo vfs-tmpfs-reset-ok
+cat /data/reboot.txt
+/pkg/sum < /disk/frame.bin
+caps supervise-fault asm
+run hello
+caps supervise-fault net
+netstat
+run net
+ps
+free
+echo f5-end
+SOS
+    cat > "$FAT_ROOT/expand-reboot.sos" <<'SOS'
+echo expand-reboot-begin
+lore status
+df
+lore gc
+lore status
+lore gc
+lore status
+df
+cat /data/reboot.txt
+echo expand-reboot-end
+SOS
     awk 'BEGIN { for (i = 1; i <= 30; i++) printf "line %02d payload\n", i }' > "$FAT_ROOT/long30.txt"
 fi
 MEDIA_DIR=target
@@ -1204,37 +1360,32 @@ if ! command -v qemu-system-riscv64 >/dev/null 2>&1; then
 fi
 
 run_qemu() {
+    NET_MAC_VAL="${NET_MAC:-52:54:00:12:34:56}"
+    if [ -n "${NET_UDP_LOCAL:-}" ] && [ -n "${NET_UDP_REMOTE:-}" ]; then
+        NETDEV_ARG="socket,id=n1,udp=127.0.0.1:${NET_UDP_REMOTE},localaddr=127.0.0.1:${NET_UDP_LOCAL}"
+    else
+        NETDEV_ARG="socket,id=n1,listen=:${NET_PORT}"
+    fi
     exec qemu-system-riscv64 \
         -M virt \
         -cpu rv64 \
-        -smp 2 \
+        -smp 4 \
         -m 512M \
         -nographic \
         -bios "$FW" \
         -kernel "${REL_DIR}/boot" \
         -device "loader,file=${REL_DIR}/sos-kernel,addr=0x85000000" \
-        -device "loader,file=${REL_DIR}/service-pm,addr=0x85400000" \
-        -device "loader,file=${REL_DIR}/service-mm,addr=0x85600000" \
-        -device "loader,file=${REL_DIR}/service-ipc-reg,addr=0x85800000" \
-        -device "loader,file=${REL_DIR}/service-store,addr=0x85A00000" \
-        -device "loader,file=${REL_DIR}/service-assembler,addr=0x85C00000" \
+        -device "loader,file=target/boot-services.bin,addr=0x85201000,force-raw=on" \
         -device "loader,file=target/sos-kernel-b.bin,addr=0x87000000" \
-        -device "loader,file=${REL_DIR}/service-pm,addr=0x87400000" \
-        -device "loader,file=${REL_DIR}/service-mm,addr=0x87600000" \
-        -device "loader,file=${REL_DIR}/service-ipc-reg,addr=0x87800000" \
-        -device "loader,file=${REL_DIR}/service-store,addr=0x87A00000" \
-        -device "loader,file=${REL_DIR}/service-assembler,addr=0x87C00000" \
+        -device "loader,file=target/boot-services.bin,addr=0x87201000,force-raw=on" \
         -device "loader,file=target/shared-cache.bin,addr=0x89000000" \
         -device "loader,file=$SYSTEM_IMAGE,addr=0x89020000,force-raw=on" \
-        -device "loader,file=${REL_DIR}/service-exec,addr=0x89200000" \
         -device "loader,file=target/wasm-app.wasm,addr=0x89400000" \
         -device "loader,file=target/packages.bin,addr=0x89600000,force-raw=on" \
         -device "loader,file=${REL_DIR}/service-hello,addr=0x89800000" \
-        -device "loader,file=${REL_DIR}/service-blk,addr=0x89A00000" \
-        -device "loader,file=${REL_DIR}/service-net,addr=0x89C00000" \
-        -device "loader,file=${REL_DIR}/service-vfs,addr=0x89E00000" \
-        -netdev "socket,id=n1,listen=:${NET_PORT}" \
-        -device virtio-net-device,netdev=n1,bus=virtio-mmio-bus.7 \
+        -device "loader,file=target/system-services.bin,addr=0x89A00000,force-raw=on" \
+        -netdev "$NETDEV_ARG" \
+        -device "virtio-net-device,netdev=n1,bus=virtio-mmio-bus.7,mac=${NET_MAC_VAL}" \
         -drive "if=none,file=$MEDIA_DIR/disk.img,format=raw,id=fat-a" \
         -device virtio-blk-device,drive=fat-a,bus=virtio-mmio-bus.3 \
         -drive "if=none,file=$MEDIA_DIR/lore-a.img,format=raw,cache=directsync,id=lore-a" \
@@ -1289,7 +1440,7 @@ if cmd_line != "exit":
         prompt = re.escape(switch_prompt) + rb"(?:\[\d+\] )?> "
     else:
         prompt = rb"\[[A-Za-z0-9_-]{1,16}\] /[^>\r\n]*> "
-    deadline = time.time() + (30.0 if switch_prompt else 6.0)
+    deadline = time.time() + (45.0 if switch_prompt else 6.0)
     while time.time() < deadline:
         if os.path.exists(log_path):
             with open(log_path, "rb") as f:
@@ -1907,6 +2058,15 @@ inject_regression() {
     send_cmd "cat /tmp/edited.txt" 0.1 "[ws0] / "
     send_cmd "rm /tmp/edited.txt" 0.1 "[ws0] / "
     send_cmd "echo ux3-end" 0.1 "[ws0] / "
+    # Foundation 1 & 2 E2E: 4-Core Attention SMP (ws attention / sched_info) + Live lore gc Dual-Arena Compaction
+    send_cmd "/disk/smp-gc.sos" 0.2 "[ws0] / "
+    # Foundation 3 & 4 E2E: MAX_PROCS=32, Attention Scheduler, Streaming Pipes, Background Jobs/fg/kill & PLIC UART0 RX IRQs
+    send_cmd "/disk/f3-f4.sos" 0.2 "[ws0] / "
+    send_cmd "sleep 1" 0.1 "[ws0] / "
+    send_cmd "ws irqs" 0.1 "[ws0] / "
+    send_cmd "echo f3-f4-end" 0.1 "[ws0] / "
+    # Foundation 5 E2E: 4 KiB W^X PIE Services, Unified service-mm + Online Interactive ws grow/shrink, & Service Supervision Tree
+    send_cmd "/disk/f5.sos" 0.3 "[ws0] / "
     send_cmd "exit" 0.2
 }
 
@@ -1928,6 +2088,8 @@ inject_recovery() {
     send_cmd "echo ux2-reboot-begin" 0.1 "[ws0] / "
     send_cmd "history" 0.1 "[ws0] / "
     send_cmd "echo ux2-reboot-end" 0.1 "[ws0] / "
+    send_cmd "/disk/expand-reboot.sos" 0.2 "[ws0] / "
+    send_cmd "sleep 30 &" 0.1 "[ws0] / "
     send_cmd "exit" 0.1
 }
 
@@ -1937,8 +2099,8 @@ test_boot() {
     QEMU_PID=$!
     python3 - "$QEMU_PID" <<'PYTIME' &
 import os, signal, sys, time
-time.sleep(300)
-print("错误: QEMU 测试超时 (300s)", file=sys.stderr)
+time.sleep(420)
+print("错误: QEMU 测试超时 (420s)", file=sys.stderr)
 os.kill(int(sys.argv[1]), signal.SIGTERM)
 PYTIME
     WATCHDOG_PID=$!
@@ -2053,10 +2215,13 @@ for required in [
     "[ScriptOS boot] HS mode CONFIRMED",
     "[hivebase] ram:",
     "[hivebase] frames:",
+    "[hivebase] plic: uart0 irq 10 enabled on hart",
     "[hivebase] smp:",
-    "[sos-kernel] ready: 3 bootstrap services",
+    "secondary started = 3, online harts = 4",
+    "[sos-kernel] ready: 2 bootstrap services",
     "[service-pm] ready",
     "[service-vfs] ready",
+    "[service-net] ready",
 ]:
     if required not in m_dmesg1.group(1):
         sys.exit(f"UX-1 验收失败: dmesg 缺少 {required!r}\n{m_dmesg1.group(1)}")
@@ -2072,9 +2237,9 @@ for pat, desc in [
     (r"\[ws0\] / > echo -n abc \| wc -c\n3\n", "echo -n abc | wc -c == 3"),
     (r"\[ws0\] / > cat /tmp/echo-cfg\.txt\nhello world\n", "echo redirect + cat exact hello world"),
     (r"\[ws0\] / > wc -c /tmp/echo-cfg\.txt\n12\n", "echo \"hello world\" is exact 12 bytes"),
-    (r"\[ws0\] / > ls /bin \| wc -l\n44\n", "ls /bin | wc -l == 44"),
-    (r"\[ws0\] / > wc -l /tmp/ls-pipe\.txt\n44\n", "ls /bin > file has 44 plain lines"),
-    (r"\[ws0\] / > ls -1 /bin \| wc -l\n44\n", "ls -1 /bin | wc -l == 44"),
+    (r"\[ws0\] / > ls /bin \| wc -l\n45\n", "ls /bin | wc -l == 45"),
+    (r"\[ws0\] / > wc -l /tmp/ls-pipe\.txt\n45\n", "ls /bin > file has 45 plain lines"),
+    (r"\[ws0\] / > ls -1 /bin \| wc -l\n45\n", "ls -1 /bin | wc -l == 45"),
 ]:
     if not re.search(pat, sec_plain, re.M):
         sys.exit(f"UX-1 验收失败 [{desc}]: 未匹配 {pat!r}\n{sec_plain}")
@@ -2095,21 +2260,21 @@ if not m_ls_bin:
 ls_bin_raw = m_ls_bin.group(1)
 ls_bin_plain = ansi_re.sub("", ls_bin_raw).strip()
 ls_bin_rows = [line for line in ls_bin_plain.splitlines() if line.strip()]
-if "\x1b[32mdmesg\x1b[0m" not in ls_bin_raw or "\x1b[32mecho\x1b[0m" not in ls_bin_raw:
-    sys.exit(f"UX-1 验收失败: ls /bin 命令应为绿色且包含 dmesg\n{ls_bin_raw!r}")
+if "\x1b[32mdmesg\x1b[0m" not in ls_bin_raw or "\x1b[32mecho\x1b[0m" not in ls_bin_raw or "\x1b[32mkill\x1b[0m" not in ls_bin_raw:
+    sys.exit(f"UX-1 验收失败: ls /bin 命令应为绿色且包含 dmesg/kill\n{ls_bin_raw!r}")
 if not (4 <= len(ls_bin_rows) <= 8):
     sys.exit(f"UX-1 验收失败: ls /bin 应渲染为 4..8 行多列布局，实际 {len(ls_bin_rows)} 行\n{ls_bin_plain}")
 for r in ls_bin_rows:
     if len(r) > 80:
         sys.exit(f"UX-1 验收失败: ls /bin 行宽超过 80 列 ({len(r)}): {r!r}")
 
-# 2d. Verify piped/redirected ls /bin produced ZERO ANSI escape codes (exact byte count of 44 plain names + newlines)
+# 2d. Verify piped/redirected ls /bin produced ZERO ANSI escape codes (exact byte count of 45 plain names + newlines)
 bin_names = [
     "echo", "ls", "cat", "mkdir", "rm", "write", "ps", "snapshot", "rollback", "caps",
     "blktest", "run", "ws", "shell", "wc", "touch", "pwd", "clear", "sleep", "cmp",
     "blake3sum", "find", "cp", "mv", "head", "tail", "grep", "test", "lore", "netstat",
     "sort", "uniq", "dd", "tr", "cut", "top", "dmesg",
-    "df", "which", "free", "uptime", "uname", "more", "edit",
+    "df", "which", "free", "uptime", "uname", "more", "edit", "kill",
 ]
 expected_ls_bin_bytes = sum(len(n) + 1 for n in bin_names)
 if not re.search(rf"\[ws0\] / > wc -c /tmp/ls-pipe\.txt\n{expected_ls_bin_bytes}\n", sec_plain, re.M):
@@ -2125,8 +2290,8 @@ if not m_badge:
     sys.exit(f"UX-1 验收失败: 失败命令后应显示红色 [1] > 徽章，成功后恢复绿色 >\n{sec_raw}")
 
 print(
-    f"[UX-1] quiet boot banner, dmesg+clear, echo -n, 80-col colored ls /bin "
-    f"({len(ls_bin_rows)} rows, 44 plain piped), [ws0] red/green prompt verified"
+    f"[UX-1] quiet boot banner, dmesg+clear (PLIC IRQ 10), echo -n, 80-col colored ls /bin "
+    f"({len(ls_bin_rows)} rows, 45 plain piped), [ws0] red/green prompt verified"
 )
 PYUX1
 # B 首次收到消息后启动。后台日志可能插在 A 提示符和 switch 命令之间。
@@ -2150,9 +2315,9 @@ assert_command_output "pwd" "/" exact
 assert_command_output "ls data/" "invalid path" absent
 assert_command_output "test -d data/ && echo test-data-dir-ok" "test-data-dir-ok" exact
 assert_command_output "test -d data/ && echo test-data-dir-ok" "invalid path" absent
-assert_command_output "ps" "  pid 9	ps	running" exact
-assert_command_output "ps" "ps -> 10 entries (list printed by service-pm)" exact
-assert_log "ipc-reg schemas: 6 services" "类型化服务指令契约注册表"
+assert_command_output "ps" "  pid 10	ps	running" exact
+assert_command_output "ps" "ps -> 11 entries (list printed by service-pm)" exact
+assert_log "ipc-reg schemas: 7 services" "类型化服务指令契约注册表"
 assert_command_output "call blk size 0" "65536 512" exact
 assert_command_output "call reg look vfs" "6 0" exact
 assert_command_output "/disk/calls.sos" "65536 512" exact
@@ -2178,7 +2343,7 @@ assert_command_output "caps probe-mmio || echo mmio-fault-ok" "caps: ERROR mmio 
 assert_command_output "caps probe-ramdisk || echo ramdisk-fault-ok" "ramdisk-fault-ok" exact
 assert_command_output "caps probe-ramdisk || echo ramdisk-fault-ok" "stval=0x000000008a000000"
 assert_command_output "caps probe-ramdisk || echo ramdisk-fault-ok" "caps: ERROR ramdisk readable" absent
-assert_log "caps 8 -> {STORE_READ, IPC_USE, FS_READ, FS_WRITE}" "Capability 权限查询"
+assert_log "caps 9 -> {STORE_READ, IPC_USE, FS_READ, FS_WRITE}" "Capability 权限查询"
 assert_log "blktest -> read/write roundtrip byte-exact" "块设备共享内存数据面"
 assert_command_output "blktest" "blktest -> size ok (65536 blocks x 512B)" exact
 assert_log "HELLO from package launch" "Cordis 包装配启动"
@@ -2469,8 +2634,8 @@ sec = rest[:m_end.start()] if m_end else rest
 
 for pat, desc in [
     (r"up \d{2}:\d{2}:\d{2} \| ws0 \(\d+ ws\) \| \d+ procs \| 1\.0s \| ttl=\d+(?:s|ms) exp=(?:off|on)", "top -b 顶部实时状态栏"),
-    (r"WS\s+TYPE\s+STATE\s+HART\s+SLICES\s+\+SLICE\s+ACTIVITY", "top -b Workspaces 列头"),
-    (r"ws0\s+inter\s+FG\s+h0\s+\d+\s+\+\d+", "top -b ws0 状态行"),
+    (r"WS\s+TYPE\s+STATE\s+WT\s+H\s+SLICES\s+\+SLICE\s+ACTIVITY", "top -b Workspaces 列头"),
+    (r"ws0\s+inter\s+FG\s+[1-9]\d*\s+h[0-3]\s+\d+\s+\+\d+", "top -b ws0 状态行"),
     (r"PID\s+NAME\s+SYS\s+\+SYS\s+IPC\(T/R\)\s+PAGES\s+STK\s+CAP\(C/D\)\s+MEM", "top -b Processes 列头"),
     (r"^24$", "top -b | wc -l 精确 24 行"),
     (r"\x1b\[\?25h\x1b\[\?1049l\x1b\[0mtop-n2-ok$", "top -n 2 -d 150 退出码为 0"),
@@ -2501,7 +2666,7 @@ PYTOPWASI
 preview=$(head -c 1024 "$FAT_ROOT/prefix.txt")
 assert_command_output "/disk/readers.sos" "$preview" exact
 for result in 'a' 'bc' \
-    'readers-cmp-ok' '[shell] warning: pipe output truncated at 16376 bytes' '00003ff8 013a4ccd' \
+    'readers-cmp-ok' '0000be00 2bbd67c5' 'native-pipe-no-tmp' \
     'cat: /disk/missing.bin: no such file or directory' 'readers-empty-ok' \
     'head: /disk/window.bin: name too long' 'head: usage: head [-n N|-c N] <path>' \
     'tail: usage: tail [-n N|-c N] <path>' 'tail: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' \
@@ -2526,7 +2691,7 @@ for result in \
     'dd: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' 'dd-cap-ok' \
     'd74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24  /tmp/fu/a' \
     'af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262  /tmp/fu/empty' \
-    'd74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24  /tmp/.pipe' \
+    'fu-pipe-notmp' \
     'd74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24  <stdin>' \
     'af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262  <stdin>' \
     'blake3sum: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' 'b3-cap-ok' \
@@ -2580,19 +2745,19 @@ for result in \
     'readonly [builtin] caps=0x07 ttl_ms=0' \
     'standard [builtin] caps=0x0f ttl_ms=0' \
     'caps template list -> 3 templates' \
-    '[service-pm][audit] template apply readonly -> pid 8 caps=0x07' \
-    'caps template apply readonly pid 8 -> ok (caps=0x07)' \
+    '[service-pm][audit] template apply readonly -> pid 9 caps=0x07' \
+    'caps template apply readonly pid 9 -> ok (caps=0x07)' \
     'write: /tmp/ro-denied.txt: permission denied (CAP_FS_WRITE)' \
     'ro-write-denied' \
-    '[service-pm][audit] template apply standard -> pid 8 caps=0x0f' \
-    'caps template apply standard pid 8 -> ok (caps=0x0f)' \
+    '[service-pm][audit] template apply standard -> pid 9 caps=0x0f' \
+    'caps template apply standard pid 9 -> ok (caps=0x0f)' \
     'yes' \
     '[service-pm][audit] template register safe-edit caps=0x1f ttl_ms=5000' \
     'caps template load /tmp/safe-edit.cap -> ok (safe-edit caps=0x1f ttl_ms=5000)' \
     'safe-edit [custom] caps=0x1f ttl_ms=5000' \
     'caps template list -> 4 templates' \
-    '[service-pm][audit] template apply safe-edit -> pid 8 caps=0x1f' \
-    'caps template apply safe-edit pid 8 -> ok (caps=0x1f)' \
+    '[service-pm][audit] template apply safe-edit -> pid 9 caps=0x1f' \
+    'caps template apply safe-edit pid 9 -> ok (caps=0x1f)' \
     'ls: /safe: permission denied (CAP_SAFE_ACCESS)' \
     'safe-dropped-ok' \
     'caps template load /tmp/bad-safe.cap -> SafeRequiresTtl' \
@@ -2618,19 +2783,19 @@ for result in \
     'ws-quota-invalid' \
     'caps system probe -> ok (6/6 adversarial checks passed)' \
     '[service-pm][audit] template register no-store caps=0x06 ttl_ms=0' \
-    '[service-pm][audit] template apply no-store -> pid 8 caps=0x06' \
-    'caps 9 -> {IPC_USE, FS_READ} (pm cap_query, D45)' \
-    'caps 9 -> {STORE_READ, IPC_USE, FS_READ} (pm cap_query, D45)' \
+    '[service-pm][audit] template apply no-store -> pid 9 caps=0x06' \
+    'caps 10 -> {IPC_USE, FS_READ} (pm cap_query, D45)' \
+    'caps 10 -> {STORE_READ, IPC_USE, FS_READ} (pm cap_query, D45)' \
     'ro-beats-user-caps' \
-    'caps 9 -> {IPC_USE, FS_READ, FS_WRITE} (pm cap_query, D45)' \
-    '[service-pm][audit] template apply minimal -> pid 8 caps=0x02' \
+    'caps 10 -> {IPC_USE, FS_READ, FS_WRITE} (pm cap_query, D45)' \
+    '[service-pm][audit] template apply minimal -> pid 9 caps=0x02' \
     'shell: ls: permission denied' \
     'minimal-ls-denied' \
-    'caps 9 -> {STORE_READ, IPC_USE, FS_READ, FS_WRITE} (pm cap_query, D45)' \
-    '[service-pm][audit] system_ticket denied sender=9' \
+    'caps 10 -> {STORE_READ, IPC_USE, FS_READ, FS_WRITE} (pm cap_query, D45)' \
+    '[service-pm][audit] system_ticket denied sender=10' \
     'caps system set-max-safe-ttl 15000 -> CapDenied' \
     'unsealed-sys-denied' \
-    'caps template apply readonly pid 8 -> CapDenied' \
+    'caps template apply readonly pid 9 -> CapDenied' \
     'unsealed-tmpl-denied'; do
     assert_command_output "/disk/caps-s2.sos" "$result" exact
 done
@@ -2651,7 +2816,7 @@ for result in \
     'caps system set-experimental off -> ok (prev=on)' \
     'caps system status -> max_safe_ttl_ms=60000 user_caps=0x03 experimental=off' \
     'exp-relocked-ok' \
-    'ps stats 8 -> CapDenied' \
+    'ps stats 9 -> CapDenied' \
     'unsealed-stats-denied' \
     'ps stats -> ok'; do
     assert_command_output "/disk/runtime-24a.sos" "$result" exact
@@ -2661,7 +2826,7 @@ assert_command_output "/disk/runtime-24a.sos" "caps: ERROR guard page writable" 
 assert_command_output "/disk/runtime-24a.sos" "size(u32->u64)[stable]"
 assert_command_output "/disk/runtime-24a.sos" "sz0(u32->u64)[depr]"
 assert_command_output "/disk/runtime-24a.sos" "xdbg(u32->u64)[exp]"
-assert_command_output "/disk/runtime-24a.sos" "ps stats -> ok (9 procs)" exact
+assert_command_output "/disk/runtime-24a.sos" "ps stats -> ok (10 procs)" exact
 python3 - "$LOG" <<'PY24A'
 from pathlib import Path
 import re
@@ -2682,18 +2847,18 @@ if len(size_lines) != 3 or len(set(size_lines)) != 1 or int(size_lines[0]) == 0:
     sys.exit(f"K4 验收失败: 期望 blk.size / blk.sz0 / blk.xdbg(on) 返回 3 次一致的非零扇区数，实际 {size_lines}\n{sec}")
 
 m_shell = re.search(
-    r"^pid 8 shell sys=(\d+) ipc=(\d+)/(\d+)\((\d+)B\) pf=(\d+) stk=(\d+) pages=(\d+) cap=(\d+)/(\d+)$",
+    r"^pid 9 shell sys=(\d+) ipc=(\d+)/(\d+)\((\d+)B\) pf=(\d+) stk=(\d+) pages=(\d+) cap=(\d+)/(\d+) wt=(\d+)$",
     sec,
     re.M,
 )
 if not m_shell:
-    sys.exit(f"S3 验收失败: 未找到 pid 8 shell 遥测行\n{sec}")
-s_sys, s_tx, s_rx, s_bytes, s_pf, s_stk, s_pages, s_chk, s_deny = map(int, m_shell.groups())
-if s_sys == 0 or s_tx == 0 or s_rx == 0 or s_bytes == 0 or s_pages == 0 or s_chk == 0:
-    sys.exit(f"S3 验收失败: pid 8 shell 指标应非零，实际 {m_shell.group(0)}")
-all_rows = re.findall(r"^pid (\d+) \S+ sys=\d+ ipc=\d+/\d+\(\d+B\) pf=\d+ stk=\d+ pages=\d+ cap=\d+/\d+$", sec, re.M)
-if len(all_rows) < 10:
-    sys.exit(f"S3 验收失败: 期望 ps stats 8 (1行) + ps stats (9行) >= 10 行，实际 {len(all_rows)}\n{sec}")
+    sys.exit(f"S3 验收失败: 未找到 pid 9 shell 遥测行\n{sec}")
+s_sys, s_tx, s_rx, s_bytes, s_pf, s_stk, s_pages, s_chk, s_deny, s_wt = map(int, m_shell.groups())
+if s_sys == 0 or s_tx == 0 or s_rx == 0 or s_bytes == 0 or s_pages == 0 or s_chk == 0 or s_wt == 0:
+    sys.exit(f"S3 验收失败: pid 9 shell 指标应非零，实际 {m_shell.group(0)}")
+all_rows = re.findall(r"^pid (\d+) \S+ sys=\d+ ipc=\d+/\d+\(\d+B\) pf=\d+ stk=\d+ pages=\d+ cap=\d+/\d+ wt=\d+$", sec, re.M)
+if len(all_rows) < 11:
+    sys.exit(f"S3 验收失败: 期望 ps stats 9 (1行) + ps stats (10行) >= 11 行，实际 {len(all_rows)}\n{sec}")
 print(
     f"[2.4a] K2 elastic-stack(2x24KiB + guard@0x402ef000) OK; "
     f"K4 blk(size/sz0/xdbg) sectors={size_lines[0]} OK; "
@@ -2708,10 +2873,10 @@ for output in 'updated' 'child-nested' \
 done
 assert_command_output '/disk/flow.sos || echo script-failed' 'script-skipped' absent
 assert_command_output 'echo session-$CHILD' 'session-nested' exact
-assert_command_output "netstat" "netstat -> not running" exact
+assert_command_output "netstat" "netstat -> throughput 0 bps" exact
 assert_log "net: channel=simulated frames=8 rx_bytes=8192" "按需网络渠道与指标抽象"
 assert_log "terminated unexpectedly (cause=Fault) — reclaiming resources" "硬件 W^X / 异常隔离与页回收"
-assert_log "parallel hart 1" "副核 Hart 1 并行执行动态计算 Workspace"
+assert_command_output "ws status 2" "  sched: wt=50 (base 50), hart="
 assert_log "ws: recv <- ws 2 (8B): ok:ping4" "跨核跨 Workspace 受控通道往返"
 assert_log "ws: grew id 2, size 6 MiB" "动态 Workspace 扩容"
 assert_log "ws: recv <- ws 0 (10B): wsA-to-wsB" "Workspace A -> Workspace B 跨实例受控消息投递"
@@ -2759,9 +2924,9 @@ def require(pat, desc):
 require(r"^ws freeze 0 -> InvalidArg$", "前台 ws 0 拒绝冻结")
 require(r"^freeze-fg-denied$", "前台拒绝冻结返回非零退出码")
 
-# 2. ws 1 切后台自动冻结且 0 CPU 切片，ws 0 切片真实增长
-ws0_chans = re.findall(r"^ws: chan id 0: .* hart=0 slices=(\d+)$", sec, re.M)
-ws1_chans = re.findall(r"^ws: chan id 1: .* hart=0 slices=(\d+)$", sec, re.M)
+# 2. ws 1 切后台自动冻结且 0 CPU 切片（跨全部 4 核），ws 0 切片真实增长
+ws0_chans = re.findall(r"^ws: chan id 0: .* hart=[0-3] slices=(\d+)$", sec, re.M)
+ws1_chans = re.findall(r"^ws: chan id 1: .* hart=[0-3] slices=(\d+)$", sec, re.M)
 if len(ws0_chans) != 2 or len(ws1_chans) != 2:
     sys.exit(f"W4 验收失败: 期望 2 次 ws chan 0/1 记录，实际 ws0={ws0_chans}, ws1={ws1_chans}\n{sec}")
 ws0_before, ws0_after = int(ws0_chans[0]), int(ws0_chans[1])
@@ -2775,9 +2940,9 @@ if ws1_after != ws1_before:
 
 # 3. 状态顺序校验（含 ws list 表头/行、auto-thaw、ws 0 自动冻结、daemon 后台保活、关闭 daemon 后显式冻结）
 require(r"^Workspaces \(foreground: ws 0\):$", "ws list 表头显示前台 ws 0")
-require(r"^  ID  NAME        TYPE         STATE       HART    MEM     SLICES$", "ws list 对齐列头")
-require(r"^  0   ws0         interactive  Foreground  hart 0  32 MiB  \d+$", "ws list 中 ws 0 为 interactive Foreground")
-require(r"^  1   ws1         interactive  Frozen      hart 0  32 MiB  \d+$", "ws list 中 ws 1 为 interactive Frozen")
+require(r"^  ID NAME      TYPE        STATE       WT    HART MIG  MEM     SLICES$", "ws list 对齐列头")
+require(r"^  0  ws0       interactive Foreground  \d+\s+h[0-3]\s+\d+\s+32 MiB  \d+$", "ws list 中 ws 0 为 interactive Foreground")
+require(r"^  1  ws1       interactive Frozen      \d+\s+h[0-3]\s+\d+\s+32 MiB  \d+$", "ws list 中 ws 1 为 interactive Frozen")
 
 ws1_states = re.findall(r"^ws: id 1: state ([^,]+), region ", sec, re.M)
 expected_ws1 = ["Frozen", "Running", "Running [daemon]", "Frozen"]
@@ -2800,7 +2965,7 @@ require(r"^ws thaw 2 -> ok$", "显式解冻副核计算 ws 2")
 ws2_states = re.findall(r"^ws: id 2: state ([^,]+), region ", sec, re.M)
 if ws2_states != ["Frozen", "Running"]:
     sys.exit(f"W4 验收失败: ws 2 状态序列应为 ['Frozen', 'Running']，实际 {ws2_states}\n{sec}")
-ws2_chans = re.findall(r"^ws: chan id 2: .* hart=1 slices=(\d+)$", sec, re.M)
+ws2_chans = re.findall(r"^ws: chan id 2: .* hart=[0-3] slices=(\d+)$", sec, re.M)
 if len(ws2_chans) != 2:
     sys.exit(f"W4 验收失败: 期望 2 次 ws chan 2 记录，实际 {ws2_chans}\n{sec}")
 ws2_before, ws2_after = int(ws2_chans[0]), int(ws2_chans[1])
@@ -2817,10 +2982,10 @@ print(
 )
 PYW4
 # 一等交互工作区（Standby ws 1 + 动态 64 MiB ws 2 [ws2] / >）、daemon 切回提示符重绘与统一 80 列 CLI 帮助菜单验收
-assert_command_output "ws list" "  1   ws1         interactive  Standby     hart 0  32 MiB  0" exact
-assert_command_output "ws switch 2 || echo switch-compute-denied" "ws: cannot switch to id 2 (compute worker on hart 1; only interactive workspaces support shell switching)" exact
+assert_command_output "ws list" "  1  ws1       interactive Standby     100   -    0    32 MiB  0" exact
+assert_command_output "ws switch 2 || echo switch-compute-denied" "ws: cannot switch to id 2 (compute worker; only interactive workspaces support shell switching)" exact
 assert_command_output "ws switch 2 || echo switch-compute-denied" "switch-compute-denied" exact
-assert_command_output "ws create" "ws: created interactive workspace id 1 (32 MiB, hart 0) — run 'ws switch 1' to enter" exact
+assert_command_output "ws create" "ws: created interactive workspace id 1 (32 MiB, smp) — run 'ws switch 1' to enter" exact
 python3 - "$LOG" <<'PYWSCLI'
 from pathlib import Path
 import re
@@ -2859,10 +3024,10 @@ require(r"^all-helps-ok$", "全部工具 --help 退出码为 0")
 
 # 2. Dynamic interactive ws 2 (32 MiB guest + 32 MiB private RAMDISK) creation, boot, storage & destroy
 require(
-    r"^ws: created interactive workspace id 2 \(32 MiB, hart 0\) — run 'ws switch 2' to enter$",
+    r"^ws: created interactive workspace id 2 \(32 MiB, smp\) — run 'ws switch 2' to enter$",
     "动态创建交互工作区 ws 2",
 )
-require(r"^  2   ws2         interactive  Frozen      hart 0  32 MiB  0$", "ws list 显示新建 ws 2 (interactive Frozen 32 MiB)")
+require(r"^  2  ws2       interactive Frozen      100   -    0    32 MiB  0$", "ws list 显示新建 ws 2 (interactive Frozen 32 MiB)")
 require(r"^ws: switching to workspace 2\.\.\.$", "切入 ws 2 前提示")
 require(r"Workspace ws2 ready — type 'help' for commands, 'dmesg' for boot log\.", "ws 2 干净 2 行启动横幅")
 require(r"\[ws2\] / > ", "ws 2 引导至 [ws2] / > 提示符")
@@ -2873,11 +3038,11 @@ require(r"^hello-from-ws2$", "ws 2 读取刚写入文件")
 require(r"^lore commit -> ok \(", "ws 2 私有 RAMDISK-backed Lore 卷提交")
 require(r"^blktest -> read/write roundtrip byte-exact", "ws 2 blktest 读写闭环")
 require(r"^blktest -> size ok \(16384 blocks x 512B\)$", "ws 2 DISK_RAM 为 8 MiB (16384 扇区)")
-require(r"^ws: id 2: state Frozen, region 0x[0-9a-f]+ \(interactive, hart 0, slices \d+\)$", "切回 ws 0 后 ws 2 自动冻结")
+require(r"^ws: id 2: state Frozen, region 0x[0-9a-f]+ \(interactive\)\n  sched: wt=\d+ \(base 100\), hart=[0-3], mig=\d+, slices=[1-9]\d*, nvcsw=\d+$", "切回 ws 0 后 ws 2 自动冻结")
 
 # 3. Daemon on ws 0 -> switch ws 1 -> switch back ws 0 cleanly redraws [ws0] / >
 require(r"^ws daemon 0 on -> ok$", "开启 ws 0 daemon 模式")
-require(r"^ws: id 0: state Running \[daemon\], region 0x85000000 \(interactive, hart 0, slices \d+\)$", "ws 1 观测到 ws 0 为 Running [daemon]")
+require(r"^ws: id 0: state Running \[daemon\], region 0x85000000 \(interactive\)\n  sched: wt=\d+ \(base 100\), hart=[0-3], mig=\d+, slices=[1-9]\d*, nvcsw=\d+$", "ws 1 观测到 ws 0 为 Running [daemon]")
 require(r"^daemon-redraw-ok$", "daemon 模式下切回 ws 0 提示符重绘并正常接收命令")
 require(r"^ws daemon 0 off -> ok$", "关闭 ws 0 daemon 模式")
 
@@ -2912,7 +3077,7 @@ def forbid(pat, desc, text=sec):
         sys.exit(f"UX-R1 验收失败 [{desc}]: 不应出现 {pat!r}\n--- UX-R1 section ---\n{text}")
 
 # 1. 16 KiB stdout pipe capture (no clipping on ls -l /bin or top -b)
-require(r"^44$", "ls -l /bin | wc -l 完整捕获 44 行")
+require(r"^45$", "ls -l /bin | wc -l 完整捕获 45 行")
 require(r"^24$", "top -b | wc -l 完整捕获 24 行")
 forbid(r"pipe output truncated", "ls -l /bin 与 top -b 不应触发 16 KiB 截断警告")
 
@@ -2948,7 +3113,7 @@ require(
 # 5. Global Ctrl-C (0x03) at prompt and interrupting foreground sleep 30 with zero leaked PIDs
 require(r"\^C", "Ctrl-C 回显 ^C")
 forbid(r"^prompt-abort-nope$", "提示符 Ctrl-C 取消输入行不执行")
-require(r"^ps -> 10 entries \(list printed by service-pm\)$", "Ctrl-C 中断子进程后无残留 PID 泄漏")
+require(r"^ps -> 11 entries \(list printed by service-pm\)$", "Ctrl-C 中断子进程后无残留 PID 泄漏")
 require(r"^after-ctrl-c-ok$", "Ctrl-C 中断后 Shell 恢复正常命令执行")
 print("[UX-R1] 16KiB pipe (42L ls / 24L top -b), quoted args, --help, per-ws VCon/logs & live Ctrl-C verified")
 PYUXR1
@@ -3012,7 +3177,7 @@ require(
     "Round-2A",
 )
 require(r"^top-ctrlc-exit 130$", "top Ctrl-C 退出码为 130", s2a, "Round-2A")
-require(r"^ps -> 10 entries \(list printed by service-pm\)$", "top Ctrl-C 中断后无 PID 泄漏", s2a, "Round-2A")
+require(r"^ps -> 11 entries \(list printed by service-pm\)$", "top Ctrl-C 中断后无 PID 泄漏", s2a, "Round-2A")
 
 # 2. Round 2B-2: Live Two-VM ws 1 -> ws 0 32B Mailbox Incremental CAS Sync
 s2b2 = section_plain("r2b2-begin", "r2b2-end", "Round-2B-2")
@@ -3064,11 +3229,11 @@ require(r"^caps system set-experimental on -> ok \(prev=off\)$", "开启 experim
 # 4. Batch UX-2: df / which / free / uptime / uname, cd / cd -, alias / unalias & history -w
 sux2 = section_plain("ux2-begin", "ux2-end", "Batch-UX-2")
 require(r"^MOUNT\s+TYPE\s+ACCESS\s+DETAIL$", "df 表头", sux2, "Batch-UX-2")
-require(r"^/data\s+lore\s+rw\s+branch=keep dirty=\d+$", "df /data 状态", sux2, "Batch-UX-2")
+require(r"^/data\s+lore\s+rw\s+branch=keep \d+/16383 KiB \(vol 32768 KiB, a0\)$", "df /data 真实 Lore 卷容量", sux2, "Batch-UX-2")
 require(r"^/safe\s+lore-safe\s+rw\(lease\)\s+per-package timeboxed CAP_SAFE_ACCESS$", "df /safe 状态", sux2, "Batch-UX-2")
 require(r"^/tmp\s+ramfs\s+rw\s+ephemeral per-app ramfs$", "df /tmp 状态", sux2, "Batch-UX-2")
 require(r"^/disk\s+fat32\s+rw\s+[1-9]\d* KiB$", "df /disk 容量", sux2, "Batch-UX-2")
-require(r"^/bin\s+sysimg\s+ro\s+44 system PIEs \([1-9]\d* KiB\)$", "df /bin 44 system PIEs", sux2, "Batch-UX-2")
+require(r"^/bin\s+sysimg\s+ro\s+45 system PIEs \([1-9]\d* KiB\)$", "df /bin 45 system PIEs", sux2, "Batch-UX-2")
 require(r"^/pkg\s+pkgfs\s+ro\s+4 active packages$", "df /pkg 活动包计数", sux2, "Batch-UX-2")
 require(r"^/trash\s+lore-ro\s+ro\s+1 archived workspaces$", "df /trash 归档计数", sux2, "Batch-UX-2")
 require(r"^/shadow\s+lore-ro\s+ro\s+2 shadow views$", "df /shadow 视图计数", sux2, "Batch-UX-2")
@@ -3086,8 +3251,10 @@ require(r"^which-ok$", "which exits 0 when all args resolve", sux2, "Batch-UX-2"
 require(r"^which - Locate shell builtins, /bin system PIEs, or active /pkg packages$", "which --help", sux2, "Batch-UX-2")
 
 require(r"^POOL\s+TOTAL\s+USED\s+FREE\s+UNIT$", "free 表头", sux2, "Batch-UX-2")
-require(r"^blocks \(2M\)\s+18 MiB\s+\d+ MiB\s+\d+ MiB\s+\d+/9 blocks$", "free 2MiB blocks 行", sux2, "Batch-UX-2")
-require(r"^pages  \(4K\)\s+[1-9]\d* KiB\s+[1-9]\d* KiB\s+\d+ KiB\s+[1-9]\d*/[1-9]\d* pages$", "free 4KiB pages 行", sux2, "Batch-UX-2")
+m_ux2_blk = re.search(r"^blocks \(2M\)\s+(\d+) MiB\s+\d+ MiB\s+\d+ MiB\s+\d+/(\d+) blocks$", sux2, re.M)
+m_ux2_pg = re.search(r"^pages  \(4K\)\s+(\d+) KiB\s+[1-9]\d* KiB\s+\d+ KiB\s+[1-9]\d*/(\d+) pages$", sux2, re.M)
+if not (m_ux2_blk and m_ux2_pg) or int(m_ux2_blk[2]) * 2 + (int(m_ux2_pg[2]) // 512) * 2 != 30:
+    sys.exit(f"Batch-UX-2 验收失败: free 统一池总容量应等于 15 帧 (30 MiB = 32 MiB - 2 MiB kernel)\n{sux2}")
 require(r"^ws quota\s+32 MiB\s+\(workspace ws0\)$", "free ws quota 行", sux2, "Batch-UX-2")
 require(r"^\[ws0\] / > free \| wc -l\n4$", "free 管道 4 行", sux2, "Batch-UX-2")
 require(r"^free - Display service-mm 2MiB/4KiB memory pools and workspace quota$", "free --help", sux2, "Batch-UX-2")
@@ -3120,12 +3287,12 @@ require(r"^hist-persist-marker$", "写入冷重启历史标记命令", sux2, "Ba
 sux3 = section_plain("ux3-begin", "ux3-end", "Batch-UX-3")
 sux3_raw = section_raw("ux3-begin", "ux3-end", "Batch-UX-3")
 require(
-    r"^ws: created interactive workspace id 2 \(dev, 32 MiB, hart 0\) — run 'ws switch dev' to enter$",
+    r"^ws: created interactive workspace id 2 \(dev, 32 MiB, smp\) — run 'ws switch dev' to enter$",
     "ws create dev 创建命名交互工作区",
     sux3,
     "Batch-UX-3",
 )
-require(r"^  2   dev         interactive  Frozen      hart 0  32 MiB  0$", "ws list 显示 NAME 列 dev", sux3, "Batch-UX-3")
+require(r"^  2  dev       interactive Frozen      100   -    0    32 MiB  0$", "ws list 显示 NAME 列 dev", sux3, "Batch-UX-3")
 require(r"^\[dev\] / > ws rename dev lab$", "ws switch dev 提示符显示 [dev] / >", sux3, "Batch-UX-3")
 require(r"^ws: renamed workspace 2 -> lab$", "ws rename dev lab 成功", sux3, "Batch-UX-3")
 require(r"^\[lab\] / > ws switch 0$", "ws rename 后提示符即时更新为 [lab] / >", sux3, "Batch-UX-3")
@@ -3134,7 +3301,7 @@ require(r"^\[workspaces\] \*0:ws0\(FG\)  1:ws1\(FRZ\)$", "Ctrl-] l 输出紧凑�
 require(r"\[ws1\] /tmp > ", "Ctrl-] 1 瞬时切换前台至 ws 1", sux3, "Batch-UX-3")
 require(r"\[ws0\] / > more --help", "Ctrl-] 0 瞬时切换前台回 ws 0", sux3, "Batch-UX-3")
 require(r"^more - Interactive terminal pager \(transparent pass-through when piped\)$", "more --help", sux3, "Batch-UX-3")
-require(r"^\[ws0\] / > ls /bin \| more \| wc -l\n44$", "ls /bin | more | wc -l 管道透传精确 44 行", sux3, "Batch-UX-3")
+require(r"^\[ws0\] / > ls /bin \| more \| wc -l\n45$", "ls /bin | more | wc -l 管道透传精确 45 行", sux3, "Batch-UX-3")
 require(r"--More--\(\d+%\)", "more 交互模式显示 --More-- 提示条", sux3, "Batch-UX-3")
 require(r"^line 30 payload$", "more 按 Space 翻页显示到第 30 行", sux3, "Batch-UX-3")
 require(r"^edit - Lightweight 80x24 full-screen text editor$", "edit --help", sux3, "Batch-UX-3")
@@ -3146,7 +3313,158 @@ require(r"\[ws0\] / > cat /tmp/edited\.txt\nhello editor\nline two$", "cat /tmp/
 
 print(
     f"[Round-2A/2B-2/UX-2/UX-3] Shell essentials + live top + ws1->ws0 sync OK; "
-    f"44/44 PIEs, ws naming ([dev]/[lab]), Ctrl-] hotkeys, /bin/more & /bin/edit verified"
+    f"45/45 PIEs, ws naming ([dev]/[lab]), Ctrl-] hotkeys, /bin/more & /bin/edit verified"
+)
+
+# 6. Foundation 1 & 2 (Boot 1): 4-Core Attention SMP + Live lore gc Dual-Arena Compaction
+ssg = section_plain("smp-gc-begin", "smp-gc-end", "SMP-GC-Boot1")
+require(r"^ws: attention id 1 -> ok \(base=400, eff=[4-9]\d{2}\)$", "ws attention 1 high 设置 400", ssg, "SMP-GC-Boot1")
+require(r"^  sched: wt=[4-9]\d{2} \(base 400\), hart=[0-3], mig=\d+, slices=\d+, nvcsw=\d+$", "ws status 1 反映权重 400", ssg, "SMP-GC-Boot1")
+require(r"^  1  ws1       interactive Daemon      [4-9]\d{2}\s+h[0-3]\s+\d+\s+32 MiB  \d+$", "ws list 反映 ws 1 权重 >=400", ssg, "SMP-GC-Boot1")
+require(r"^ws: attention id 1 -> ok \(base=100, eff=\d+\)$", "ws attention 1 normal 恢复 100", ssg, "SMP-GC-Boot1")
+require(r"^ws: attention id 1 -> ok \(base=150, eff=\d+\)$", "ws attention 1 150 设置自定义权重", ssg, "SMP-GC-Boot1")
+require(r"^  sched: wt=\d+ \(base 150\), hart=[0-3], mig=\d+, slices=\d+, nvcsw=\d+$", "ws status 1 反映自定义权重 150", ssg, "SMP-GC-Boot1")
+require(r"^att-zero-denied$", "ws attention 1 0 被拒绝", ssg, "SMP-GC-Boot1")
+require(r"^att-over-denied$", "ws attention 1 10001 被拒绝", ssg, "SMP-GC-Boot1")
+require(r"^ws: recv <- ws 2 \(8B\): ok:smp4$", "4 核并发下 ws 0 + daemon ws 1 + compute ws 2 往返正常", ssg, "SMP-GC-Boot1")
+mig_counts = [int(x) for x in re.findall(r"mig=(\d+)", ssg)]
+if not mig_counts or sum(mig_counts) == 0:
+    sys.exit(f"SMP-GC-Boot1 验收失败: 期望 4 核对称无绑定调度产生跨核迁移 (mig>0)，实际 {mig_counts}\n{ssg}")
+require(r"^volume: \d+/16383 KiB \(total 32768 KiB, arena 0, live [1-9]\d* objs\)$", "GC 前 lore status 报告 32 MiB 卷 (arena 0)", ssg, "SMP-GC-Boot1")
+require(r"^/data\s+lore\s+rw\s+branch=keep \d+/16383 KiB \(vol 32768 KiB, a0\)$", "GC 前 df 报告 32 MiB 卷 (a0)", ssg, "SMP-GC-Boot1")
+m_gc = re.search(
+    r"^lore gc -> ok \(reclaimed (\d+) objs / (\d+) bytes, sectors (\d+) -> (\d+), arena (\d+)\)$",
+    ssg,
+    re.M,
+)
+if not m_gc:
+    sys.exit(f"SMP-GC-Boot1 验收失败: 缺少 lore gc 成功输出\n{ssg}")
+gc_objs, gc_bytes, gc_s_before, gc_s_after, gc_arena = map(int, m_gc.groups())
+if gc_objs == 0 or gc_bytes == 0 or gc_s_after >= gc_s_before or gc_arena != 1:
+    sys.exit(
+        f"SMP-GC-Boot1 验收失败: lore gc 期望 reclaimed>0、sectors 下降且切至 arena 1，"
+        f"实际 objs={gc_objs}, bytes={gc_bytes}, sectors={gc_s_before}->{gc_s_after}, arena={gc_arena}"
+    )
+require(r"^volume: \d+/16383 KiB \(total 32768 KiB, arena 1, live [1-9]\d* objs\)$", "GC 后 lore status 切至 arena 1", ssg, "SMP-GC-Boot1")
+require(r"^/data\s+lore\s+rw\s+branch=keep \d+/16383 KiB \(vol 32768 KiB, a1\)$", "GC 后 df 切至 a1", ssg, "SMP-GC-Boot1")
+print(
+    f"[Foundation-1&2 Boot1] 4-core Attention SMP (ws attention high/normal/150) & "
+    f"lore gc (reclaimed {gc_objs} objs / {gc_bytes}B, sectors {gc_s_before}->{gc_s_after}, arena {gc_arena}) OK"
+)
+
+# 7. Foundation 3 & 4 (Boot 1): MAX_PROCS=32, Attention Scheduler, Streaming Pipes, Background Jobs/fg/kill & PLIC UART0 RX IRQs
+sf34 = section_plain("f3-f4-begin", "f3-f4-end", "Foundation-3&4")
+require(r"^jobs: shell builtin$", "which jobs", sf34, "Foundation-3&4")
+require(r"^fg: shell builtin$", "which fg", sf34, "Foundation-3&4")
+require(r"^/bin/kill  \(system PIE\)$", "which kill (45th PIE)", sf34, "Foundation-3&4")
+require(r"^jobs - List running and completed background jobs$", "jobs --help", sf34, "Foundation-3&4")
+require(r"^fg - Bring a background job to the foreground \(weight 400\)$", "fg --help", sf34, "Foundation-3&4")
+require(r"^kill - Terminate a running user process or background job$", "kill --help", sf34, "Foundation-3&4")
+require(r"^shell: background pipeline unsupported$", "后台多级管道结构化拒绝", sf34, "Foundation-3&4")
+require(r"^bg-pipe-rc-2$", "后台管道拒绝返回退出码 2", sf34, "Foundation-3&4")
+require(r"^shell: cannot run builtin in background$", "后台内建命令结构化拒绝", sf34, "Foundation-3&4")
+require(r"^bg-builtin-rc-2$", "后台内建拒绝返回退出码 2", sf34, "Foundation-3&4")
+require(r"^\[1\] 10$", "sleep 2 & 启动后台作业 [1] pid 10", sf34, "Foundation-3&4")
+require(r"^\[1\]  Running  pid 10  sleep$", "jobs 显示 [1] Running pid 10 sleep", sf34, "Foundation-3&4")
+require(r"^pid 10 \S+ sys=\d+ ipc=\d+/\d+\(\d+B\) pf=\d+ stk=\d+ pages=\d+ cap=\d+/\d+ wt=50$", "后台作业权重 wt=50", sf34, "Foundation-3&4")
+require(r"^fg-rc-0$", "fg %1 提升前台完成并返回 0", sf34, "Foundation-3&4")
+require(r"^00000020 05e5ce65$", "后台 < file 私有 4KiB stdin 页免受并发前台 < file 覆盖", sf34, "Foundation-3&4")
+require(r"^48640$", "并发前台 wc -c < /disk/input.bin 精确 48640 字节", sf34, "Foundation-3&4")
+require(r"^\[1\]  Running  pid 10  sleep\n\[2\]  Running  pid 11  sleep$", "双并发后台作业 [1] 与 [2] 同时 Running", sf34, "Foundation-3&4")
+require(r"^kill: terminated pid 10$", "kill %1 按作业号中止 pid 10", sf34, "Foundation-3&4")
+require(r"^kill: terminated pid 11$", "kill 11 按 PID 中止 pid 11", sf34, "Foundation-3&4")
+require(r"^\[1\]  Done\(137\)  pid 10  sleep\n\[2\]  Done\(137\)  pid 11  sleep$", "jobs 回收两个被 kill 作业 Done(137)", sf34, "Foundation-3&4")
+require(r"^\(no jobs\)$", "回收后 jobs 显示 (no jobs)", sf34, "Foundation-3&4")
+require(r"^kill: 1: permission denied \(protected system service\)$", "kill 1 系统服务保护拦截", sf34, "Foundation-3&4")
+require(r"^kill-pm-denied$", "kill 1 返回非零退出码", sf34, "Foundation-3&4")
+require(r"^kill: 9: permission denied \(protected system service\)$", "kill 9 Shell 保护拦截", sf34, "Foundation-3&4")
+require(r"^kill-shell-denied$", "kill 9 返回非零退出码", sf34, "Foundation-3&4")
+require(r"^kill: %9: no such job$", "kill %9 不存在作业报错", sf34, "Foundation-3&4")
+require(r"^kill-nojob-ok$", "kill %9 返回非零退出码", sf34, "Foundation-3&4")
+require(r"^0000be00 2bbd67c5$", "4 级 >16KiB (48640B) 原生流式环形管道零截断校验和一致", sf34, "Foundation-3&4")
+require(r"^stream4-no-tmp$", "原生流式管道零 /tmp/.pipe 临时文件", sf34, "Foundation-3&4")
+require(r"^32$", "cat | head -c 32 | wc -c 读端提前退出 BrokenPipe 正常收敛", sf34, "Foundation-3&4")
+require(r"^ps -> 11 entries \(list printed by service-pm\)$", "流式管道与后台作业结束后零 PID 泄漏", sf34, "Foundation-3&4")
+irq_samples = [int(x) for x in re.findall(r"^ws: uart0_irqs=(\d+)$", sf34, re.M)]
+if len(irq_samples) != 2 or irq_samples[0] <= 0 or irq_samples[1] <= irq_samples[0]:
+    sys.exit(
+        f"Foundation-4 验收失败: 期望 PLIC UART0 RX 硬件中断计数 >0 且在后续交互唤醒后严格递增，实际 {irq_samples}\n{sf34}"
+    )
+print(
+    f"[Foundation-3&4 Boot1] 45 PIEs (/bin/kill), bg jobs (wt=50->400, private stdin), "
+    f"4-stage 48640B streaming pipe + BrokenPipe, & PLIC UART0 IRQs ({irq_samples[0]}->{irq_samples[1]}) OK"
+)
+
+# 8. Foundation 5 (Boot 1): 4 KiB W^X PIE Services, Unified service-mm + Online Interactive ws grow/shrink, & Supervision Tree
+sf5 = section_plain("f5-begin", "f5-end", "Foundation-5")
+require(r"^ws: grew id 0, size 40 MiB$", "交互式 ws 0 在线扩容至 40 MiB", sf5, "Foundation-5")
+require(r"^ws: id 0, size 40 MiB$", "扩容后 ws quota 0 报告 40 MiB", sf5, "Foundation-5")
+require(r"^ws quota\s+40 MiB\s+\(workspace ws0\)$", "扩容后 free 感知 ws quota 40 MiB", sf5, "Foundation-5")
+require(r"^ws: shrunk id 0, size 32 MiB$", "MM 协同安全缩容交互式 ws 0 回 32 MiB", sf5, "Foundation-5")
+free_blocks_rows = re.findall(r"^blocks \(2M\)\s+(\d+) MiB\s+(\d+) MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", sf5, re.M)
+free_pages_rows = re.findall(r"^pages  \(4K\)\s+(\d+) KiB\s+(\d+) KiB\s+\d+ KiB\s+(\d+)/(\d+) pages$", sf5, re.M)
+if len(free_blocks_rows) != 4 or len(free_pages_rows) != 4:
+    sys.exit(f"Foundation-5 验收失败: 期望 4 次 free 采样，实际 blocks={len(free_blocks_rows)} pages={len(free_pages_rows)}\n{sf5}")
+pools_mib = [int(b[3]) * 2 + (int(p[3]) // 512) * 2 for b, p in zip(free_blocks_rows, free_pages_rows)]
+if pools_mib != [30, 38, 30, 30]:
+    sys.exit(f"Foundation-5 验收失败: 统一池总帧容量序列应为 [30, 38, 30, 30] MiB，实际 {pools_mib}\n{sf5}")
+require(r"^caps supervise-fault vfs -> CapDenied$", "非封存 caps 拒绝触发监督故障注入", sf5, "Foundation-5")
+require(r"^unsealed-supervise-denied$", "非封存 caps 拒绝返回非零码", sf5, "Foundation-5")
+require(r"^caps supervise-fault pm -> InvalidArg$", "根账本服务 PM 拒绝注入监督故障", sf5, "Foundation-5")
+require(r"^root-supervise-rejected$", "根服务拒绝返回非零码", sf5, "Foundation-5")
+for pid_n, svc_n in [
+    (3, "service-ipc-reg"),
+    (5, "service-blk"),
+    (4, "service-store"),
+    (6, "service-vfs"),
+    (7, "service-assembler"),
+    (8, "service-net"),
+]:
+    require(
+        rf"^\[service-pm\]\[supervise\] service pid {pid_n} \({svc_n}\) terminated unexpectedly \(cause=Fault\) — reclaiming & respawning$",
+        f"{svc_n} 故障捕获与回收重启审计",
+        sf5,
+        "Foundation-5",
+    )
+    require(
+        rf"^\[service-pm\]\[supervise\] service pid {pid_n} \({svc_n}\) recovered \(respawn #1\)$",
+        f"{svc_n} 恢复完成审计",
+        sf5,
+        "Foundation-5",
+    )
+    require(
+        rf"^caps supervise-fault {svc_n} \(pid {pid_n}\) -> ok \(respawns=1, stale_handle=InvalidPid\)$",
+        f"{svc_n} 确定性 PID 重生与旧能力句柄 ABA 失效验证",
+        sf5,
+        "Foundation-5",
+    )
+require(
+    r"^\[service-pm\]\[supervise\] service-vfs remounting committed Lore tip \(uncommitted overlay/tmpfs discarded\)$",
+    "service-vfs 重挂载已提交 Lore tip 审计",
+    sf5,
+    "Foundation-5",
+)
+require(r"^6 0$", "service-ipc-reg 重生后 call reg look vfs 恢复", sf5, "Foundation-5")
+require(r"^ipc-reg schemas: 7 services$", "service-ipc-reg 重生后完整恢复 7 服务契约表", sf5, "Foundation-5")
+require(r"^blktest -> read/write roundtrip byte-exact", "service-blk 重生后块数据面恢复", sf5, "Foundation-5")
+require(r"^lore status -> branch=keep dirty=0 ", "service-store 重生后持久化分支状态恢复", sf5, "Foundation-5")
+require(r"^vfs-uncommitted-discarded-ok$", "service-vfs 重生后丢弃未提交 Overlay 脏草稿", sf5, "Foundation-5")
+require(r"^vfs-tmpfs-reset-ok$", "service-vfs 重生后重置易失 tmpfs", sf5, "Foundation-5")
+require(r"^alpha-keep$", "service-vfs 重生后已提交 /data/reboot.txt 完好", sf5, "Foundation-5")
+require(r"^00000020 05e5ce65$", "各服务重生后 Cordis /pkg/sum 正常执行", sf5, "Foundation-5")
+require(r"^HELLO from package launch", "service-assembler 重生后 Cordis 包启动恢复", sf5, "Foundation-5")
+require(r"^netstat -> throughput 0 bps$", "常驻 service-net 重生后 netstat 即时响应", sf5, "Foundation-5")
+require(r"^net: channel=simulated frames=8 rx_bytes=8192", "常驻 service-net 重生后 run net 渠道往返正常", sf5, "Foundation-5")
+require(r"^ps -> 11 entries \(list printed by service-pm\)$", "6 大受监督服务崩溃恢复后零 PID 泄漏", sf5, "Foundation-5")
+if int(free_blocks_rows[3][2]) != int(free_blocks_rows[0][2]) or int(free_pages_rows[3][2]) > int(free_pages_rows[0][2]):
+    sys.exit(
+        f"Foundation-5 验收失败: 6 次受监督服务崩溃恢复前后内存池存在泄漏 "
+        f"blocks {free_blocks_rows[0][2]}->{free_blocks_rows[3][2]}, "
+        f"pages {free_pages_rows[0][2]}->{free_pages_rows[3][2]}\n{sf5}"
+    )
+print(
+    f"[Foundation-5 Boot1] 9x 4KiB W^X PIE services, online ws0 grow/shrink (32->40->32 MiB, pools={pools_mib} MiB), "
+    f"& 6/6 supervised service fault recovery (0 block/page leaks, ABA InvalidPid) OK"
 )
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
@@ -3171,6 +3489,17 @@ for artifact in "$REL_DIR"/*; do
 done
 SYSTEM_IMAGE="$MEDIA_DIR/system-next.bin"
 "$ROOT_DIR/target/release/pkgimg" --system-bin "$NEXT_COMMANDS" "$SYSTEM_IMAGE"
+# Live On-Demand Lore Volume Expansion: expand lore-a.img from 32 MiB -> 48 MiB before Boot 2!
+python3 - "$MEDIA_DIR/lore-a.img" <<'PYGROW'
+import os, sys
+p = sys.argv[1]
+old_sz = os.path.getsize(p)
+if old_sz != 32 * 1024 * 1024:
+    raise SystemExit(f"expected 32 MiB lore-a.img before growth, got {old_sz}")
+with open(p, "r+b") as f:
+    f.truncate(48 * 1024 * 1024)
+assert os.path.getsize(p) == 48 * 1024 * 1024
+PYGROW
 FIRST_LOG="$LOG"
 LOG=target/reboot.log
 test_boot inject_recovery
@@ -3301,6 +3630,30 @@ print(
     f"(max_safe_ttl_ms=25000, experimental=on, persist-t retained, blk.xdbg sectors={m_xdbg[1]}); "
     f"/disk/.history cold-reboot persistence OK"
 )
+
+# Foundation 2 (Boot 2): Live On-Demand Lore Volume Growth (32 MiB -> 48 MiB) + Dual-Arena Rebalance Compaction
+m_exp = re.search(
+    r"^expand-reboot-begin\n(.*?)^expand-reboot-end\n",
+    log,
+    re.M | re.S,
+)
+if not m_exp:
+    sys.exit("Foundation-2 冷重启扩容验收失败: reboot.log 中缺少 expand-reboot-begin..expand-reboot-end 区间")
+exp_sec = m_exp.group(1)
+for pat, desc in [
+    (r"^volume: \d+/\d+ KiB \(total 49152 KiB, arena 1, live [1-9]\d* objs\)$", "重启后 lore status 自动识别 48 MiB (49152 KiB) 卷"),
+    (r"^/data\s+lore\s+rw\s+branch=keep \d+/\d+ KiB \(vol 49152 KiB, a1\)$", "重启后 df 自动识别 48 MiB (49152 KiB) 卷"),
+    (r"^volume: \d+/24575 KiB \(total 49152 KiB, arena 1, live [1-9]\d* objs\)$", "首次扩容 GC 重平衡至 48 MiB 平衡区 (24575 KiB, arena 1)"),
+    (r"^volume: \d+/24575 KiB \(total 49152 KiB, arena 0, live [1-9]\d* objs\)$", "二次 GC 干净翻转至 48 MiB 平衡区 (24575 KiB, arena 0)"),
+    (r"^/data\s+lore\s+rw\s+branch=keep \d+/24575 KiB \(vol 49152 KiB, a0\)$", "扩容重平衡后 df 报告 24575 KiB / vol 49152 KiB, a0"),
+    (r"^alpha-keep$", "扩容与双区压缩后 /data/reboot.txt 零丢数完好"),
+]:
+    if not re.search(pat, exp_sec, re.M):
+        sys.exit(f"Foundation-2 扩容验收失败 [{desc}]: 未匹配 {pat!r}\n--- expand section ---\n{exp_sec}")
+gc_hits = re.findall(r"^lore gc -> ok \(reclaimed \d+ objs / \d+ bytes, sectors \d+ -> \d+, arena ([01])\)$", exp_sec, re.M)
+if gc_hits != ["1", "0"]:
+    sys.exit(f"Foundation-2 扩容验收失败: 期望扩容后 2 次 lore gc 依次落入 arena 1 -> 0，实际 {gc_hits}\n{exp_sec}")
+print("[Foundation-2 Boot2] Live 32 MiB -> 48 MiB volume growth (49152 KiB, balanced 24575 KiB dual-arena, 0 data loss) OK")
 PYR2REBOOT
 python3 - "$FIRST_LOG" "$LOG" <<'PY'
 from pathlib import Path

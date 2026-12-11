@@ -280,12 +280,28 @@ pub fn subcommand_owner(buf: &[u8], start: usize) -> Option<&[u8]> {
 pub fn subcommands_for(cmd: &[u8]) -> &'static [&'static [u8]] {
     match cmd {
         b"ws" => &[
-            b"list", b"create", b"rename", b"switch", b"status", b"logs", b"restart", b"destroy",
-            b"freeze", b"thaw", b"daemon", b"quota", b"grow", b"shrink", b"send", b"recv", b"chan",
+            b"list",
+            b"create",
+            b"rename",
+            b"switch",
+            b"status",
+            b"logs",
+            b"restart",
+            b"destroy",
+            b"attention",
+            b"freeze",
+            b"thaw",
+            b"daemon",
+            b"quota",
+            b"grow",
+            b"shrink",
+            b"send",
+            b"recv",
+            b"chan",
         ],
         b"lore" => &[
-            b"status", b"commit", b"discard", b"branches", b"checkout", b"merge", b"log", b"init",
-            b"fork", b"handoff", b"trash", b"sync", b"archive", b"shadow",
+            b"status", b"commit", b"discard", b"gc", b"branches", b"checkout", b"merge", b"log",
+            b"init", b"fork", b"handoff", b"trash", b"sync", b"archive", b"shadow",
         ],
         b"caps" => &[
             b"grant-safe",

@@ -115,8 +115,35 @@ Example: cat /disk/README.TXT\n",
     };
     let source = path.unwrap_or(STDIN_LABEL);
     with_file("cat", source, |client, file| {
-        let total = read_source(client, path, file)?;
         let captured = is_stdout_captured();
+        if path.is_none() {
+            // 流式透传 stdin（支持任意长度并发内核管道；下游断管立即停读退出）。
+            let chunk = &mut file[..4096];
+            let mut printed = 0usize;
+            let mut last_byte = b'\n';
+            loop {
+                let got = read(chunk);
+                if got == 0 {
+                    break;
+                }
+                if captured {
+                    write(&chunk[..got]);
+                    if sos_app::is_stdout_broken_pipe() {
+                        break;
+                    }
+                } else if printed < 1024 {
+                    let take = got.min(1024 - printed);
+                    write(&chunk[..take]);
+                    last_byte = chunk[take - 1];
+                    printed += take;
+                }
+            }
+            if !captured && printed > 0 && last_byte != b'\n' {
+                write(b"\n");
+            }
+            return Ok(());
+        }
+        let total = read_source(client, path, file)?;
         let preview = if captured { total } else { total.min(1024) };
         write(&file[..preview]);
         if !captured && preview > 0 && file[preview - 1] != b'\n' {
@@ -181,6 +208,55 @@ fn head_tail(tail: bool) -> u32 {
     let source = path.unwrap_or(STDIN_LABEL);
     let n = n_u32 as usize;
     with_file(command, source, |client, file| {
+        // `head` 从 stdin 流式读取：达到 N 行或 N 字节后立即退出，自动关闭读端并向并发上游触发 BrokenPipe 背压！
+        if !tail && path.is_none() {
+            let chunk = &mut file[..4096];
+            let mut rem = n;
+            let mut last_byte = b'\n';
+            let mut emitted = false;
+            while rem > 0 {
+                let want = match kind {
+                    CountKind::Bytes => rem.min(chunk.len()),
+                    CountKind::Lines => chunk.len(),
+                };
+                let got = read(&mut chunk[..want]);
+                if got == 0 {
+                    break;
+                }
+                match kind {
+                    CountKind::Bytes => {
+                        write(&chunk[..got]);
+                        last_byte = chunk[got - 1];
+                        emitted = true;
+                        rem -= got;
+                    }
+                    CountKind::Lines => {
+                        let mut take = got;
+                        for (i, &b) in chunk[..got].iter().enumerate() {
+                            if b == b'\n' {
+                                rem -= 1;
+                                if rem == 0 {
+                                    take = i + 1;
+                                    break;
+                                }
+                            }
+                        }
+                        if take > 0 {
+                            write(&chunk[..take]);
+                            last_byte = chunk[take - 1];
+                            emitted = true;
+                        }
+                    }
+                }
+                if sos_app::is_stdout_broken_pipe() {
+                    break;
+                }
+            }
+            if !is_stdout_captured() && emitted && last_byte != b'\n' {
+                write(b"\n");
+            }
+            return Ok(());
+        }
         let bytes = match kind {
             CountKind::Lines => {
                 let got = read_source(client, path, file)?;

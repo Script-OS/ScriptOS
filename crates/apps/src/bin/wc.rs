@@ -76,9 +76,9 @@ fn wc() -> u32 {
 
     // 每个 wc 进程只执行一次；文件暂存区独占本进程的零初始化数据页。
     let file = unsafe { &mut *(&raw mut FILE) };
-    let (source, len) = match path {
+    let (source, lines, len) = match path {
         Some(path) => match fs::read(path.as_bytes(), file) {
-            Ok(len) => (path, len),
+            Ok(len) => (path, count_lines(&file[..len]), len),
             Err(ERR_CAP_DENIED) => {
                 let cap = if is_safe_path(path) {
                     "CAP_SAFE_ACCESS"
@@ -94,24 +94,26 @@ fn wc() -> u32 {
             }
         },
         None => {
-            let mut total = 0;
-            while total < file.len() {
-                let got = sos_app::read(&mut file[total..]);
+            // 流式分块统计 stdin（支持任意长度内核管道，无 16 KiB / 48 KiB 上限）。
+            let chunk = &mut file[..4096];
+            let mut total = 0usize;
+            let mut lines = 0usize;
+            loop {
+                let got = sos_app::read(chunk);
                 if got == 0 {
                     break;
                 }
+                lines += count_lines(&chunk[..got]);
                 total += got;
             }
-            ("<stdin>", total)
+            ("<stdin>", lines, total)
         }
     };
     if parsed.bits & OPT_C != 0 {
         let _ = writeln!(Stdout, "{len}");
     } else if parsed.bits & OPT_L != 0 {
-        let lines = count_lines(&file[..len]);
         let _ = writeln!(Stdout, "{lines}");
     } else {
-        let lines = count_lines(&file[..len]);
         let _ = writeln!(Stdout, "{lines} {len} {source}");
     }
     0

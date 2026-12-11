@@ -278,6 +278,10 @@ fn ux2_subcommand_pkg_and_path_tab_completion() {
     assert_eq!(out[0], b"switch");
     assert_eq!(filter_subcommands(b"ws", b"ren", &mut out), 1);
     assert_eq!(out[0], b"rename");
+    assert_eq!(filter_subcommands(b"ws", b"att", &mut out), 1);
+    assert_eq!(out[0], b"attention");
+    assert_eq!(filter_subcommands(b"lore", b"gc", &mut out), 1);
+    assert_eq!(out[0], b"gc");
     assert_eq!(filter_subcommands(b"lore", b"tr", &mut out), 1);
     assert_eq!(out[0], b"trash");
     assert_eq!(filter_subcommands(b"caps", b"tem", &mut out), 1);
@@ -303,7 +307,10 @@ fn ux2_subcommand_pkg_and_path_tab_completion() {
         b"uname",
         b"more",
         b"edit",
+        b"kill",
         b"unalias",
+        b"jobs",
+        b"fg",
     ] {
         let mut hit: [&[u8]; 4] = [&[]; 4];
         let n = filter_commands(cmd, &mut hit);

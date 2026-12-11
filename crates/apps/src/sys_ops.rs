@@ -5,20 +5,23 @@
 
 use crate::client;
 use crate::cmd::{
-    classify, disk_capacity_kib, format_uname, format_uptime_hms, is_help_flag, is_help_opt,
-    launch_target, parse_handoff_src, parse_lore_init_mode, parse_pid, parse_sync_class,
-    parse_uname_args, parse_ws_create_args, vfs_err_name, ws_state_name, FreeSummary, ShellCmd,
-    UnameCmd, ARGC_MAX, CAPS_HELP, DF_HELP, DMESG_HELP, FREE_HELP, LORE_HELP, PS_HELP, RUN_HELP,
-    SHELL_PATH_MAX, UNAME_HELP, UPTIME_HELP, WHICH_HELP, WS_HELP,
+    classify, decode_net_sync_frame, disk_capacity_kib, encode_net_sync_frame, format_uname,
+    format_uptime_hms, is_help_flag, is_help_opt, launch_target, parse_handoff_src,
+    parse_kill_args, parse_lore_init_mode, parse_pid, parse_supervised_service, parse_sync_class,
+    parse_uname_args, parse_ws_attention, parse_ws_create_args, vfs_err_name, ws_state_name,
+    FreeSummary, KillCmd, KillTarget, ShellCmd, UnameCmd, ARGC_MAX, CAPS_HELP, DF_HELP,
+    DMESG_HELP, FREE_HELP, KILL_HELP, LORE_HELP, NET_SYNC_FRAME_LEN, NET_SYNC_PKT_ACK,
+    NET_SYNC_PKT_DATA, NET_SYNC_PKT_HELLO, NET_SYNC_ROLE_CLIENT, NET_SYNC_ROLE_SERVER, PS_HELP,
+    RUN_HELP, SHELL_PATH_MAX, UNAME_HELP, UPTIME_HELP, WHICH_HELP, WS_HELP,
 };
 use shared::{
     Error, Message, FAULT_ACTION_RESUME, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND,
     USER_STACK_GUARD_VA, WATCH_OP_REGISTER, WS_CREATE_INTERACTIVE, WS_FRAME_MAX,
     WS_OP_CHAN_METRICS, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FREEZE, WS_OP_GROW,
-    WS_OP_KLOG_DUMP, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF, WS_OP_SET_NAME,
-    WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW, WS_OP_VCON_DUMP, WS_STATE_DEAD,
-    WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING, WS_STATUS_FLAG_DAEMON,
-    WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
+    WS_OP_KLOG_DUMP, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SCHED_INFO, WS_OP_SELF,
+    WS_OP_SET_NAME, WS_OP_SET_WEIGHT, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW,
+    WS_OP_VCON_DUMP, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING,
+    WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
 };
 use sos_services::app_vfs::Client;
 use sos_services::asm_protocol::CMD_ACTIVE_PACKAGES;
@@ -44,19 +47,26 @@ use sos_services::chan_frame::{
 };
 use sos_services::console::{putdec, puthex, puthex32, puthex8, putstr};
 use sos_services::mm_protocol::{decode_mem_info_reply, CMD_MEM_INFO, PERM_RW};
-use sos_services::net_protocol::{CMD_METRICS as NET_CMD_METRICS, NET_PID};
+use sos_services::net_protocol::{
+    CHANNEL_VIRTIO, CMD_METRICS as NET_CMD_METRICS, CMD_RECV as NET_CMD_RECV,
+    CMD_SEND as NET_CMD_SEND, CMD_SWITCH as NET_CMD_SWITCH, ERR_SUCCESS as NET_ERR_SUCCESS,
+    NET_PID,
+};
 use sos_services::package_image::ActiveSelection;
 use sos_services::pm_protocol::{
-    decode_proc_stats_reply, ProcStats, CMD_CHECK_HANDLE, CMD_PROC_STATS, CMD_WS_OP, IP_PID,
-    MM_PID, PM_PID,
+    decode_proc_stats_reply, ProcStats, CMD_CHECK_HANDLE, CMD_KILL_JOB, CMD_PROC_STATS,
+    CMD_SUPERVISE_FAULT, CMD_WS_OP, IP_PID, KILL_TARGET_JOB, KILL_TARGET_PID, MM_PID, PM_PID,
 };
 use sos_services::reg_protocol::CMD_QUERY_SCHEMA;
 use sos_services::schema::{decode_query_reply, encode_query_req, OpcodeSpec, DRIVER_CONTRACTS};
 use sos_services::shell_protocol::{
-    APP_CRASH, APP_HELLO, APP_PATH, APP_WASM, CMD_PS, CMD_RUN, SHELL_ARGV_MAX, SHELL_ARGV_OFF,
-    SHELL_PID,
+    APP_CRASH, APP_HELLO, APP_NET, APP_PATH, APP_WASM, CMD_PS, CMD_RUN, SHELL_ARGV_MAX,
+    SHELL_ARGV_OFF, SHELL_PID,
 };
-use sos_services::store_protocol::{CMD_BRANCH_TIP, ST_PID};
+use sos_services::store_protocol::{
+    CMD_BRANCH_TIP, CMD_GC_COMPACT as STORE_CMD_GC_COMPACT,
+    CMD_VOLUME_USAGE as STORE_CMD_VOLUME_USAGE, ERR_CAP_DENIED as STORE_ERR_CAP_DENIED, ST_PID,
+};
 use sos_services::syscall;
 
 /// QEMU virt CLINT 时钟频率：10 MHz => 1 ms = 10_000 ticks。
@@ -504,9 +514,17 @@ fn chan_err_name(code: u32) -> &'static str {
     }
 }
 
+const NET_RX_RAW_CAP: usize = 1536;
+const NET_SYNC_TX_OFF: u32 = 0x3_0000;
+const NET_SYNC_RX_OFF: u32 = 0x3_1000;
+const NET_SYNC_POLL_TICKS: u64 = 10_000;
+const NET_SYNC_RTX_TICKS: u64 = 300_000;
+const NET_SYNC_TIMEOUT_TICKS: u64 = 150_000_000;
+
 struct SyncBuffers {
     buf_a: [u8; SYNC_BUF_A_LEN],
     buf_b: [u8; SYNC_BUF_B_LEN],
+    net_rx_raw: [u8; NET_RX_RAW_CAP],
 }
 
 struct SyncBuffersCell(core::cell::UnsafeCell<SyncBuffers>);
@@ -516,8 +534,9 @@ fn sync_buffers_mut() -> &'static mut SyncBuffers {
     static BUFS: SyncBuffersCell = SyncBuffersCell(core::cell::UnsafeCell::new(SyncBuffers {
         buf_a: [0; SYNC_BUF_A_LEN],
         buf_b: [0; SYNC_BUF_B_LEN],
+        net_rx_raw: [0; NET_RX_RAW_CAP],
     }));
-    // SAFETY: `/bin/lore` 为单线程命令进程，仅由 `serve-ws`/`pull-ws` 独占访问。
+    // SAFETY: `/bin/lore` 为单线程命令进程，仅由 `serve-ws`/`pull-ws`/`serve-net`/`pull-net` 独占访问。
     unsafe { &mut *BUFS.0.get() }
 }
 
@@ -956,11 +975,529 @@ fn lore_sync() -> u32 {
         }
         Some("serve-ws") => lore_sync_serve_ws(),
         Some("pull-ws") => lore_sync_pull_ws(),
+        Some("serve-net") => lore_sync_serve_net(),
+        Some("pull-net") => lore_sync_pull_net(),
         _ => {
-            putstr("lore: usage: lore sync <mark <path> <sync|local-only>|class <path>|list|export-delta <src> <base> <dst>|import-delta <src> <target>|serve-ws <ws> [branch]|pull-ws <ws> <target>>\n");
+            putstr("lore: usage: lore sync <mark <path> <sync|local-only>|class <path>|list|export-delta <src> <base> <dst>|import-delta <src> <target>|serve-ws <ws> [branch]|pull-ws <ws> <target>|serve-net [branch]|pull-net <target>>\n");
             1
         }
     }
+}
+
+fn net_ensure_virtio() -> Result<(), u32> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = NET_CMD_SWITCH;
+    msg.payload[4..8].copy_from_slice(&CHANNEL_VIRTIO.to_le_bytes());
+    if syscall::ipc_send(NET_PID, msg) != Error::Success {
+        return Err(CHAN_ERR_WS_ERROR);
+    }
+    let rep = client::wait_reply(NET_PID, NET_CMD_SWITCH);
+    if client::vu32(&rep, 4) != NET_ERR_SUCCESS {
+        return Err(CHAN_ERR_WS_ERROR);
+    }
+    Ok(())
+}
+
+fn net_send_pkt(net_hpa: usize, frame: &[u8; NET_SYNC_FRAME_LEN]) -> Result<(), u32> {
+    let tx_va = client::W_VA + NET_SYNC_TX_OFF as usize;
+    for (i, &b) in frame.iter().enumerate() {
+        unsafe { core::ptr::write_volatile((tx_va + i) as *mut u8, b) };
+    }
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = NET_CMD_SEND;
+    msg.payload[4..12].copy_from_slice(&(net_hpa as u64).to_le_bytes());
+    msg.payload[12..16].copy_from_slice(&NET_SYNC_TX_OFF.to_le_bytes());
+    msg.payload[16..20].copy_from_slice(&(NET_SYNC_FRAME_LEN as u32).to_le_bytes());
+    if syscall::ipc_send(NET_PID, msg) != Error::Success {
+        return Err(CHAN_ERR_WS_ERROR);
+    }
+    let rep = client::wait_reply(NET_PID, NET_CMD_SEND);
+    if client::vu32(&rep, 4) != NET_ERR_SUCCESS {
+        return Err(CHAN_ERR_WS_ERROR);
+    }
+    Ok(())
+}
+
+fn net_try_recv_raw(net_hpa: usize, out: &mut [u8; NET_RX_RAW_CAP]) -> Option<usize> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = NET_CMD_RECV;
+    msg.payload[4..12].copy_from_slice(&(net_hpa as u64).to_le_bytes());
+    msg.payload[12..16].copy_from_slice(&NET_SYNC_RX_OFF.to_le_bytes());
+    msg.payload[16..20].copy_from_slice(&(NET_RX_RAW_CAP as u32).to_le_bytes());
+    if syscall::ipc_send(NET_PID, msg) != Error::Success {
+        return None;
+    }
+    let rep = client::wait_reply(NET_PID, NET_CMD_RECV);
+    if client::vu32(&rep, 4) != NET_ERR_SUCCESS {
+        return None;
+    }
+    let len = (client::vu64(&rep, 8) as usize).min(NET_RX_RAW_CAP);
+    if len == 0 {
+        return None;
+    }
+    let rx_va = client::W_VA + NET_SYNC_RX_OFF as usize;
+    for (i, slot) in out[..len].iter_mut().enumerate() {
+        *slot = unsafe { core::ptr::read_volatile((rx_va + i) as *const u8) };
+    }
+    Some(len)
+}
+
+fn net_drain_rx(net_hpa: usize, rx_raw: &mut [u8; NET_RX_RAW_CAP]) {
+    for _ in 0..32 {
+        if net_try_recv_raw(net_hpa, rx_raw).is_none() {
+            break;
+        }
+    }
+}
+
+fn net_send_ack(
+    net_hpa: usize,
+    my_role: u8,
+    chan_msg_kind: u8,
+    seq: u16,
+    sid: u16,
+) -> Result<(), u32> {
+    let mut eth = [0u8; NET_SYNC_FRAME_LEN];
+    encode_net_sync_frame(NET_SYNC_PKT_ACK, my_role, chan_msg_kind, seq, sid, &[], &mut eth)
+        .ok_or(CHAN_ERR_FRAME)?;
+    net_send_pkt(net_hpa, &eth)
+}
+
+fn net_wait_hello(net_hpa: usize, rx_raw: &mut [u8; NET_RX_RAW_CAP]) -> Result<u16, u32> {
+    let deadline = syscall::time().saturating_add(NET_SYNC_TIMEOUT_TICKS);
+    loop {
+        while let Some(rlen) = net_try_recv_raw(net_hpa, rx_raw) {
+            if let Some(pkt) = decode_net_sync_frame(&rx_raw[..rlen]) {
+                if pkt.pkt_kind == NET_SYNC_PKT_HELLO && pkt.sender_role == NET_SYNC_ROLE_CLIENT {
+                    return Ok(pkt.session_id);
+                }
+            }
+        }
+        if syscall::time() >= deadline {
+            return Err(CHAN_ERR_TIMEOUT);
+        }
+        syscall::yield_wait(NET_SYNC_POLL_TICKS);
+    }
+}
+
+fn net_send_framed(
+    net_hpa: usize,
+    sid: u16,
+    my_role: u8,
+    peer_role: u8,
+    msg_kind: u8,
+    payload: &[u8],
+    rx_raw: &mut [u8; NET_RX_RAW_CAP],
+) -> Result<usize, u32> {
+    let total_frames = frame_count(payload.len()).map_err(|e| match e {
+        FrameError::MessageTooLarge | FrameError::BufferTooSmall => CHAN_ERR_NO_SPACE,
+        _ => CHAN_ERR_INVALID_ARG,
+    })?;
+    let deadline = syscall::time().saturating_add(NET_SYNC_TIMEOUT_TICKS);
+    let mut cframe = [0u8; CHAN_FRAME_MAX];
+    let mut eth = [0u8; NET_SYNC_FRAME_LEN];
+
+    for seq in 0..total_frames {
+        let flen = encode_frame(msg_kind, payload, seq, &mut cframe).map_err(|_| CHAN_ERR_FRAME)?;
+        encode_net_sync_frame(
+            NET_SYNC_PKT_DATA,
+            my_role,
+            msg_kind,
+            seq,
+            sid,
+            &cframe[..flen],
+            &mut eth,
+        )
+        .ok_or(CHAN_ERR_FRAME)?;
+
+        loop {
+            net_send_pkt(net_hpa, &eth)?;
+            let rtx_dl = syscall::time()
+                .saturating_add(NET_SYNC_RTX_TICKS)
+                .min(deadline);
+            let mut acked = false;
+            loop {
+                while let Some(rlen) = net_try_recv_raw(net_hpa, rx_raw) {
+                    let Some(pkt) = decode_net_sync_frame(&rx_raw[..rlen]) else {
+                        continue;
+                    };
+                    if pkt.sender_role != peer_role || pkt.session_id != sid {
+                        continue;
+                    }
+                    if pkt.pkt_kind == NET_SYNC_PKT_ACK
+                        && pkt.chan_msg_kind == msg_kind
+                        && pkt.seq == seq
+                    {
+                        acked = true;
+                        break;
+                    }
+                    if pkt.pkt_kind == NET_SYNC_PKT_DATA && pkt.chan_msg_kind != msg_kind {
+                        let next_phase = (msg_kind == MSG_ADVERTISE
+                            && pkt.chan_msg_kind == MSG_WANT)
+                            || (msg_kind == MSG_WANT && pkt.chan_msg_kind == MSG_DELTA);
+                        if next_phase && seq + 1 == total_frames {
+                            acked = true;
+                            break;
+                        }
+                        let _ = net_send_ack(net_hpa, my_role, pkt.chan_msg_kind, pkt.seq, sid);
+                    }
+                }
+                if acked || syscall::time() >= rtx_dl {
+                    break;
+                }
+                syscall::yield_wait(NET_SYNC_POLL_TICKS);
+            }
+            if acked {
+                break;
+            }
+            if syscall::time() >= deadline {
+                return Err(CHAN_ERR_TIMEOUT);
+            }
+        }
+    }
+    Ok(payload.len())
+}
+
+fn net_recv_framed(
+    net_hpa: usize,
+    sid: u16,
+    my_role: u8,
+    peer_role: u8,
+    expected_kind: u8,
+    send_hello: bool,
+    out: &mut [u8],
+    rx_raw: &mut [u8; NET_RX_RAW_CAP],
+) -> Result<usize, u32> {
+    let mut asm = FrameAssembler::new();
+    let mut expected_seq = 0u16;
+    let deadline = syscall::time().saturating_add(NET_SYNC_TIMEOUT_TICKS);
+    let mut next_hello = 0u64;
+    let mut hello_eth = [0u8; NET_SYNC_FRAME_LEN];
+    if send_hello {
+        encode_net_sync_frame(
+            NET_SYNC_PKT_HELLO,
+            NET_SYNC_ROLE_CLIENT,
+            0,
+            0,
+            sid,
+            &[],
+            &mut hello_eth,
+        )
+        .ok_or(CHAN_ERR_FRAME)?;
+    }
+
+    loop {
+        let now = syscall::time();
+        if send_hello && expected_seq == 0 && now >= next_hello {
+            net_send_pkt(net_hpa, &hello_eth)?;
+            next_hello = now.saturating_add(NET_SYNC_RTX_TICKS);
+        }
+        while let Some(rlen) = net_try_recv_raw(net_hpa, rx_raw) {
+            let Some(pkt) = decode_net_sync_frame(&rx_raw[..rlen]) else {
+                continue;
+            };
+            if pkt.sender_role != peer_role || pkt.session_id != sid {
+                continue;
+            }
+            if pkt.pkt_kind != NET_SYNC_PKT_DATA {
+                continue;
+            }
+            if pkt.chan_msg_kind != expected_kind {
+                let _ = net_send_ack(net_hpa, my_role, pkt.chan_msg_kind, pkt.seq, sid);
+                continue;
+            }
+            if pkt.seq < expected_seq {
+                let _ = net_send_ack(net_hpa, my_role, expected_kind, pkt.seq, sid);
+                continue;
+            }
+            if pkt.seq > expected_seq {
+                continue;
+            }
+            match asm.push(&pkt.subframe[..pkt.subframe_len as usize], out) {
+                Ok(None) => {
+                    net_send_ack(net_hpa, my_role, expected_kind, pkt.seq, sid)?;
+                    expected_seq = expected_seq.saturating_add(1);
+                }
+                Ok(Some((kind, msg_len))) => {
+                    if kind != expected_kind {
+                        return Err(CHAN_ERR_UNEXPECTED_KIND);
+                    }
+                    net_send_ack(net_hpa, my_role, expected_kind, pkt.seq, sid)?;
+                    let _ = net_send_ack(net_hpa, my_role, expected_kind, pkt.seq, sid);
+                    return Ok(msg_len);
+                }
+                Err(FrameError::BufferTooSmall | FrameError::MessageTooLarge) => {
+                    return Err(CHAN_ERR_NO_SPACE);
+                }
+                Err(_) => return Err(CHAN_ERR_FRAME),
+            }
+        }
+        if syscall::time() >= deadline {
+            return Err(CHAN_ERR_TIMEOUT);
+        }
+        syscall::yield_wait(NET_SYNC_POLL_TICKS);
+    }
+}
+
+fn lore_sync_serve_net_inner(net_hpa: usize, branch: &str) -> u32 {
+    if let Err(err) = net_ensure_virtio() {
+        putstr("lore sync serve-net ");
+        putstr(branch);
+        putstr(" -> ");
+        putstr(chan_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    let bufs = sync_buffers_mut();
+    let mut vfs = Client::new();
+    let (adv_len, _) = match vfs.sync_build_adv(branch.as_bytes(), &mut bufs.buf_a) {
+        Ok(res) => res,
+        Err(err) => {
+            putstr("lore sync serve-net ");
+            putstr(branch);
+            putstr(" -> ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    net_drain_rx(net_hpa, &mut bufs.net_rx_raw);
+    let sid = match net_wait_hello(net_hpa, &mut bufs.net_rx_raw) {
+        Ok(id) => id,
+        Err(err) => {
+            putstr("lore sync serve-net ");
+            putstr(branch);
+            putstr(" -> ");
+            putstr(chan_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    if let Err(err) = net_send_framed(
+        net_hpa,
+        sid,
+        NET_SYNC_ROLE_SERVER,
+        NET_SYNC_ROLE_CLIENT,
+        MSG_ADVERTISE,
+        &bufs.buf_a[..adv_len],
+        &mut bufs.net_rx_raw,
+    ) {
+        putstr("lore sync serve-net ");
+        putstr(branch);
+        putstr(" -> ");
+        putstr(chan_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    let want_len = match net_recv_framed(
+        net_hpa,
+        sid,
+        NET_SYNC_ROLE_SERVER,
+        NET_SYNC_ROLE_CLIENT,
+        MSG_WANT,
+        false,
+        &mut bufs.buf_b,
+        &mut bufs.net_rx_raw,
+    ) {
+        Ok(n) => n,
+        Err(err) => {
+            putstr("lore sync serve-net ");
+            putstr(branch);
+            putstr(" -> ");
+            putstr(chan_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    let (delta_len, objects) = match vfs.sync_build_delta(
+        branch.as_bytes(),
+        &bufs.buf_b[..want_len],
+        &mut bufs.buf_a,
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            putstr("lore sync serve-net ");
+            putstr(branch);
+            putstr(" -> ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    if let Err(err) = net_send_framed(
+        net_hpa,
+        sid,
+        NET_SYNC_ROLE_SERVER,
+        NET_SYNC_ROLE_CLIENT,
+        MSG_DELTA,
+        &bufs.buf_a[..delta_len],
+        &mut bufs.net_rx_raw,
+    ) {
+        putstr("lore sync serve-net ");
+        putstr(branch);
+        putstr(" -> ");
+        putstr(chan_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+
+    putstr("lore sync serve-net ");
+    putstr(branch);
+    putstr(" -> ok (adv=");
+    putdec(adv_len);
+    putstr("B, delta=");
+    putdec(delta_len);
+    putstr("B, objects=");
+    putdec(objects as usize);
+    putstr(")\n");
+    0
+}
+
+fn lore_sync_serve_net() -> u32 {
+    let branch = arg_str(2).filter(|s| !s.is_empty()).unwrap_or("main");
+    if arg_str(3).is_some() {
+        putstr("lore: usage: lore sync serve-net [branch]\n");
+        return 1;
+    }
+    let Some(net_hpa) = client::alloc_block(client::W_VA) else {
+        putstr("lore sync serve-net ");
+        putstr(branch);
+        putstr(" -> NoSpace\n");
+        return 1;
+    };
+    let rc = lore_sync_serve_net_inner(net_hpa, branch);
+    client::free_block(net_hpa);
+    rc
+}
+
+fn lore_sync_pull_net_inner(net_hpa: usize, target: &str) -> u32 {
+    if let Err(err) = net_ensure_virtio() {
+        putstr("lore sync pull-net -> ");
+        putstr(target);
+        putstr(" ");
+        putstr(chan_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    let bufs = sync_buffers_mut();
+    net_drain_rx(net_hpa, &mut bufs.net_rx_raw);
+    let t = syscall::time();
+    let sid = (((t ^ (t >> 16)) as u16) & 0xFFFE) | 1;
+    let mut vfs = Client::new();
+
+    let adv_len = match net_recv_framed(
+        net_hpa,
+        sid,
+        NET_SYNC_ROLE_CLIENT,
+        NET_SYNC_ROLE_SERVER,
+        MSG_ADVERTISE,
+        true,
+        &mut bufs.buf_a,
+        &mut bufs.net_rx_raw,
+    ) {
+        Ok(n) => n,
+        Err(err) => {
+            putstr("lore sync pull-net -> ");
+            putstr(target);
+            putstr(" ");
+            putstr(chan_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    let (want_len, _) = match vfs.sync_build_want(&bufs.buf_a[..adv_len], &mut bufs.buf_b) {
+        Ok(res) => res,
+        Err(err) => {
+            putstr("lore sync pull-net -> ");
+            putstr(target);
+            putstr(" ");
+            putstr(vfs_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    if let Err(err) = net_send_framed(
+        net_hpa,
+        sid,
+        NET_SYNC_ROLE_CLIENT,
+        NET_SYNC_ROLE_SERVER,
+        MSG_WANT,
+        &bufs.buf_b[..want_len],
+        &mut bufs.net_rx_raw,
+    ) {
+        putstr("lore sync pull-net -> ");
+        putstr(target);
+        putstr(" ");
+        putstr(chan_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    let delta_len = match net_recv_framed(
+        net_hpa,
+        sid,
+        NET_SYNC_ROLE_CLIENT,
+        NET_SYNC_ROLE_SERVER,
+        MSG_DELTA,
+        false,
+        &mut bufs.buf_a,
+        &mut bufs.net_rx_raw,
+    ) {
+        Ok(n) => n,
+        Err(err) => {
+            putstr("lore sync pull-net -> ");
+            putstr(target);
+            putstr(" ");
+            putstr(chan_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+    let (new_objs, dedup) =
+        match vfs.sync_apply_raw_delta(target.as_bytes(), &bufs.buf_a[..delta_len]) {
+            Ok(res) => res,
+            Err(err) => {
+                putstr("lore sync pull-net -> ");
+                putstr(target);
+                putstr(" ");
+                putstr(vfs_err_name(err));
+                putstr("\n");
+                return 1;
+            }
+        };
+
+    putstr("lore sync pull-net -> ");
+    putstr(target);
+    putstr(" ok (new=");
+    putdec(new_objs as usize);
+    putstr(", dedup=");
+    putdec(dedup as usize);
+    putstr(", bytes=");
+    putdec(delta_len);
+    putstr(")\n");
+    0
+}
+
+fn lore_sync_pull_net() -> u32 {
+    let Some(target) = arg_str(2).filter(|s| !s.is_empty()) else {
+        putstr("lore: usage: lore sync pull-net <target-branch>\n");
+        return 1;
+    };
+    if arg_str(3).is_some() {
+        putstr("lore: usage: lore sync pull-net <target-branch>\n");
+        return 1;
+    }
+    let Some(net_hpa) = client::alloc_block(client::W_VA) else {
+        putstr("lore sync pull-net -> ");
+        putstr(target);
+        putstr(" NoSpace\n");
+        return 1;
+    };
+    let rc = lore_sync_pull_net_inner(net_hpa, target);
+    client::free_block(net_hpa);
+    rc
 }
 
 fn lore_archive() -> u32 {
@@ -1156,8 +1693,9 @@ pub fn lore() -> u32 {
     }
     match op {
         "status" => {
+            let mut vfs = Client::new();
             let mut branch_buf = [0u8; 32];
-            match Client::new().overlay_status(&mut branch_buf) {
+            match vfs.overlay_status(&mut branch_buf) {
                 Ok((blen, dirty, base_prefix)) => {
                     let bname = core::str::from_utf8(&branch_buf[..blen]).unwrap_or("main");
                     putstr("lore status -> branch=");
@@ -1167,6 +1705,19 @@ pub fn lore() -> u32 {
                     putstr(" base=");
                     puthex(base_prefix as usize);
                     putstr(" spaces={/bin:ro, /data:rw, /safe:cap, /trash:ro, /shadow:ro, /tmp:volatile, /disk:fat32}\n");
+                    if let Ok(v) = vfs.volume_usage() {
+                        putstr("volume: ");
+                        putdec((v.used_sectors / 2) as usize);
+                        putstr("/");
+                        putdec((v.arena_sectors / 2) as usize);
+                        putstr(" KiB (total ");
+                        putdec((v.total_sectors / 2) as usize);
+                        putstr(" KiB, arena ");
+                        putdec(v.active_arena as usize);
+                        putstr(", live ");
+                        putdec(v.live_objects as usize);
+                        putstr(" objs)\n");
+                    }
                     0
                 }
                 Err(err) => {
@@ -1177,6 +1728,28 @@ pub fn lore() -> u32 {
                 }
             }
         }
+        "gc" => match Client::new().gc_compact() {
+            Ok(g) => {
+                putstr("lore gc -> ok (reclaimed ");
+                putdec(g.reclaimed_objects as usize);
+                putstr(" objs / ");
+                putdec(g.reclaimed_bytes as usize);
+                putstr(" bytes, sectors ");
+                putdec(g.sectors_before as usize);
+                putstr(" -> ");
+                putdec(g.sectors_after as usize);
+                putstr(", arena ");
+                putdec(g.active_arena as usize);
+                putstr(")\n");
+                0
+            }
+            Err(err) => {
+                putstr("lore gc -> ");
+                putstr(vfs_err_name(err));
+                putstr("\n");
+                1
+            }
+        },
         "branches" => lore_list_branches(false),
         "init" => lore_init(),
         "fork" => lore_fork(),
@@ -1427,8 +2000,9 @@ fn pid_display_name(pid: usize) -> &'static str {
         5 => "service-blk",
         6 => "service-vfs",
         7 => "service-assembler",
-        8 => "shell",
-        9 => "ps",
+        8 => "service-net",
+        9 => "shell",
+        10 => "ps",
         _ => "app",
     }
 }
@@ -1469,12 +2043,14 @@ fn print_proc_stats_row(pid: usize, s: &ProcStats) {
     putdec(s.cap_checks as usize);
     putstr("/");
     putdec(s.cap_denials as usize);
+    putstr(" wt=");
+    putdec(s.weight as usize);
     putstr("\n");
 }
 
 fn show_proc_stats() -> u32 {
     if let Some(pid_arg) = arg_str(1) {
-        let Some(pid) = parse_pid(pid_arg).filter(|&p| p > 0 && p < 16) else {
+        let Some(pid) = parse_pid(pid_arg).filter(|&p| p > 0 && p < shared::MAX_PROCS) else {
             putstr("ps stats ");
             putstr(pid_arg);
             putstr(" -> InvalidArg\n");
@@ -1497,7 +2073,7 @@ fn show_proc_stats() -> u32 {
         }
     } else {
         let mut count = 0usize;
-        for pid in 1..16usize {
+        for pid in 1..shared::MAX_PROCS {
             if let Ok(s) = query_proc_stats(pid) {
                 print_proc_stats_row(pid, &s);
                 count += 1;
@@ -1687,12 +2263,32 @@ fn check_handle_semantics() -> u32 {
         || syscall::workspace(WS_OP_VCON_DUMP as usize, 0, 0).0 != Error::CapDenied
         || syscall::workspace(WS_OP_KLOG_DUMP as usize, 0, 0).0 != Error::CapDenied
         || syscall::workspace3(WS_OP_SET_NAME as usize, 0, b'x' as usize, 0).0 != Error::CapDenied
+        || syscall::workspace(WS_OP_SET_WEIGHT as usize, 0, 200).0 != Error::CapDenied
+        || syscall::workspace(WS_OP_SCHED_INFO as usize, 0, 0).0 != Error::Success
         || syscall::klog(b"probe") != Error::CapDenied
         || syscall::fault_reply(PM_PID, FAULT_ACTION_RESUME as usize) != Error::CapDenied
         || syscall::proc_metrics(PM_PID, metrics_buf.as_mut_ptr()).0 != Error::CapDenied
+        || syscall::proc_attention(PM_PID, 0).0 != Error::CapDenied
+        || syscall::pipe_create(PM_PID, SHELL_PID).0 != Error::CapDenied
     {
         putstr("caps: unprivileged kernel syscall was NOT rejected with CapDenied\n");
         return 1;
+    }
+
+    // 2b. 确认 service-store 的内部卷维护命令严格限定 VFS_PID，普通进程直调返回 ERR_CAP_DENIED：
+    for store_cmd in [STORE_CMD_GC_COMPACT, STORE_CMD_VOLUME_USAGE] {
+        let msg = client::send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = store_cmd;
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            putstr("caps: store probe send failed\n");
+            return 1;
+        }
+        let reply = client::wait_reply(ST_PID, store_cmd);
+        if client::vu32(&reply, 4) != STORE_ERR_CAP_DENIED {
+            putstr("caps: direct service-store gc/usage was NOT rejected with CapDenied\n");
+            return 1;
+        }
     }
 
     // 3. 委托具备根能力的 service-pm 执行特权句柄转授与真实 PID 复用 ABA 探针：
@@ -1733,6 +2329,7 @@ fn pm_err_name(err: Error) -> &'static str {
         Error::NoData => "NoData",
         Error::NoSpace => "NoSpace",
         Error::Io => "Io",
+        Error::BrokenPipe => "BrokenPipe",
     }
 }
 
@@ -2313,6 +2910,56 @@ fn stack_grow_recurse(depth: usize) -> bool {
     first == seed && last == (seed ^ 0xFF)
 }
 
+fn caps_supervise_fault() -> u32 {
+    let Some(name) = arg_str(1).filter(|s| !s.is_empty()) else {
+        putstr("usage: caps supervise-fault <reg|store|blk|vfs|asm|net>\n");
+        return 1;
+    };
+    if arg_str(2).is_some() {
+        putstr("usage: caps supervise-fault <reg|store|blk|vfs|asm|net>\n");
+        return 1;
+    }
+    let Some((target_pid, svc_label)) = parse_supervised_service(name) else {
+        putstr("caps supervise-fault ");
+        putstr(name);
+        putstr(" -> InvalidArg\n");
+        return 1;
+    };
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_SUPERVISE_FAULT;
+    msg.payload[1] = target_pid as u8;
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        putstr("caps supervise-fault ");
+        putstr(name);
+        putstr(" -> ");
+        putstr(pm_err_name(serr));
+        putstr("\n");
+        return 1;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_SUPERVISE_FAULT);
+    let err = syscall::err_of(client::vu32(&reply, 4) as usize);
+    let respawns = client::vu32(&reply, 8);
+    let aba_ok = client::vu32(&reply, 12);
+    if err != Error::Success || aba_ok == 0 {
+        putstr("caps supervise-fault ");
+        putstr(name);
+        putstr(" -> ");
+        putstr(pm_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    putstr("caps supervise-fault ");
+    putstr(svc_label);
+    putstr(" (pid ");
+    putdec(target_pid);
+    putstr(") -> ok (respawns=");
+    putdec(respawns as usize);
+    putstr(", stale_handle=InvalidPid)\n");
+    0
+}
+
 pub fn caps() -> u32 {
     let n = arg_count();
     if let Some(first) = arg_str(0) {
@@ -2332,6 +2979,7 @@ pub fn caps() -> u32 {
             }
             "revoke-safe" => return revoke_safe(),
             "check-handle" => return check_handle_semantics(),
+            "supervise-fault" => return caps_supervise_fault(),
             "probe-stack-grow" => {
                 if stack_grow_recurse(6) {
                     putstr("caps probe-stack-grow -> ok (depth=6, 24KiB verified)\n");
@@ -2562,6 +3210,53 @@ fn put_mem_col(mib: usize) {
     putstr(" MiB  ");
 }
 
+fn put_dec_pad(v: usize, width: usize) {
+    let mut digits = 1usize;
+    let mut n = v;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    putdec(v);
+    if digits < width {
+        for _ in digits..width {
+            syscall::putchar(b' ');
+        }
+    } else {
+        syscall::putchar(b' ');
+    }
+}
+
+fn put_hart_col(hart: Option<usize>) {
+    match hart {
+        Some(h) => {
+            syscall::putchar(b'h');
+            put_dec_pad(h, 4);
+        }
+        None => putstr("-    "),
+    }
+}
+
+fn ws_sched_info(id: usize) -> Option<(usize, usize, Option<usize>, usize, usize)> {
+    let (e0, f0) = syscall::workspace(WS_OP_SCHED_INFO as usize, id, 0);
+    if e0 != Error::Success {
+        return None;
+    }
+    let base_w = f0 & 0xffff;
+    let eff_w = (f0 >> 16) & 0xffff;
+    let raw_hart = (f0 >> 32) & 0xff;
+    let last_hart = (raw_hart < 0xff).then_some(raw_hart);
+    let (e1, migs) = syscall::workspace(WS_OP_SCHED_INFO as usize, id, 1);
+    let (e2, nvcsw) = syscall::workspace(WS_OP_SCHED_INFO as usize, id, 2);
+    Some((
+        base_w,
+        eff_w,
+        last_hart,
+        if e1 == Error::Success { migs } else { 0 },
+        if e2 == Error::Success { nvcsw } else { 0 },
+    ))
+}
+
 fn ws_print_guest_line(id: usize, st: &WsStatusInfo) {
     putstr("ws: id ");
     putdec(id);
@@ -2580,24 +3275,43 @@ fn ws_print_guest_line(id: usize, st: &WsStatusInfo) {
     if st.foreground {
         putstr(", foreground");
     }
-    let (merr, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
-    if merr == Error::Success {
-        let slices = (m2 >> 32) & 0xFFFF;
-        let last_hart = (m2 >> 48) & 0xFF;
-        if slices > 0 {
-            putstr(if last_hart > 0 {
-                ", parallel hart "
-            } else {
-                ", hart "
-            });
-            putdec(last_hart);
-            putstr(", slices ");
-            putdec(slices);
-        } else {
-            putstr(if st.interactive { ", hart 0" } else { ", hart 1" });
-        }
-    }
     putstr(")\n");
+
+    let (merr, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
+    let slices = if merr == Error::Success {
+        (m2 >> 32) & 0xFFFF
+    } else {
+        0
+    };
+    let (base_w, eff_w, last_hart, migs, nvcsw) = ws_sched_info(id).unwrap_or((
+        if st.interactive { 100 } else { 50 },
+        if st.foreground {
+            400
+        } else if st.interactive {
+            100
+        } else {
+            50
+        },
+        None,
+        0,
+        0,
+    ));
+    putstr("  sched: wt=");
+    putdec(eff_w);
+    putstr(" (base ");
+    putdec(base_w);
+    putstr("), hart=");
+    match last_hart {
+        Some(h) => putdec(h),
+        None => putstr("-"),
+    }
+    putstr(", mig=");
+    putdec(migs);
+    putstr(", slices=");
+    putdec(slices);
+    putstr(", nvcsw=");
+    putdec(nvcsw);
+    putstr("\n");
 }
 
 fn ws_list() {
@@ -2623,11 +3337,11 @@ fn ws_list() {
     putstr("Workspaces (foreground: ws ");
     putdec(fg_id);
     putstr("):\n");
-    putstr("  ID  NAME        TYPE         STATE       HART    MEM     SLICES\n");
+    putstr("  ID NAME      TYPE        STATE       WT    HART MIG  MEM     SLICES\n");
     for id in 0..8usize {
         if bitmap & (1 << id) == 0 {
             if id == 1 {
-                putstr("  1   ws1         interactive  Standby     hart 0  32 MiB  0\n");
+                putstr("  1  ws1       interactive Standby     100   -    0    32 MiB  0\n");
             }
             continue;
         }
@@ -2635,18 +3349,24 @@ fn ws_list() {
             continue;
         };
         let (merr, m2) = syscall::workspace(WS_OP_CHAN_METRICS as usize, id, 2);
-        let (slices, last_hart) = if merr == Error::Success {
-            (((m2 >> 32) & 0xFFFF), ((m2 >> 48) & 0xFF))
+        let slices = if merr == Error::Success {
+            (m2 >> 32) & 0xFFFF
         } else {
-            (0, if st.interactive { 0 } else { 1 })
-        };
-        let hart = if slices > 0 {
-            last_hart
-        } else if st.interactive {
             0
-        } else {
-            1
         };
+        let (_, eff_w, last_hart, migs, _) = ws_sched_info(id).unwrap_or((
+            if st.interactive { 100 } else { 50 },
+            if st.foreground {
+                400
+            } else if st.interactive {
+                100
+            } else {
+                50
+            },
+            None,
+            0,
+            0,
+        ));
         let (qerr, qbytes) = pm_ws_op(WS_OP_QUOTA, id, 0);
         let mib = if qerr == Error::Success {
             qbytes >> 20
@@ -2671,13 +3391,13 @@ fn ws_list() {
         let name = ws_display_name(id, &mut name_buf);
         putstr("  ");
         putdec(id);
-        putstr("   ");
-        put_pad(name, 12);
-        put_pad(if st.interactive { "interactive" } else { "compute" }, 13);
-        put_pad(state_label, 12);
-        putstr("hart ");
-        putdec(hart);
         putstr("  ");
+        put_pad(name, 10);
+        put_pad(if st.interactive { "interactive" } else { "compute" }, 12);
+        put_pad(state_label, 12);
+        put_dec_pad(eff_w, 6);
+        put_hart_col(last_hart);
+        put_dec_pad(migs, 5);
         put_mem_col(mib);
         putdec(slices);
         putstr("\n");
@@ -2725,11 +3445,11 @@ fn ws_create() -> u32 {
         if let Some(name) = name_opt {
             putstr(" (");
             putstr(name);
-            putstr(", 32 MiB, hart 0) — run 'ws switch ");
+            putstr(", 32 MiB, smp) — run 'ws switch ");
             putstr(name);
             putstr("' to enter\n");
         } else {
-            putstr(" (32 MiB, hart 0) — run 'ws switch ");
+            putstr(" (32 MiB, smp) — run 'ws switch ");
             putdec(id);
             putstr("' to enter\n");
         }
@@ -2751,7 +3471,7 @@ fn ws_create() -> u32 {
                 Some(n) => putstr(n),
                 None => putdec(st.state as usize),
             }
-            putstr(", hart 1)\n");
+            putstr(", smp)\n");
         }
         Err(serr) => {
             putstr("ws: created compute worker id ");
@@ -2800,6 +3520,31 @@ fn ws_rename_cmd() -> u32 {
     0
 }
 
+fn ws_attention_cmd(id: usize, wstr: &str) -> u32 {
+    let Some(weight) = parse_ws_attention(wstr) else {
+        putstr("ws: attention -> InvalidArg (use high|normal|low or 1..10000)\n");
+        return 1;
+    };
+    let (err, _) = pm_ws_op(WS_OP_SET_WEIGHT, id, weight);
+    if err != Error::Success {
+        putstr("ws: attention id ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    let eff = ws_sched_info(id).map(|(_, e, _, _, _)| e).unwrap_or(weight);
+    putstr("ws: attention id ");
+    putdec(id);
+    putstr(" -> ok (base=");
+    putdec(weight);
+    putstr(", eff=");
+    putdec(eff);
+    putstr(")\n");
+    0
+}
+
 fn ws_status_cmd(id: usize) -> u32 {
     match ws_status_raw(id) {
         Ok(st) => {
@@ -2807,7 +3552,8 @@ fn ws_status_cmd(id: usize) -> u32 {
             0
         }
         Err(Error::InvalidArg) if id == 1 => {
-            putstr("ws: id 1: state Standby, region 0x87000000 (interactive, hart 0, 32 MiB)\n");
+            putstr("ws: id 1: state Standby, region 0x87000000 (interactive, 32 MiB)\n");
+            putstr("  sched: wt=100 (base 100), hart=-, mig=0, slices=0, nvcsw=0\n");
             0
         }
         Err(err) => {
@@ -2871,7 +3617,7 @@ fn ws_switch_cmd(id: usize) -> u32 {
             if !st.interactive {
                 putstr("ws: cannot switch to id ");
                 putdec(id);
-                putstr(" (compute worker on hart 1; only interactive workspaces support shell switching)\n");
+                putstr(" (compute worker; only interactive workspaces support shell switching)\n");
                 return 1;
             }
             if st.foreground {
@@ -3236,6 +3982,14 @@ pub fn ws() -> u32 {
                 1
             }
         },
+        "attention" => match (ws_ref_arg(1), arg_str(2), arg_str(3)) {
+            (Ok(id), Some(wstr), None) => ws_attention_cmd(id, wstr),
+            (Err(Some(bad)), _, _) => ws_unknown_err(bad),
+            _ => {
+                putstr("ws: usage: ws attention <id|name> <high|normal|low|1..10000>\n");
+                1
+            }
+        },
         "logs" => match (ws_ref_arg(1), arg_str(2), arg_str(3)) {
             (Ok(id), None, None) => ws_logs_cmd(id, false),
             (Ok(id), Some("--clear"), None) => ws_logs_cmd(id, true),
@@ -3292,6 +4046,24 @@ pub fn ws() -> u32 {
             Err(None) => ws_chan_cmd(None),
             Err(Some(bad)) => ws_unknown_err(bad),
         },
+        "irqs" => {
+            if arg_str(1).is_some() {
+                putstr("ws: usage: ws irqs\n");
+                return 1;
+            }
+            let self_ws = syscall::my_ws_id() as usize;
+            let (err, irqs) = syscall::workspace(WS_OP_SCHED_INFO as usize, self_ws, 4);
+            if err != Error::Success {
+                putstr("ws: irqs -> ");
+                putstr(ws_err_name(err));
+                putstr("\n");
+                return 1;
+            }
+            out_str("ws: uart0_irqs=");
+            out_u64(irqs as u64);
+            out_str("\n");
+            0
+        }
         _ => {
             ws_usage();
             1
@@ -3498,7 +4270,7 @@ pub fn run() -> u32 {
         putstr(")\n");
         return 126;
     }
-    if tag != APP_PATH && tag != APP_WASM {
+    if tag != APP_PATH && tag != APP_WASM && tag != APP_NET {
         client::probe_exit(pid);
     }
     client::vu32(&reply, 16)
@@ -3641,6 +4413,7 @@ pub fn df() -> u32 {
     let mut vfs = Client::new();
     let mut branch_buf = [0u8; 32];
     let data_info = vfs.overlay_status(&mut branch_buf);
+    let vol_info = vfs.volume_usage();
     // SAFETY: 独立单线程命令进程，独占访问局部 .bss 缓冲。
     let list_buf = unsafe { &mut *BUF.0.get() };
     let trash_count = vfs.list_branches(true, list_buf).map(|(_, c)| c).unwrap_or(0);
@@ -3658,8 +4431,22 @@ pub fn df() -> u32 {
     out_pad_str("/data", 11);
     out_pad_str("lore", 11);
     out_pad_str("rw", 11);
-    match data_info {
-        Ok((blen, dirty, _)) => {
+    match (data_info, vol_info) {
+        (Ok((blen, _, _)), Ok(v)) => {
+            let bname = core::str::from_utf8(&branch_buf[..blen]).unwrap_or("main");
+            out_str("branch=");
+            out_str(bname);
+            out_str(" ");
+            out_u64((v.used_sectors / 2) as u64);
+            out_str("/");
+            out_u64((v.arena_sectors / 2) as u64);
+            out_str(" KiB (vol ");
+            out_u64((v.total_sectors / 2) as u64);
+            out_str(" KiB, a");
+            out_u64(v.active_arena as u64);
+            out_str(")\n");
+        }
+        (Ok((blen, dirty, _)), Err(_)) => {
             let bname = core::str::from_utf8(&branch_buf[..blen]).unwrap_or("main");
             out_str("branch=");
             out_str(bname);
@@ -3667,7 +4454,7 @@ pub fn df() -> u32 {
             out_u64(dirty);
             out_str("\n");
         }
-        Err(_) => out_str("unavailable\n"),
+        (Err(_), _) => out_str("unavailable\n"),
     }
 
     // 2. /safe
@@ -3955,6 +4742,91 @@ pub fn uname() -> u32 {
             putstr("uname: ");
             putstr(bad);
             putstr(": invalid option\n");
+            1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 16. kill (<pid | %job>)
+// ---------------------------------------------------------------------------
+
+pub fn kill() -> u32 {
+    let mut argv = [""; ARGC_MAX];
+    let mut argc = 0usize;
+    while argc < argv.len() {
+        let Some(raw) = sos_app::arg(argc) else {
+            break;
+        };
+        let Ok(s) = core::str::from_utf8(raw) else {
+            putstr("kill: usage: kill <pid | %job_id>\n");
+            return 1;
+        };
+        argv[argc] = s;
+        argc += 1;
+    }
+
+    let target = match parse_kill_args(&argv[..argc]) {
+        Ok(KillCmd::Help) => {
+            out_str(KILL_HELP);
+            return 0;
+        }
+        Ok(KillCmd::Kill(t)) => t,
+        Err(()) => {
+            putstr("kill: usage: kill <pid | %job_id>\n");
+            return 1;
+        }
+    };
+
+    let (kind, id) = match target {
+        KillTarget::Pid(pid) => (KILL_TARGET_PID, pid as u32),
+        KillTarget::Job(jid) => (KILL_TARGET_JOB, jid),
+    };
+
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_KILL_JOB;
+    msg.payload[1] = kind;
+    msg.payload[4..8].copy_from_slice(&id.to_le_bytes());
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        putstr("kill: pm send failed\n");
+        return 1;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_KILL_JOB);
+    let err = syscall::err_of(client::vu32(&reply, 4) as usize);
+    let killed_pid = client::vu32(&reply, 8) as usize;
+    match err {
+        Error::Success => {
+            out_str("kill: terminated pid ");
+            out_u64(killed_pid as u64);
+            out_str("\n");
+            0
+        }
+        Error::CapDenied => {
+            putstr("kill: ");
+            putstr(argv[0]);
+            putstr(": permission denied (protected system service)\n");
+            1
+        }
+        Error::NotFound => {
+            putstr("kill: ");
+            putstr(argv[0]);
+            putstr(": no such job\n");
+            1
+        }
+        Error::InvalidPid => {
+            putstr("kill: ");
+            putstr(argv[0]);
+            putstr(": no such process\n");
+            1
+        }
+        other => {
+            putstr("kill: ");
+            putstr(argv[0]);
+            putstr(": ");
+            putstr(pm_err_name(other));
+            putstr("\n");
             1
         }
     }

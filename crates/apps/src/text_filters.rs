@@ -43,6 +43,44 @@ Example: grep \"hello world\" /tmp/note.txt\n",
         }
     };
     let source = path.unwrap_or(STDIN_LABEL);
+    let pb = pat.as_bytes();
+    if path.is_none() {
+        // 流式按行过滤 stdin（无 16 KiB / 48 KiB 缓冲上限，支持并发多级管道实时推进）。
+        static mut IN_BUF: [u8; 4096] = [0; 4096];
+        static mut LINE_BUF: [u8; 2048] = [0; 2048];
+        let in_buf = unsafe { &mut *(&raw mut IN_BUF) };
+        let line_buf = unsafe { &mut *(&raw mut LINE_BUF) };
+        let mut line_len = 0usize;
+        let mut hits = 0usize;
+        loop {
+            let got = sos_app::read(in_buf);
+            if got == 0 {
+                break;
+            }
+            for &b in &in_buf[..got] {
+                if b == b'\n' {
+                    if name_matches(&line_buf[..line_len], pb) {
+                        hits += 1;
+                        write(&line_buf[..line_len]);
+                        write(b"\n");
+                    }
+                    line_len = 0;
+                    if sos_app::is_stdout_broken_pipe() {
+                        return if hits == 0 { 1 } else { 0 };
+                    }
+                } else if line_len < line_buf.len() {
+                    line_buf[line_len] = b;
+                    line_len += 1;
+                }
+            }
+        }
+        if line_len > 0 && name_matches(&line_buf[..line_len], pb) {
+            hits += 1;
+            write(&line_buf[..line_len]);
+            write(b"\n");
+        }
+        return if hits == 0 { 1 } else { 0 };
+    }
     let data = match load_input(path) {
         Ok(data) => data,
         Err(err) => {
@@ -51,7 +89,6 @@ Example: grep \"hello world\" /tmp/note.txt\n",
         }
     };
 
-    let pb = pat.as_bytes();
     let mut hits = 0usize;
     let mut start = 0usize;
     for (i, &b) in data.iter().enumerate() {
@@ -252,6 +289,31 @@ Example: tr ab AB /tmp/note.txt\n",
         }
     };
     let source = path.unwrap_or(STDIN_LABEL);
+    let chunk = unsafe { &mut *(&raw mut CHUNK) };
+    // 即使输入为 0 字节也必须校验 from/to 长度一致。
+    if tr_apply(&[], from.as_bytes(), to.as_bytes(), chunk).is_none() {
+        putstr("tr: from/to length mismatch\n");
+        return 1;
+    }
+    if path.is_none() {
+        static mut IN_BUF: [u8; 4096] = [0; 4096];
+        let in_buf = unsafe { &mut *(&raw mut IN_BUF) };
+        loop {
+            let got = sos_app::read(in_buf);
+            if got == 0 {
+                break;
+            }
+            let Some(n) = tr_apply(&in_buf[..got], from.as_bytes(), to.as_bytes(), chunk) else {
+                putstr("tr: from/to length mismatch\n");
+                return 1;
+            };
+            write(&chunk[..n]);
+            if sos_app::is_stdout_broken_pipe() {
+                break;
+            }
+        }
+        return 0;
+    }
     let data = match load_input(path) {
         Ok(data) => data,
         Err(err) => {
@@ -260,12 +322,6 @@ Example: tr ab AB /tmp/note.txt\n",
         }
     };
 
-    let chunk = unsafe { &mut *(&raw mut CHUNK) };
-    // 即使输入为 0 字节也必须校验 from/to 长度一致。
-    if tr_apply(&[], from.as_bytes(), to.as_bytes(), chunk).is_none() {
-        putstr("tr: from/to length mismatch\n");
-        return 1;
-    }
     for part in data.chunks(chunk.len()) {
         let Some(n) = tr_apply(part, from.as_bytes(), to.as_bytes(), chunk) else {
             putstr("tr: from/to length mismatch\n");

@@ -28,10 +28,10 @@ use apps::client;
 use apps::cmd::{
     classify, command_path, conditional_chain, encode_exec_argv, env_get, env_pack, env_set,
     env_unset, exit_protocol, expand_line, has_unclosed_quote, is_help_opt_bytes, join_tokens,
-    parse_stage, path_next, plan_cd, resolve_path, split_cmd, split_pipes, unquote_single,
-    vfs_err_msg, CdErr, CdPlan, CommandStage, ShellCmd, ABOUT_BODY, ABOUT_TAIL, ENV_MAX, ENV_OFF,
-    EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES, NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF,
-    PKG_HELP, SHELL_PATH_MAX,
+    parse_fg_arg, parse_jobs_arg, parse_stage, path_next, plan_cd, resolve_path, split_background,
+    split_cmd, split_pipes, unquote_single, vfs_err_msg, CdErr, CdPlan, CommandStage, FgCmd,
+    ShellCmd, ABOUT_BODY, ABOUT_TAIL, ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES,
+    NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF, PKG_HELP, SHELL_PATH_MAX,
 };
 #[cfg(target_arch = "riscv64")]
 use apps::line_edit::{self, decode, Esc, Key, HIST_CAP};
@@ -44,11 +44,15 @@ use sos_services::bin_protocol::{sealed_bin_app, CMD_EXEC};
 #[cfg(target_arch = "riscv64")]
 use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CMD_CAP_GRANT};
 #[cfg(target_arch = "riscv64")]
-use sos_services::console::{putdec, putstr};
+use sos_services::console::{decimal_bytes, putdec, putstr};
 #[cfg(target_arch = "riscv64")]
 use sos_services::demo_protocol::DEMO_FS_REGRANT_TICKS;
 #[cfg(target_arch = "riscv64")]
-use sos_services::pm_protocol::PM_PID;
+use sos_services::pm_protocol::{
+    decode_job_info_reply, JobInfo, CMD_EXEC_BG, CMD_LIST_JOBS, CMD_PIPE_GO, CMD_PIPE_STAGE,
+    CMD_WAIT_JOB, JOB_STATE_DONE, JOB_STATE_RUNNING, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP,
+    MAX_JOBS, PM_PID,
+};
 #[cfg(target_arch = "riscv64")]
 use sos_services::shell_protocol::{
     script_offset, LAST_STATUS_OFF, SCRIPT_DEPTH_MAX, SHELL_ARGV_MAX, SHELL_ARGV_OFF, SHELL_PID,
@@ -298,7 +302,7 @@ fn shell_main() -> u32 {
         };
         if err == Error::NoData {
             idle_polls = (idle_polls + 1) % 64;
-            syscall::yield_wait(400_000);
+            syscall::yield_wait(50_000_000);
             let ep = cur_fg_epoch();
             if ep != last_fg_epoch {
                 let (serr, state) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
@@ -852,8 +856,21 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
     if depth > SCRIPT_DEPTH_MAX {
         return true;
     }
+    let Some((raw_cmd, is_bg)) = split_background(raw) else {
+        putstr("shell: syntax error near '&'\n");
+        set_last_status(2);
+        return true;
+    };
+    if raw_cmd.is_empty() {
+        return true;
+    }
     let mut stages: [&[u8]; PIPELINE_MAX] = [&[]; PIPELINE_MAX];
-    let ns = split_pipes(raw, &mut stages);
+    let ns = split_pipes(raw_cmd, &mut stages);
+    if ns == 0 {
+        putstr("shell: invalid pipeline\n");
+        set_last_status(2);
+        return true;
+    }
     let prev_status = read_last_status();
     // 每层递归独占 EVAL_SLOTS[depth]；子脚本递归严格递增 depth + 1，互不别名。
     let slot = unsafe { &mut *(*EVAL_SLOTS.0.get()).as_mut_ptr().add(depth) };
@@ -863,6 +880,38 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
             return true;
         }
     }
+    if is_bg {
+        if ns > 1 {
+            putstr("shell: background pipeline unsupported\n");
+            set_last_status(2);
+            return true;
+        }
+        let Some(CommandStage { cmd, args: arg, io }) =
+            prepare_stage(stages[0], args, prev_status, &mut slot.buf, &mut slot.argb)
+        else {
+            return true;
+        };
+        if io.stdout.is_some() {
+            putstr("shell: background output redirection unsupported\n");
+            set_last_status(2);
+            return true;
+        }
+        if classify(cmd) != ShellCmd::Path {
+            putstr("shell: cannot run builtin in background\n");
+            set_last_status(2);
+            return true;
+        }
+        exec_bg_cmd(cmd, arg, io.stdin);
+        return true;
+    }
+
+    // 2..=4 级原生 PIE 管道优先走微内核 4KiB 并发流式环形管道（SYSCALL_PIPE），
+    // 零 `/tmp/.pipe` 磁盘抖动且无 16 KiB 截断上限；内建/别名/WASM/脚本自动回落顺序管道。
+    if ns >= 2 && try_eval_native_pipeline(&stages[..ns], args, prev_status, slot) {
+        return true;
+    }
+
+    let mut pipe0_used = false;
     let mut pipe1_used = false;
     let mut keep_running = true;
     for si in 0..ns {
@@ -890,7 +939,11 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
         if capture
             && !matches!(
                 kind,
-                ShellCmd::Path | ShellCmd::Call | ShellCmd::History | ShellCmd::Alias
+                ShellCmd::Path
+                    | ShellCmd::Call
+                    | ShellCmd::History
+                    | ShellCmd::Alias
+                    | ShellCmd::Jobs
             )
             && !(kind == ShellCmd::Pkg && arg == b"list")
         {
@@ -945,6 +998,8 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
             ShellCmd::Alias => set_last_status(alias_cmd(arg, capture)),
             ShellCmd::Unalias => set_last_status(unalias_cmd(arg)),
             ShellCmd::History => set_last_status(history_cmd(arg, capture)),
+            ShellCmd::Jobs => set_last_status(jobs_cmd(arg, capture)),
+            ShellCmd::Fg => set_last_status(fg_cmd(arg)),
             ShellCmd::Pkg => {
                 let status = if input.is_some() {
                     putstr("pkg: unexpected standard input\n");
@@ -1002,7 +1057,9 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
                 }
             } else {
                 let target = pipe_file(si);
-                if si % 2 == 1 {
+                if si % 2 == 0 {
+                    pipe0_used = true;
+                } else {
                     pipe1_used = true;
                 }
                 match dump_pipe_to(target, false) {
@@ -1020,6 +1077,9 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
                 break;
             }
         }
+    }
+    if pipe0_used {
+        let _ = vfs_io(CMD_RM, b"/tmp/.pipe", 0);
     }
     if pipe1_used {
         let _ = vfs_io(CMD_RM, b"/tmp/.pipe1", 0);
@@ -1354,6 +1414,442 @@ fn exec_cmd(cmd: &[u8], arg: &[u8], input: Option<&[u8]>, capture: bool, depth: 
         putstr("\x1b[?25h\x1b[?1049l\x1b[0m");
     }
     Launch::Process
+}
+
+/// 尝试将 `2..=4` 级全原生 PIE 管道路由至 `service-pm` 的微内核 4KiB 并发流式环形管道（`CMD_PIPE_STAGE` + `CMD_PIPE_GO`）。
+/// 返回 `true` 表示本次管道已处理完成（成功或明确报错）；返回 `false` 表示存在内建/别名/WASM/脚本，需回落顺序文件管道。
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn try_eval_native_pipeline(
+    stages: &[&[u8]],
+    script_args: &[u8],
+    prev_status: u32,
+    slot: &mut EvalSlot,
+) -> bool {
+    let ns = stages.len();
+    let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
+    let cn = cwd_copy(&mut scratch.cwd);
+    let cwd = &scratch.cwd[..cn];
+
+    // 预检：所有阶段均为非别名、非 `/bin/run` 的可定位外部命令，且无中段文件重定向。
+    for (si, stage_raw) in stages.iter().enumerate() {
+        let Some(CommandStage { cmd, io, .. }) =
+            prepare_stage(stage_raw, script_args, prev_status, &mut slot.buf, &mut slot.argb)
+        else {
+            return true;
+        };
+        if classify(cmd) != ShellCmd::Path {
+            return false;
+        }
+        let alen = alias_len();
+        if alen >= 4 && env_get(&(unsafe { &*ALIASES.0.get() })[..alen], cmd).is_some() {
+            return false;
+        }
+        if (si > 0 && io.stdin.is_some()) || (si + 1 < ns && io.stdout.is_some()) {
+            return false;
+        }
+        let Ok(bn) = lookup_command(cwd, cmd, &mut scratch.binpath) else {
+            return false;
+        };
+        if sealed_bin_app(&scratch.binpath[..bn]).is_some_and(|a| a.name == "run") {
+            return false;
+        }
+    }
+
+    let elen = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
+    unsafe {
+        let src = &*ENV.0.get();
+        for i in 0..elen {
+            core::ptr::write_volatile((SELF_BASE + ENV_OFF + i) as *mut u8, src[i]);
+        }
+    }
+
+    let mut out_path = [0u8; SHELL_PATH_MAX];
+    let mut out_path_len = 0usize;
+    let mut out_append = false;
+
+    for (si, stage_raw) in stages.iter().enumerate() {
+        let Some(CommandStage { cmd, args: arg, io }) =
+            prepare_stage(stage_raw, script_args, prev_status, &mut slot.buf, &mut slot.argb)
+        else {
+            return true;
+        };
+        let Ok(bn) = lookup_command(cwd, cmd, &mut scratch.binpath) else {
+            return false;
+        };
+        let path = &scratch.binpath[..bn];
+        let sealed = sealed_bin_app(path);
+        let mut flags = 0u32;
+        let mut stdin_len = 0u32;
+
+        if si == 0 {
+            if let Some(source) = io.stdin {
+                let result = command_path(cwd, b"", source, &mut scratch.absolute)
+                    .ok_or(ERR_NAMETOOLONG)
+                    .and_then(|n| read_input(&scratch.absolute[..n]));
+                match result {
+                    Ok(len) => {
+                        stdin_len = len as u32;
+                        flags |= shared::stdin::PRESENT;
+                    }
+                    Err(err) => {
+                        putstr("shell: ");
+                        put_bytes(source);
+                        putstr(": ");
+                        putstr(vfs_err_msg(err));
+                        putstr("\n");
+                        set_last_status(1);
+                        return true;
+                    }
+                }
+            }
+        }
+        if si + 1 == ns {
+            if let Some(dest) = io.stdout {
+                flags |= EXEC_FLAG_CAPTURE;
+                out_path_len = resolve_path(cwd, dest, &mut out_path);
+                out_append = io.append;
+                unsafe {
+                    core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF) as *mut u32, 0);
+                    core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF + 4) as *mut u32, 0);
+                }
+            }
+        }
+
+        let argv_cmd = sealed.map_or(path, |app| app.name.as_bytes());
+        let Some(argv_len) = encode_exec_argv(argv_cmd, arg, cwd, &mut scratch.argv) else {
+            putstr("shell: exec failed: argv too long\n");
+            set_last_status(1);
+            return true;
+        };
+        for i in 0..argv_len {
+            unsafe { core::ptr::write_volatile((FWD_ARGV_VA + i) as *mut u8, scratch.argv[i]) };
+        }
+        write_path(path);
+
+        let msg = client::send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = CMD_PIPE_STAGE;
+        msg.payload[1] = si as u8;
+        msg.payload[2] = ns as u8;
+        msg.payload[4..8].copy_from_slice(&(bn as u32).to_le_bytes());
+        msg.payload[8..12].copy_from_slice(&(argv_len as u32).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(SHELL_ARGV_OFF as u32).to_le_bytes());
+        msg.payload[16..20].copy_from_slice(&(elen as u32).to_le_bytes());
+        msg.payload[20..24].copy_from_slice(&(ENV_OFF as u32).to_le_bytes());
+        msg.payload[24..28].copy_from_slice(&flags.to_le_bytes());
+        msg.payload[28..32].copy_from_slice(&stdin_len.to_le_bytes());
+        if syscall::ipc_send(PM_PID, msg) != Error::Success {
+            return false;
+        }
+        let reply = client::wait_reply(PM_PID, CMD_PIPE_STAGE);
+        let reply_err = client::vu32(&reply, 4);
+        if reply_err != 0 {
+            if reply_err == Error::InvalidArg as u32 {
+                // 非 ELF64 阶段（如 `.wasm` 或脚本）透明回落顺序管道。
+                return false;
+            }
+            putstr("shell: cannot execute ");
+            put_bytes(path);
+            putstr(" (err ");
+            putdec(reply_err as usize);
+            putstr(")\n");
+            set_last_status(126);
+            return true;
+        }
+    }
+
+    let go = client::send_msg_mut();
+    *go = Message::new();
+    go.payload[0] = CMD_PIPE_GO;
+    go.payload[1] = ns as u8;
+    go.payload[4..8].copy_from_slice(&(elen as u32).to_le_bytes());
+    go.payload[8..12].copy_from_slice(&(ENV_OFF as u32).to_le_bytes());
+    let serr = syscall::ipc_send(PM_PID, go);
+    if serr != Error::Success {
+        putstr("shell: pipe start failed\n");
+        set_last_status(1);
+        return true;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_PIPE_GO);
+    let reply_err = client::vu32(&reply, 4);
+    if reply_err != 0 {
+        putstr("shell: pipeline failed (err ");
+        putdec(reply_err as usize);
+        putstr(")\n");
+        set_last_status(126);
+        return true;
+    }
+    let status = client::vu32(&reply, 16);
+    set_last_status(status);
+    if status == 130 {
+        putstr("\x1b[?25h\x1b[?1049l\x1b[0m");
+        return true;
+    }
+    if out_path_len > 0 {
+        let dest = &out_path[..out_path_len];
+        if let Err(code) = dump_pipe_to(dest, out_append) {
+            putstr("shell: ");
+            put_bytes(dest);
+            putstr(": ");
+            putstr(vfs_err_msg(code));
+            putstr("\n");
+            set_last_status(1);
+        }
+    }
+    true
+}
+
+/// 异步后台启动单个 4KiB W^X PIE（`cmd &` -> `CMD_EXEC_BG`），打印 `[<job_id>] <pid>` 并立即返回提示符。
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn exec_bg_cmd(cmd: &[u8], arg: &[u8], input: Option<&[u8]>) {
+    let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
+    let cn = cwd_copy(&mut scratch.cwd);
+    let cwd = &scratch.cwd[..cn];
+    let bn = match lookup_command(cwd, cmd, &mut scratch.binpath) {
+        Ok(n) => n,
+        Err(err) => {
+            report_lookup_error(cmd, err);
+            return;
+        }
+    };
+    let path = &scratch.binpath[..bn];
+    let sealed = sealed_bin_app(path);
+    let mut stdin_len = 0u16;
+    let mut flags = 0u32;
+    if let Some(source) = input {
+        let result = command_path(cwd, b"", source, &mut scratch.absolute)
+            .ok_or(ERR_NAMETOOLONG)
+            .and_then(|n| read_input(&scratch.absolute[..n]));
+        match result {
+            Ok(len) => {
+                stdin_len = len;
+                flags |= shared::stdin::PRESENT;
+            }
+            Err(err) => {
+                putstr("shell: ");
+                put_bytes(source);
+                putstr(": ");
+                putstr(vfs_err_msg(err));
+                putstr("\n");
+                set_last_status(1);
+                return;
+            }
+        }
+    }
+    let argv_cmd = sealed.map_or(path, |app| app.name.as_bytes());
+    let Some(argv_len) = encode_exec_argv(argv_cmd, arg, cwd, &mut scratch.argv) else {
+        putstr("shell: exec failed: argv too long\n");
+        set_last_status(1);
+        return;
+    };
+    for i in 0..argv_len {
+        unsafe { core::ptr::write_volatile((FWD_ARGV_VA + i) as *mut u8, scratch.argv[i]) };
+    }
+    write_path(path);
+    let elen = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
+    unsafe {
+        let src = &*ENV.0.get();
+        for i in 0..elen {
+            core::ptr::write_volatile((SELF_BASE + ENV_OFF + i) as *mut u8, src[i]);
+        }
+    }
+
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_EXEC_BG;
+    msg.payload[2..4].copy_from_slice(&stdin_len.to_le_bytes());
+    let words = [
+        bn as u32,
+        argv_len as u32,
+        SHELL_ARGV_OFF as u32,
+        elen as u32,
+        ENV_OFF as u32,
+        flags,
+        0u32,
+    ];
+    for (chunk, word) in msg.payload[4..].chunks_exact_mut(4).zip(words) {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        putstr("shell: bg exec send failed\n");
+        set_last_status(1);
+        return;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_EXEC_BG);
+    let reply_err = client::vu32(&reply, 4);
+    let pid = client::vu32(&reply, 8) as usize;
+    let job_id = client::vu32(&reply, 12) as usize;
+    if reply_err != 0 {
+        putstr("shell: cannot run ");
+        put_bytes(path);
+        putstr(" in background (err ");
+        putdec(reply_err as usize);
+        putstr(")\n");
+        set_last_status(126);
+        return;
+    }
+    putstr("[");
+    putdec(job_id);
+    putstr("] ");
+    putdec(pid);
+    putstr("\n");
+    set_last_status(0);
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn jobs_cmd(arg: &[u8], capture: bool) -> u32 {
+    let mut cap_len = 0usize;
+    let mut cap_trunc = false;
+    match parse_jobs_arg(arg) {
+        Ok(true) => {
+            emit_shell_out(
+                b"jobs - List running and completed background jobs\n\n\
+Usage: jobs [-h | --help]\n",
+                capture,
+                &mut cap_len,
+                &mut cap_trunc,
+            );
+            finish_shell_capture(capture, cap_len, cap_trunc);
+            return 0;
+        }
+        Err(()) => {
+            putstr("usage: jobs [-h | --help]\n");
+            return 2;
+        }
+        Ok(false) => {}
+    }
+
+    let mut list = [JobInfo::EMPTY; MAX_JOBS];
+    let mut count = 0usize;
+    let mut has_done = false;
+    for idx in 0..MAX_JOBS {
+        let req = client::send_msg_mut();
+        *req = Message::new();
+        req.payload[0] = CMD_LIST_JOBS;
+        req.payload[1] = LIST_JOBS_OP_GET;
+        req.payload[2] = idx as u8;
+        if syscall::ipc_send(PM_PID, req) != Error::Success {
+            break;
+        }
+        let reply = client::wait_reply(PM_PID, CMD_LIST_JOBS);
+        if let Ok(info) = decode_job_info_reply(&reply.payload) {
+            if info.state == JOB_STATE_DONE {
+                has_done = true;
+            }
+            list[count] = info;
+            count += 1;
+        }
+    }
+
+    // 按 job_id 升序排列输出。
+    for i in 1..count {
+        let mut j = i;
+        while j > 0 && list[j - 1].job_id > list[j].job_id {
+            list.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+
+    if count == 0 {
+        emit_shell_out(b"(no jobs)\n", capture, &mut cap_len, &mut cap_trunc);
+    } else {
+        let mut dbuf = [0u8; 20];
+        for j in &list[..count] {
+            emit_shell_out(b"[", capture, &mut cap_len, &mut cap_trunc);
+            emit_shell_out(
+                decimal_bytes(j.job_id as usize, &mut dbuf),
+                capture,
+                &mut cap_len,
+                &mut cap_trunc,
+            );
+            emit_shell_out(b"]  ", capture, &mut cap_len, &mut cap_trunc);
+            if j.state == JOB_STATE_RUNNING {
+                emit_shell_out(b"Running  ", capture, &mut cap_len, &mut cap_trunc);
+            } else {
+                emit_shell_out(b"Done(", capture, &mut cap_len, &mut cap_trunc);
+                emit_shell_out(
+                    decimal_bytes(j.exit_status as usize, &mut dbuf),
+                    capture,
+                    &mut cap_len,
+                    &mut cap_trunc,
+                );
+                emit_shell_out(b")  ", capture, &mut cap_len, &mut cap_trunc);
+            }
+            emit_shell_out(b"pid ", capture, &mut cap_len, &mut cap_trunc);
+            emit_shell_out(
+                decimal_bytes(j.pid as usize, &mut dbuf),
+                capture,
+                &mut cap_len,
+                &mut cap_trunc,
+            );
+            emit_shell_out(b"  ", capture, &mut cap_len, &mut cap_trunc);
+            emit_shell_out(j.name_bytes(), capture, &mut cap_len, &mut cap_trunc);
+            emit_shell_out(b"\n", capture, &mut cap_len, &mut cap_trunc);
+        }
+    }
+
+    if has_done {
+        let req = client::send_msg_mut();
+        *req = Message::new();
+        req.payload[0] = CMD_LIST_JOBS;
+        req.payload[1] = LIST_JOBS_OP_REAP;
+        if syscall::ipc_send(PM_PID, req) == Error::Success {
+            let _ = client::wait_reply(PM_PID, CMD_LIST_JOBS);
+        }
+    }
+
+    finish_shell_capture(capture, cap_len, cap_trunc);
+    0
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn fg_cmd(arg: &[u8]) -> u32 {
+    let req_id = match parse_fg_arg(arg) {
+        Ok(FgCmd::Help) => {
+            putstr(
+                "fg - Bring a background job to the foreground (weight 400)\n\n\
+Usage: fg [job_id | %job_id]\n",
+            );
+            return 0;
+        }
+        Ok(FgCmd::Latest) => 0u32,
+        Ok(FgCmd::Job(id)) => id,
+        Err(()) => {
+            putstr("usage: fg [job_id | %job_id]\n");
+            return 2;
+        }
+    };
+
+    let req = client::send_msg_mut();
+    *req = Message::new();
+    req.payload[0] = CMD_WAIT_JOB;
+    req.payload[4..8].copy_from_slice(&req_id.to_le_bytes());
+    if syscall::ipc_send(PM_PID, req) != Error::Success {
+        putstr("fg: pm send failed\n");
+        return 1;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_WAIT_JOB);
+    let err = client::vu32(&reply, 4);
+    if err != 0 {
+        if req_id == 0 {
+            putstr("fg: no current job\n");
+        } else {
+            putstr("fg: %");
+            putdec(req_id as usize);
+            putstr(": no such job\n");
+        }
+        return 1;
+    }
+    let status = client::vu32(&reply, 16);
+    if status == 130 {
+        putstr("\x1b[?25h\x1b[?1049l\x1b[0m");
+    }
+    status
 }
 
 #[cfg(target_arch = "riscv64")]

@@ -231,10 +231,10 @@ fn launch_target_maps_known_apps_and_rejects_unknown() {
 fn bin_table_tags_are_unique() {
     use sos_services::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG, TAG_EDIT,
-        TAG_FREE, TAG_LORE, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_SORT, TAG_TOP, TAG_TR,
-        TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
+        TAG_FREE, TAG_KILL, TAG_LORE, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_SORT,
+        TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
     };
-    assert_eq!(BIN_APPS.len(), 44);
+    assert_eq!(BIN_APPS.len(), 45);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -278,8 +278,10 @@ fn bin_table_tags_are_unique() {
     assert_eq!(BIN_APPS[42].tag, TAG_MORE);
     assert_eq!(BIN_APPS[43].name, "edit");
     assert_eq!(BIN_APPS[43].tag, TAG_EDIT);
+    assert_eq!(BIN_APPS[44].name, "kill");
+    assert_eq!(BIN_APPS[44].tag, TAG_KILL);
     assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX);
-    let mut seen = [0u32; 44];
+    let mut seen = [0u32; 45];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.tag, tag_from_name(a.name));
         for t in seen.iter() {
@@ -2073,9 +2075,12 @@ fn ux3_pager_ws_naming_argv_and_help_width_checks() {
     assert!(shell_help.contains("cat / more"));
     assert!(shell_help.contains("edit <path>"));
     assert!(shell_help.contains("Ctrl-] 0..7 / l"));
+    assert!(WS_HELP.contains("attention <id|name> <w>"));
+    assert!(apps::cmd::LORE_HELP.contains("gc "));
     for (name, menu) in [
         ("shell", shell_help.as_str()),
         ("ws", WS_HELP),
+        ("lore", apps::cmd::LORE_HELP),
         ("more", MORE_HELP),
         ("edit", EDIT_HELP),
     ] {
@@ -2089,4 +2094,293 @@ fn ux3_pager_ws_naming_argv_and_help_width_checks() {
             );
         }
     }
+}
+
+#[test]
+fn ws_attention_weight_parsing_and_opcode_mapping() {
+    use apps::cmd::{parse_ws_attention, ws_sub_op};
+
+    assert_eq!(parse_ws_attention("high"), Some(400));
+    assert_eq!(parse_ws_attention("normal"), Some(100));
+    assert_eq!(parse_ws_attention("low"), Some(50));
+    assert_eq!(parse_ws_attention("1"), Some(1));
+    assert_eq!(parse_ws_attention("150"), Some(150));
+    assert_eq!(parse_ws_attention("10000"), Some(10_000));
+
+    assert_eq!(parse_ws_attention(""), None);
+    assert_eq!(parse_ws_attention("0"), None);
+    assert_eq!(parse_ws_attention("10001"), None);
+    assert_eq!(parse_ws_attention("999999"), None);
+    assert_eq!(parse_ws_attention("-10"), None);
+    assert_eq!(parse_ws_attention("urgent"), None);
+
+    assert_eq!(ws_sub_op("attention"), Some(shared::WS_OP_SET_WEIGHT));
+    assert_eq!(ws_sub_op("irqs"), Some(shared::WS_OP_SCHED_INFO));
+}
+
+// ---------------------------------------------------------------------------
+// Foundation 3: trailing `&` background jobs, `jobs`, `fg`, `/bin/kill`,
+// streaming pipeline argv encoding (`tr`/`cut` stdin), and 78-col help checks.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn foundation3_background_jobs_fg_kill_and_streaming_pipe_parsers() {
+    use apps::cmd::{
+        classify, conditional_chain, encode_exec_argv, parse_fg_arg, parse_jobs_arg,
+        parse_kill_args, split_background, split_pipes, Condition, FgCmd, KillCmd, KillTarget,
+        ShellCmd, HELP_LINES, KILL_HELP, PIPELINE_MAX,
+    };
+
+    // Builtin classification for `jobs` and `fg`.
+    assert_eq!(classify(b"jobs"), ShellCmd::Jobs);
+    assert_eq!(classify(b"fg"), ShellCmd::Fg);
+    assert_eq!(classify(b"kill"), ShellCmd::Path);
+
+    // Trailing `&` detection (quote-aware, rejects bare `&` / trailing `&&`).
+    assert_eq!(split_background(b"sleep 10 &"), Some((&b"sleep 10"[..], true)));
+    assert_eq!(split_background(b"sleep 10&"), Some((&b"sleep 10"[..], true)));
+    assert_eq!(split_background(b"  sleep 5 &  "), Some((&b"sleep 5"[..], true)));
+    assert_eq!(split_background(b"sleep 10"), Some((&b"sleep 10"[..], false)));
+    assert_eq!(
+        split_background(b"echo \"a &\""),
+        Some((&b"echo \"a &\""[..], false))
+    );
+    assert_eq!(
+        split_background(b"echo 'x &'"),
+        Some((&b"echo 'x &'"[..], false))
+    );
+    assert_eq!(split_background(b""), Some((&b""[..], false)));
+    assert_eq!(split_background(b"&"), None);
+    assert_eq!(split_background(b"sleep 1 &&"), None);
+    assert_eq!(split_background(b"sleep 1 & &"), None);
+
+    // `sleep 10 & ; echo next` chains cleanly with conditional_chain.
+    let chain = conditional_chain(b"sleep 10 & ; echo next")
+        .unwrap()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        chain,
+        vec![
+            (Condition::Always, &b"sleep 10 &"[..]),
+            (Condition::Always, &b"echo next"[..]),
+        ]
+    );
+    assert_eq!(split_background(chain[0].1), Some((&b"sleep 10"[..], true)));
+    assert_eq!(split_background(chain[1].1), Some((&b"echo next"[..], false)));
+
+    // 4-stage streaming pipeline parsing.
+    let mut stages = [&b""[..]; PIPELINE_MAX];
+    assert_eq!(
+        split_pipes(b"cat /disk/big.txt | grep foo | tr a A | wc -l", &mut stages),
+        4
+    );
+
+    // `tr` and `cut` 2-arg piped stdin forms must NOT treat 2nd arg as a path!
+    let mut out = [0u8; 128];
+    let n = encode_exec_argv(b"tr", b"abc ABC", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"abc\0ABC\0");
+    let n = encode_exec_argv(b"cut", b"-f 2", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-f\02\0");
+    // 3-arg forms still resolve the 3rd path argument relative to cwd.
+    let n = encode_exec_argv(b"tr", b"abc ABC file.txt", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"abc\0ABC\0/data/file.txt\0");
+    let n = encode_exec_argv(b"cut", b"-f 2 table.txt", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-f\02\0/data/table.txt\0");
+
+    // `jobs` parser.
+    assert_eq!(parse_jobs_arg(b""), Ok(false));
+    assert_eq!(parse_jobs_arg(b"   "), Ok(false));
+    assert_eq!(parse_jobs_arg(b"-h"), Ok(true));
+    assert_eq!(parse_jobs_arg(b"--help"), Ok(true));
+    assert_eq!(parse_jobs_arg(b"extra"), Err(()));
+
+    // `fg` parser.
+    assert_eq!(parse_fg_arg(b""), Ok(FgCmd::Latest));
+    assert_eq!(parse_fg_arg(b"-h"), Ok(FgCmd::Help));
+    assert_eq!(parse_fg_arg(b"--help"), Ok(FgCmd::Help));
+    assert_eq!(parse_fg_arg(b"1"), Ok(FgCmd::Job(1)));
+    assert_eq!(parse_fg_arg(b"%2"), Ok(FgCmd::Job(2)));
+    assert_eq!(parse_fg_arg(b"0"), Err(()));
+    assert_eq!(parse_fg_arg(b"%0"), Err(()));
+    assert_eq!(parse_fg_arg(b"%"), Err(()));
+    assert_eq!(parse_fg_arg(b"1 2"), Err(()));
+    assert_eq!(parse_fg_arg(b"abc"), Err(()));
+
+    // `/bin/kill` parser.
+    assert_eq!(parse_kill_args(&["-h"]), Ok(KillCmd::Help));
+    assert_eq!(parse_kill_args(&["--help"]), Ok(KillCmd::Help));
+    assert_eq!(parse_kill_args(&["10"]), Ok(KillCmd::Kill(KillTarget::Pid(10))));
+    assert_eq!(parse_kill_args(&["1"]), Ok(KillCmd::Kill(KillTarget::Pid(1))));
+    assert_eq!(parse_kill_args(&["%1"]), Ok(KillCmd::Kill(KillTarget::Job(1))));
+    assert_eq!(parse_kill_args(&["%7"]), Ok(KillCmd::Kill(KillTarget::Job(7))));
+    assert_eq!(parse_kill_args(&[]), Err(()));
+    assert_eq!(parse_kill_args(&["%0"]), Err(()));
+    assert_eq!(parse_kill_args(&["%"]), Err(()));
+    assert_eq!(parse_kill_args(&["%abc"]), Err(()));
+    assert_eq!(parse_kill_args(&["-9", "10"]), Err(()));
+    assert_eq!(parse_kill_args(&["10", "11"]), Err(()));
+
+    // Help text presence and strict <= 78 column check.
+    let shell_help: String = HELP_LINES.concat();
+    for needle in ["kill <pid|%job>", "jobs / fg [job]", "cmd &"] {
+        assert!(shell_help.contains(needle), "shell help missing {needle:?}");
+    }
+    for (name, menu) in [("shell", shell_help.as_str()), ("kill", KILL_HELP)] {
+        for (idx, line) in menu.lines().enumerate() {
+            assert!(
+                line.len() <= 78,
+                "{name} help line {} exceeds 78 cols ({}): {:?}",
+                idx + 1,
+                line.len(),
+                line
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Foundation 5 & Cross-QEMU UDP Lore Sync: supervised service parser &
+// L2 ETHERTYPE_LORE_SYNC (0x88B6) packet codec + chan_frame roundtrip.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn f5_supervised_service_parser_and_net_sync_l2_frame_codec() {
+    use apps::cmd::{
+        decode_net_sync_frame, encode_net_sync_frame, parse_supervised_service, CAPS_HELP,
+        KILL_HELP, LORE_HELP, NET_SYNC_ETHERTYPE, NET_SYNC_FRAME_LEN, NET_SYNC_HDR_LEN,
+        NET_SYNC_PKT_ACK, NET_SYNC_PKT_DATA, NET_SYNC_PKT_HELLO, NET_SYNC_ROLE_CLIENT,
+        NET_SYNC_ROLE_SERVER, PS_HELP, WS_HELP,
+    };
+    use sos_services::chan_frame::{
+        encode_frame, frame_count, FrameAssembler, CHAN_FRAME_MAX, MSG_ADVERTISE, MSG_DELTA,
+        MSG_WANT,
+    };
+
+    // 1. Supervised service alias -> deterministic PID (3..=8) mapping; roots & shell rejected.
+    assert_eq!(parse_supervised_service("reg"), Some((3, "service-ipc-reg")));
+    assert_eq!(parse_supervised_service("ipc-reg"), Some((3, "service-ipc-reg")));
+    assert_eq!(parse_supervised_service("store"), Some((4, "service-store")));
+    assert_eq!(parse_supervised_service("blk"), Some((5, "service-blk")));
+    assert_eq!(parse_supervised_service("vfs"), Some((6, "service-vfs")));
+    assert_eq!(parse_supervised_service("asm"), Some((7, "service-assembler")));
+    assert_eq!(parse_supervised_service("assembler"), Some((7, "service-assembler")));
+    assert_eq!(parse_supervised_service("net"), Some((8, "service-net")));
+    assert_eq!(parse_supervised_service("service-net"), Some((8, "service-net")));
+    for bad in ["", "pm", "mm", "shell", "idle", "exec", "unknown"] {
+        assert_eq!(parse_supervised_service(bad), None, "must reject {bad:?}");
+    }
+
+    // 2. HELLO & ACK 64B Ethernet frames roundtrip and validate bounds/roles/session_id.
+    let mut eth = [0xAAu8; NET_SYNC_FRAME_LEN];
+    assert_eq!(
+        encode_net_sync_frame(
+            NET_SYNC_PKT_HELLO,
+            NET_SYNC_ROLE_CLIENT,
+            0,
+            0,
+            0x4321,
+            &[],
+            &mut eth,
+        ),
+        Some(NET_SYNC_FRAME_LEN)
+    );
+    assert_eq!(&eth[0..6], &[0xFF; 6]);
+    assert_eq!(u16::from_be_bytes([eth[12], eth[13]]), NET_SYNC_ETHERTYPE);
+    let hello = decode_net_sync_frame(&eth).unwrap();
+    assert_eq!(hello.pkt_kind, NET_SYNC_PKT_HELLO);
+    assert_eq!(hello.sender_role, NET_SYNC_ROLE_CLIENT);
+    assert_eq!(hello.session_id, 0x4321);
+    assert_eq!(hello.subframe_len, 0);
+
+    assert_eq!(
+        encode_net_sync_frame(
+            NET_SYNC_PKT_ACK,
+            NET_SYNC_ROLE_SERVER,
+            MSG_WANT,
+            7,
+            0x4321,
+            &[],
+            &mut eth,
+        ),
+        Some(NET_SYNC_FRAME_LEN)
+    );
+    let ack = decode_net_sync_frame(&eth).unwrap();
+    assert_eq!(ack.pkt_kind, NET_SYNC_PKT_ACK);
+    assert_eq!(ack.sender_role, NET_SYNC_ROLE_SERVER);
+    assert_eq!(ack.chan_msg_kind, MSG_WANT);
+    assert_eq!(ack.seq, 7);
+    assert_eq!(ack.session_id, 0x4321);
+
+    // Reject zero session_id, invalid role/kind, DATA with empty/>32B payload, HELLO/ACK with payload.
+    assert!(encode_net_sync_frame(NET_SYNC_PKT_HELLO, NET_SYNC_ROLE_CLIENT, 0, 0, 0, &[], &mut eth).is_none());
+    assert!(encode_net_sync_frame(99, NET_SYNC_ROLE_CLIENT, 0, 0, 1, &[], &mut eth).is_none());
+    assert!(encode_net_sync_frame(NET_SYNC_PKT_HELLO, 99, 0, 0, 1, &[], &mut eth).is_none());
+    assert!(encode_net_sync_frame(NET_SYNC_PKT_DATA, NET_SYNC_ROLE_SERVER, MSG_DELTA, 0, 1, &[], &mut eth).is_none());
+    assert!(encode_net_sync_frame(NET_SYNC_PKT_DATA, NET_SYNC_ROLE_SERVER, MSG_DELTA, 0, 1, &[0u8; 33], &mut eth).is_none());
+    assert!(encode_net_sync_frame(NET_SYNC_PKT_ACK, NET_SYNC_ROLE_CLIENT, MSG_DELTA, 0, 1, &[1], &mut eth).is_none());
+    assert!(decode_net_sync_frame(&eth[..NET_SYNC_HDR_LEN - 1]).is_none());
+    let mut wrong_etype = eth;
+    wrong_etype[12..14].copy_from_slice(&0x88B5u16.to_be_bytes());
+    assert!(decode_net_sync_frame(&wrong_etype).is_none());
+
+    // 3. Multi-frame chan_frame payload (e.g. 500-byte SOSDLT delta) over L2 NetSyncPacket stream.
+    let mut delta_payload = [0u8; 500];
+    for (i, slot) in delta_payload.iter_mut().enumerate() {
+        *slot = (i.wrapping_mul(31) ^ 0x5C) as u8;
+    }
+    let total = frame_count(delta_payload.len()).unwrap();
+    let mut asm = FrameAssembler::new();
+    let mut reassembled = [0u8; 512];
+    let mut cframe = [0u8; CHAN_FRAME_MAX];
+    let mut completed = None;
+    for seq in 0..total {
+        let flen = encode_frame(MSG_DELTA, &delta_payload, seq, &mut cframe).unwrap();
+        encode_net_sync_frame(
+            NET_SYNC_PKT_DATA,
+            NET_SYNC_ROLE_SERVER,
+            MSG_DELTA,
+            seq,
+            0x1357,
+            &cframe[..flen],
+            &mut eth,
+        )
+        .unwrap();
+        let pkt = decode_net_sync_frame(&eth).unwrap();
+        assert_eq!(pkt.pkt_kind, NET_SYNC_PKT_DATA);
+        assert_eq!(pkt.chan_msg_kind, MSG_DELTA);
+        assert_eq!(pkt.seq, seq);
+        completed = asm
+            .push(&pkt.subframe[..pkt.subframe_len as usize], &mut reassembled)
+            .unwrap();
+    }
+    let (done_kind, done_len) = completed.expect("delta stream should complete");
+    assert_eq!(done_kind, MSG_DELTA);
+    assert_eq!(&reassembled[..done_len], &delta_payload[..]);
+
+    // Also verify empty payload (0 bytes) single-frame roundtrip over L2 NetSyncPacket.
+    let flen0 = encode_frame(MSG_ADVERTISE, &[], 0, &mut cframe).unwrap();
+    encode_net_sync_frame(
+        NET_SYNC_PKT_DATA,
+        NET_SYNC_ROLE_SERVER,
+        MSG_ADVERTISE,
+        0,
+        0x2468,
+        &cframe[..flen0],
+        &mut eth,
+    )
+    .unwrap();
+    let pkt0 = decode_net_sync_frame(&eth).unwrap();
+    let mut asm0 = FrameAssembler::new();
+    assert_eq!(
+        asm0.push(&pkt0.subframe[..pkt0.subframe_len as usize], &mut reassembled),
+        Ok(Some((MSG_ADVERTISE, 0)))
+    );
+
+    // 4. Verify updated help strings include new subcommands and stay <= 78 cols.
+    assert!(LORE_HELP.contains("sync serve-net [br]"));
+    assert!(LORE_HELP.contains("sync pull-net <br>"));
+    assert!(CAPS_HELP.contains("supervise-fault <svc>"));
+    assert!(PS_HELP.contains("ps stats 9"));
+    assert!(KILL_HELP.contains("protected <= 9"));
+    assert!(WS_HELP.contains("Grow workspace RAM by N x 2 MiB blocks"));
 }
