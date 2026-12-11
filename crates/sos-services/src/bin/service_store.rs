@@ -29,7 +29,7 @@ use lore_store::{
 use shared::{Error, Message};
 use sos_services::bump::BumpAllocator;
 use sos_services::cap_protocol::{CAP_STORE_READ, CMD_CAP_QUERY};
-use sos_services::console::{putdec, putstr};
+use sos_services::console::{klog, klog_dec, putdec, putstr};
 use sos_services::blk_protocol::{
     BLK_PID, CMD_READ as BLK_READ, CMD_SIZE as BLK_SIZE, CMD_WRITE as BLK_WRITE,
     DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_STORE,
@@ -137,6 +137,9 @@ pub extern "C" fn rust_main() -> ! {
     let mut repo = StoreRepo::open(StoreDisk(sectors)).expect("CAS volume recovery failed");
     register_as_provider();
     sos_services::schema::publish_schema(NAME_STOR, ST_PID, sos_services::schema::STORE_OPS);
+    klog("[service-store] ready (lore CAS, ");
+    klog_dec(sectors as usize);
+    klog(" sectors)\n");
 
     // Notify PM only after the durable index and its block service are ready.
     let mut ready = Message::new();
@@ -156,9 +159,9 @@ pub extern "C" fn rust_main() -> ! {
             wait_exit_approval(&mut repo);
         }
         if !dispatch_store_cmd(&mut repo, msg) {
-            putstr("[service-store] unknown command ");
-            putdec(msg.payload[0] as usize);
-            putstr("\n");
+            klog("[service-store] unknown command ");
+            klog_dec(msg.payload[0] as usize);
+            klog("\n");
         }
     }
 }

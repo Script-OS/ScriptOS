@@ -238,6 +238,90 @@ pub mod mm_protocol {
     /// 查询内存池状态：
     /// 回复：`payload[0]=9`、`payload[4..8]=0`、`payload[8..16]=free_2m_blocks u64`、`payload[16..24]=used_4k_pages u64`。
     pub const CMD_MM_STATS: u8 = 9;
+    /// 查询内存池详细遥测（只读，任意调用方可读）：
+    /// 回复 32 字节紧凑编码（见 [`MemInfo`] 与 [`encode_mem_info_reply`] / [`decode_mem_info_reply`]）：
+    /// `[0]=CMD_MEM_INFO`、`[1]=status as u8`、`[4..8]=block_total`、`[8..12]=block_used`、
+    /// `[12..16]=page_total`、`[16..20]=page_used`、`[20..24]=block_bytes_kib (2048)`、
+    /// `[24..28]=page_bytes_kib (4)`。
+    pub const CMD_MEM_INFO: u8 = 10;
+
+    /// `service-mm` 只读内存池遥测快照（供 `/bin/free` 等工具查询）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct MemInfo {
+        pub block_total: u32,
+        pub block_used: u32,
+        pub page_total: u32,
+        pub page_used: u32,
+        pub block_bytes_kib: u32,
+        pub page_bytes_kib: u32,
+    }
+
+    pub fn encode_mem_info_reply(
+        payload: &mut [u8; 32],
+        status: shared::Error,
+        info: Option<&MemInfo>,
+    ) {
+        *payload = [0u8; 32];
+        payload[0] = CMD_MEM_INFO;
+        payload[1] = status as u8;
+        if let Some(m) = info {
+            payload[4..8].copy_from_slice(&m.block_total.to_le_bytes());
+            payload[8..12].copy_from_slice(&m.block_used.to_le_bytes());
+            payload[12..16].copy_from_slice(&m.page_total.to_le_bytes());
+            payload[16..20].copy_from_slice(&m.page_used.to_le_bytes());
+            payload[20..24].copy_from_slice(&m.block_bytes_kib.to_le_bytes());
+            payload[24..28].copy_from_slice(&m.page_bytes_kib.to_le_bytes());
+        }
+    }
+
+    pub fn decode_mem_info_reply(payload: &[u8; 32]) -> Result<MemInfo, shared::Error> {
+        if payload[0] != CMD_MEM_INFO {
+            return Err(shared::Error::InvalidArg);
+        }
+        let code = payload[1] as usize;
+        if code > shared::Error::Io as usize {
+            return Err(shared::Error::InvalidArg);
+        }
+        let status = shared::error_from_code(code);
+        if status != shared::Error::Success {
+            return Err(status);
+        }
+        Ok(MemInfo {
+            block_total: u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]),
+            block_used: u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]),
+            page_total: u32::from_le_bytes([payload[12], payload[13], payload[14], payload[15]]),
+            page_used: u32::from_le_bytes([payload[16], payload[17], payload[18], payload[19]]),
+            block_bytes_kib: u32::from_le_bytes([payload[20], payload[21], payload[22], payload[23]]),
+            page_bytes_kib: u32::from_le_bytes([payload[24], payload[25], payload[26], payload[27]]),
+        })
+    }
+
+    #[cfg(test)]
+    mod mem_info_tests {
+        use super::*;
+
+        #[test]
+        fn mem_info_reply_roundtrips_all_fields_and_errors() {
+            let mut payload = [0x55u8; 32];
+            let m = MemInfo {
+                block_total: 9,
+                block_used: 4,
+                page_total: 512,
+                page_used: 42,
+                block_bytes_kib: 2048,
+                page_bytes_kib: 4,
+            };
+            encode_mem_info_reply(&mut payload, shared::Error::Success, Some(&m));
+            assert_eq!(payload[0], CMD_MEM_INFO);
+            assert_eq!(decode_mem_info_reply(&payload), Ok(m));
+
+            encode_mem_info_reply(&mut payload, shared::Error::CapDenied, None);
+            assert_eq!(decode_mem_info_reply(&payload), Err(shared::Error::CapDenied));
+
+            payload[0] = 0;
+            assert_eq!(decode_mem_info_reply(&payload), Err(shared::Error::InvalidArg));
+        }
+    }
 
     /// 默认区块映射 VA。
     pub const BLOCK_VA: usize = 0x5000_0000;
@@ -986,8 +1070,24 @@ pub mod bin_protocol {
     pub const TAG_TR: u32 = 0x2020_7274; // "tr  "
     /// **Task M8-6**：cut（第 35 槽；"cut "）。
     pub const TAG_CUT: u32 = 0x2074_7563; // "cut "
-    /// **Phase 2.4b A5**：ui（第 36 槽；"ui  "）。
-    pub const TAG_UI: u32 = 0x2020_6975; // "ui  "
+    /// **Phase 2.4b A5**：top（第 36 槽；"top "）。
+    pub const TAG_TOP: u32 = 0x2070_6F74; // "top "
+    /// **Batch UX-1**：dmesg（第 37 槽；"dmes"）。
+    pub const TAG_DMESG: u32 = 0x7365_6D64; // "dmes"
+    /// **Batch UX-2**：df（第 38 槽；"df  "）。
+    pub const TAG_DF: u32 = 0x2020_6664; // "df  "
+    /// **Batch UX-2**：which（第 39 槽；"whic"）。
+    pub const TAG_WHICH: u32 = 0x6369_6877; // "whic"
+    /// **Batch UX-2**：free（第 40 槽；"free"）。
+    pub const TAG_FREE: u32 = 0x6565_7266; // "free"
+    /// **Batch UX-2**：uptime（第 41 槽；"upti"）。
+    pub const TAG_UPTIME: u32 = 0x6974_7075; // "upti"
+    /// **Batch UX-2**：uname（第 42 槽；"unam"）。
+    pub const TAG_UNAME: u32 = 0x6D61_6E75; // "unam"
+    /// **Batch UX-3**：more（第 43 槽；"more"）。
+    pub const TAG_MORE: u32 = 0x6572_6F6D; // "more"
+    /// **Batch UX-3**：edit（第 44 槽；"edit"）。
+    pub const TAG_EDIT: u32 = 0x7469_6465; // "edit"
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -1153,8 +1253,40 @@ pub mod bin_protocol {
             name: "cut",
         },
         BinApp {
-            tag: TAG_UI,
-            name: "ui",
+            tag: TAG_TOP,
+            name: "top",
+        },
+        BinApp {
+            tag: TAG_DMESG,
+            name: "dmesg",
+        },
+        BinApp {
+            tag: TAG_DF,
+            name: "df",
+        },
+        BinApp {
+            tag: TAG_WHICH,
+            name: "which",
+        },
+        BinApp {
+            tag: TAG_FREE,
+            name: "free",
+        },
+        BinApp {
+            tag: TAG_UPTIME,
+            name: "uptime",
+        },
+        BinApp {
+            tag: TAG_UNAME,
+            name: "uname",
+        },
+        BinApp {
+            tag: TAG_MORE,
+            name: "more",
+        },
+        BinApp {
+            tag: TAG_EDIT,
+            name: "edit",
         },
     ];
 }
@@ -1990,6 +2122,31 @@ pub mod syscall {
         (err_of(err), state)
     }
 
+    /// 写入内核/系统服务 `dmesg` 日志（SYSCALL_KLOG，仅限 `pid < SHELL_PID` 的系统服务，普通应用返回 `CapDenied`）。
+    #[inline]
+    pub fn klog(bytes: &[u8]) -> Error {
+        if bytes.is_empty() {
+            return Error::Success;
+        }
+        for chunk in bytes.chunks(4096) {
+            let err: usize;
+            unsafe {
+                asm!(
+                    "ecall",
+                    inlateout("a0") chunk.as_ptr() as usize => err,
+                    in("a1") chunk.len(),
+                    in("a7") shared::SYSCALL_KLOG,
+                    options(preserves_flags), out("t1") _
+                );
+            }
+            let e = err_of(err);
+            if e != Error::Success {
+                return e;
+            }
+        }
+        Error::Success
+    }
+
     /// 铸造指向存活目标进程的防 ABA 能力句柄（SYSCALL_HANDLE_MINT）：a0=target_pid、a1=rights。
     #[inline]
     pub fn handle_mint(target_pid: usize, rights: usize) -> (Error, usize) {
@@ -2143,6 +2300,27 @@ pub mod syscall {
         workspace_regs(op, id, &mut [reserved, 0, 0, 0])
     }
 
+    /// Workspace 三参数控制操作（如 `WS_OP_SET_NAME(ws_id, lo, hi)`）。
+    #[inline]
+    pub fn workspace3(op: usize, arg0: usize, arg1: usize, arg2: usize) -> (Error, usize) {
+        workspace_regs(op, arg0, &mut [arg1, arg2, 0, 0])
+    }
+
+    /// 只读查询指定 Workspace 自定义名称（写入 `out` 并返回长度；未命名或失败返回 0）。
+    pub fn ws_get_name(ws_id: usize, out: &mut [u8; 16]) -> usize {
+        let (e0, lo) = workspace(shared::WS_OP_GET_NAME as usize, ws_id, 0);
+        if e0 != Error::Success || lo == 0 {
+            return 0;
+        }
+        let (e1, hi) = workspace(shared::WS_OP_GET_NAME as usize, ws_id, 1);
+        if e1 != Error::Success {
+            return 0;
+        }
+        out[0..8].copy_from_slice(&(lo as u64).to_le_bytes());
+        out[8..16].copy_from_slice(&(hi as u64).to_le_bytes());
+        out.iter().position(|&b| b == 0).unwrap_or(16)
+    }
+
     /// 查询当前进程所在 Workspace 的 ID（失败时保守返回 `u32::MAX` 以默认拒绝租户可见性）。
     #[inline]
     pub fn my_ws_id() -> u32 {
@@ -2287,6 +2465,77 @@ pub mod console {
             putchar(if lo < 10 { b'0' + lo } else { b'a' + lo - 10 });
         }
     }
+
+    /// 经 `SYSCALL_KLOG` 写入本 Workspace 的 `dmesg` 环形缓冲（仅系统服务有效，常规日志不污染交互终端）。
+    pub fn klog(s: &str) {
+        let _ = crate::syscall::klog(s.as_bytes());
+    }
+
+    pub fn klog_bytes(bytes: &[u8]) {
+        let _ = crate::syscall::klog(bytes);
+    }
+
+    pub fn klog_dec(n: usize) {
+        let mut buf = [0u8; 20];
+        klog_bytes(decimal_bytes(n, &mut buf));
+    }
+
+    pub fn klog_hex(v: usize) {
+        let mut buf = [0u8; 18];
+        buf[0] = b'0';
+        buf[1] = b'x';
+        for (idx, shift) in (0..usize::BITS).step_by(4).rev().enumerate() {
+            let nibble = ((v >> shift) & 0xf) as u8;
+            buf[2 + idx] = if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + nibble - 10
+            };
+        }
+        klog_bytes(&buf[..2 + (usize::BITS as usize / 4)]);
+    }
+
+    pub fn klog_hex8(v: usize) {
+        let mut buf = [0u8; 4];
+        buf[0] = b'0';
+        buf[1] = b'x';
+        for (idx, shift) in (0..8).step_by(4).rev().enumerate() {
+            let nibble = ((v >> shift) & 0xf) as u8;
+            buf[2 + idx] = if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + nibble - 10
+            };
+        }
+        klog_bytes(&buf);
+    }
+
+    /// 安全审计/严重告警同时打印至 UART 并记录进 `dmesg` 环形缓冲。
+    pub fn audit_str(s: &str) {
+        putstr(s);
+        klog(s);
+    }
+
+    pub fn audit_bytes(bytes: &[u8]) {
+        for &b in bytes {
+            putchar(b);
+        }
+        klog_bytes(bytes);
+    }
+
+    pub fn audit_dec(n: usize) {
+        let mut buf = [0u8; 20];
+        let digits = decimal_bytes(n, &mut buf);
+        for &b in digits {
+            putchar(b);
+        }
+        klog_bytes(digits);
+    }
+
+    pub fn audit_hex8(v: usize) {
+        puthex8(v);
+        klog_hex8(v);
+    }
 }
 
 /// Legacy store/vfs 的固定容量 bootstrap allocator backend。
@@ -2405,14 +2654,15 @@ pub mod bump {
 #[cfg(test)]
 mod bin_table_tests {
     use super::bin_protocol::{
-        tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_LORE, TAG_MV, TAG_NETSTAT,
-        TAG_SORT, TAG_TR, TAG_UI, TAG_UNIQ, TAG_WC,
+        tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG, TAG_EDIT,
+        TAG_FREE, TAG_LORE, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME,
+        TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
-    fn bin_table_has_24_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 36);
+    fn bin_table_has_44_unique_entries() {
+        assert_eq!(BIN_APPS.len(), 44);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
         assert_eq!(BIN_APPS[23].name, "mv");
@@ -2435,8 +2685,24 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[33].tag, TAG_TR);
         assert_eq!(BIN_APPS[34].name, "cut");
         assert_eq!(BIN_APPS[34].tag, TAG_CUT);
-        assert_eq!(BIN_APPS[35].name, "ui");
-        assert_eq!(BIN_APPS[35].tag, TAG_UI);
+        assert_eq!(BIN_APPS[35].name, "top");
+        assert_eq!(BIN_APPS[35].tag, TAG_TOP);
+        assert_eq!(BIN_APPS[36].name, "dmesg");
+        assert_eq!(BIN_APPS[36].tag, TAG_DMESG);
+        assert_eq!(BIN_APPS[37].name, "df");
+        assert_eq!(BIN_APPS[37].tag, TAG_DF);
+        assert_eq!(BIN_APPS[38].name, "which");
+        assert_eq!(BIN_APPS[38].tag, TAG_WHICH);
+        assert_eq!(BIN_APPS[39].name, "free");
+        assert_eq!(BIN_APPS[39].tag, TAG_FREE);
+        assert_eq!(BIN_APPS[40].name, "uptime");
+        assert_eq!(BIN_APPS[40].tag, TAG_UPTIME);
+        assert_eq!(BIN_APPS[41].name, "uname");
+        assert_eq!(BIN_APPS[41].tag, TAG_UNAME);
+        assert_eq!(BIN_APPS[42].name, "more");
+        assert_eq!(BIN_APPS[42].tag, TAG_MORE);
+        assert_eq!(BIN_APPS[43].name, "edit");
+        assert_eq!(BIN_APPS[43].tag, TAG_EDIT);
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(
                 a.tag,

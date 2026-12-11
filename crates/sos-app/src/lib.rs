@@ -5,12 +5,14 @@ pub mod fs;
 mod scheduling;
 mod startup;
 mod stdin;
+mod stdout;
 mod workspace;
 pub use startup::{arg, var};
 pub use scheduling::{monotonic_ticks, yield_now, yield_wait};
 pub use stdin::read;
 #[cfg(any(not(target_os = "none"), target_arch = "riscv64"))]
 pub use stdin::stdin_is_present;
+pub use stdout::is_stdout_captured;
 pub use workspace::{ws_recv, ws_send};
 pub use shared::{Error as WorkspaceError, WS_FRAME_MAX};
 
@@ -84,14 +86,10 @@ fn print_byte(byte: u8) {
     unsafe { print(i32::from(byte)) };
 }
 
-/// 原生系统工具可据启动页选择前台预览或完整的捕获输出。
+/// 原生系统工具可据启动页选择前台预览或完整的捕获输出（[`is_stdout_captured`] 别名）。
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 pub fn stdout_is_captured() -> bool {
-    use shared::{startup, stdout};
-    let flags = unsafe {
-        core::ptr::read((startup::NATIVE_VA + stdout::STARTUP_FLAGS_OFF) as *const u32)
-    };
-    flags & stdout::CAPTURE != 0
+    is_stdout_captured()
 }
 
 /// 按原顺序输出字节，调用方决定何时换行。

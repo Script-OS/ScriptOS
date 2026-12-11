@@ -408,6 +408,68 @@ impl<const W: usize, const H: usize> FrameBuffer<W, H> {
         total
     }
 
+    /// 全屏无滚屏 ANSI/VT100 渲染（专供全屏交互监视器，如 `/bin/top`）：
+    /// 逐行显式定位 `\x1b[<row>;1H`，全程不发射 `\n`，避免 80×24 终端末行滚动吞掉首行。
+    pub fn render_ansi_fullscreen<F: FnMut(&[u8])>(&self, emit: &mut F) -> usize {
+        let mut total = 0usize;
+        let init = b"\x1b[2J\x1b[0m";
+        emit(init);
+        total += init.len();
+
+        let mut cur_fg = Color::Default;
+        let mut cur_bg = Color::Default;
+        let mut cur_bold = false;
+        let mut chunk = [0u8; W];
+
+        let mut y = 0;
+        while y < H {
+            total += emit_cursor_move(y + 1, 1, emit);
+            let mut end = W;
+            while end > 0 {
+                let c = self.cells[y][end - 1];
+                if sanitize_byte(c.ch) == b' ' && c.bg == Color::Default {
+                    end -= 1;
+                } else {
+                    break;
+                }
+            }
+            let mut x = 0;
+            while x < end {
+                let c = self.cells[y][x];
+                if c.fg != cur_fg || c.bg != cur_bg || c.bold != cur_bold {
+                    total += emit_sgr(c.fg, c.bg, c.bold, emit);
+                    cur_fg = c.fg;
+                    cur_bg = c.bg;
+                    cur_bold = c.bold;
+                }
+                let run_start = x;
+                while x < end {
+                    let next = self.cells[y][x];
+                    if next.fg != cur_fg || next.bg != cur_bg || next.bold != cur_bold {
+                        break;
+                    }
+                    chunk[x - run_start] = sanitize_byte(next.ch);
+                    x += 1;
+                }
+                let run_len = x - run_start;
+                emit(&chunk[..run_len]);
+                total += run_len;
+            }
+            if cur_bg != Color::Default {
+                emit(b"\x1b[0m");
+                total += 4;
+                cur_fg = Color::Default;
+                cur_bg = Color::Default;
+                cur_bold = false;
+            }
+            y += 1;
+        }
+        let reset = b"\x1b[0m";
+        emit(reset);
+        total += reset.len();
+        total
+    }
+
     /// 脏格差分渲染：仅对 `self != prev` 的连续区间发射光标移动与 SGR 增量。
     /// 返回 `(dirty_cells, emitted_bytes)`；两帧完全相同时返回 `(0, 0)`。
     pub fn diff_render<F: FnMut(&[u8])>(&self, prev: &Self, emit: &mut F) -> (usize, usize) {
@@ -641,5 +703,29 @@ mod tests {
         assert!(diff_str.contains("\x1b[2;9H"), "expected 1-based cursor move to row 2 col 9: {diff_str:?}");
         assert!(diff_str.contains("2500"));
         assert!(diff_str.ends_with("\x1b[0m"));
+    }
+
+    #[test]
+    fn render_ansi_fullscreen_positions_every_row_without_newlines() {
+        let mut fb: FrameBuffer<DEFAULT_COLS, DEFAULT_ROWS> = FrameBuffer::new();
+        fb.draw_box(
+            Rect { x: 0, y: 0, w: DEFAULT_COLS, h: 3 },
+            b"ScriptOS top",
+            Color::Cyan,
+            Color::Default,
+        );
+        fb.draw_text(1, 23, 78, b"q:quit  s:sort", Color::Cyan, Color::Default, false);
+
+        let mut out = Vec::new();
+        let written = fb.render_ansi_fullscreen(&mut |s| out.extend_from_slice(s));
+        assert_eq!(written, out.len());
+        assert!(out.starts_with(b"\x1b[2J\x1b[0m\x1b[1;1H"));
+        assert!(out.ends_with(b"\x1b[0m"));
+        assert!(!out.contains(&b'\n'), "fullscreen ANSI render must never emit newlines");
+        let text = core::str::from_utf8(&out).unwrap();
+        assert!(text.contains("\x1b[1;1H"));
+        assert!(text.contains("\x1b[24;1H"));
+        assert!(text.contains("ScriptOS top"));
+        assert!(text.contains("q:quit  s:sort"));
     }
 }

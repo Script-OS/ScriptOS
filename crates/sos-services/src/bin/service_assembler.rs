@@ -20,7 +20,7 @@ use sos_services::asm_protocol::{
     CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, CMD_PKG_APPLY, CMD_PKG_EXPORT,
     CMD_PKG_LIST, MAX_ENTRIES, REALM_DEFAULT,
 };
-use sos_services::console::{putdec, putstr};
+use sos_services::console::{klog, putdec, putstr};
 use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_MAP, PERM_R, PERM_RW};
 use sos_services::package_image::{boot_catalog, ActiveSelection, Carrier, Catalog};
 use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MM_PID, PM_PID};
@@ -68,11 +68,12 @@ pub extern "C" fn rust_main() -> ! {
     let catalog = boot_catalog().filter(|c| c.verify());
     if let Some(c) = &catalog {
         if restore_packages(c, &mut inbox).is_err() {
-            putstr("[service-assembler] cannot restore package selection\n");
+            klog("[service-assembler] cannot restore package selection\n");
         }
     } else {
-        putstr("[service-assembler] invalid preinstalled package catalog\n");
+        klog("[service-assembler] invalid preinstalled package catalog\n");
     }
+    klog("[service-assembler] ready (cordis package graph)\n");
 
     let ack = unsafe { &mut *SEND.0.get() };
     *ack = Message::new();

@@ -19,7 +19,7 @@ use shared::{Error, Message, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND};
 use sos_services::asm_protocol::{
     CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, MAX_ENTRIES, MAX_REALM, REALM_DEFAULT,
 };
-use sos_services::console::{putdec, putstr};
+use sos_services::console::{audit_bytes, audit_str, klog, klog_dec, putdec, putstr};
 use sos_services::cordis::{self, PkgDesc, EMPTY_ENTRY};
 use sos_services::package_image::{boot_catalog, ActiveSelection};
 use sos_services::pm_protocol::{IP_PID, PM_PID};
@@ -104,6 +104,7 @@ impl Inbox {
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
     seed_self_schema();
+    klog("[service-ipc-reg] ready (typed schema registry)\n");
     let mut inbox = Inbox { pending: [Message::new(); 32], len: 0 };
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
@@ -161,9 +162,9 @@ fn dispatch(msg: &Message, inbox: &mut Inbox) {
         CMD_QUERY_SCHEMA => handle_query_schema(msg),
         CMD_SET_EXPERIMENTAL => handle_set_experimental(msg),
         other => {
-            putstr("[service-ipc-reg] unknown command ");
-            putdec(other as usize);
-            putstr("\n");
+            klog("[service-ipc-reg] unknown command ");
+            klog_dec(other as usize);
+            klog("\n");
         }
     }
 }
@@ -332,14 +333,12 @@ fn handle_query_schema(msg: &Message) {
     let _ = syscall::ipc_send(sender, reply_msg);
 }
 
-fn put_trimmed_tag(bytes: &[u8; 4]) {
+fn audit_trimmed_tag(bytes: &[u8; 4]) {
     let mut end = 4usize;
     while end > 0 && (bytes[end - 1] == b' ' || bytes[end - 1] == 0) {
         end -= 1;
     }
-    for &b in &bytes[..end] {
-        syscall::putchar(b);
-    }
+    audit_bytes(&bytes[..end]);
 }
 
 fn handle_set_experimental(msg: &Message) {
@@ -365,20 +364,20 @@ fn bind_call(name: u32, mnem: [u8; 4], caller: usize) -> Result<(u32, usize, Opc
     match spec.channel() {
         InterfaceChannel::Stable => {}
         InterfaceChannel::Deprecated => {
-            putstr("[service-ipc-reg][deprecated] ");
-            put_trimmed_tag(&name.to_le_bytes());
-            putstr(".");
-            put_trimmed_tag(&mnem);
-            putstr(" is deprecated\n");
+            audit_str("[service-ipc-reg][deprecated] ");
+            audit_trimmed_tag(&name.to_le_bytes());
+            audit_str(".");
+            audit_trimmed_tag(&mnem);
+            audit_str(" is deprecated\n");
         }
         InterfaceChannel::Experimental => {
             let allowed = unsafe { *ALLOW_EXPERIMENTAL.0.get() != 0 };
             if !allowed {
-                putstr("[service-ipc-reg][experimental] ");
-                put_trimmed_tag(&name.to_le_bytes());
-                putstr(".");
-                put_trimmed_tag(&mnem);
-                putstr(" blocked (policy off)\n");
+                audit_str("[service-ipc-reg][experimental] ");
+                audit_trimmed_tag(&name.to_le_bytes());
+                audit_str(".");
+                audit_trimmed_tag(&mnem);
+                audit_str(" blocked (policy off)\n");
                 return Err(Error::CapDenied);
             }
         }

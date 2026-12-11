@@ -33,8 +33,8 @@ use shared::{
     USER_STACK_TOP_VA, WATCH_OP_CLEAR, WATCH_OP_REGISTER,
 };
 use sos_services::bin_protocol::{
-    sealed_bin_app, BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_CAPS, TAG_PS, TAG_RUN,
-    TAG_UI, TAG_WS,
+    sealed_bin_app, BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_CAPS, TAG_DMESG, TAG_FREE,
+    TAG_PS, TAG_RUN, TAG_TOP, TAG_UPTIME, TAG_WS,
 };
 use sos_services::blk_protocol::{
     BLK_CACHE_HPA, BLK_MMIO_VA, BLK_PID, BLK_W_VA, BLK_W_VA_PM, CMD_SHUTDOWN as CMD_BLK_SHUTDOWN,
@@ -53,7 +53,9 @@ use sos_services::cap_protocol::{
     SYS_OP_SET_MAX_SAFE_TTL, SYS_OP_SET_USER_CAPS, SYS_OP_SET_WS_QUOTA, TMPL_OP_APPLY, TMPL_OP_GET,
     TMPL_OP_REGISTER,
 };
-use sos_services::console::{putdec, puthex, puthex8, putstr};
+use sos_services::console::{
+    audit_bytes, audit_dec, audit_hex8, audit_str, klog, klog_dec, putdec, puthex, putstr,
+};
 use sos_services::demo_protocol::CMD_NET_DEMO;
 use sos_services::elf::{
     detect_format, BinaryFormat, ElfPlan, INITIAL_STACK_PAGES, MAX_MAPPED_PAGES,
@@ -280,6 +282,7 @@ pub extern "C" fn rust_main() -> ! {
     );
 
     boot_services();
+    klog("[service-pm] ready (root services & /bin/shell started)\n");
 
     loop {
         let msg = next_msg();
@@ -327,11 +330,11 @@ pub extern "C" fn rust_main() -> ! {
             CMD_WS_OP => handle_ws_op(sender, &msg),
             CMD_CHECK_HANDLE => handle_check_handle(sender),
             other => {
-                putstr("[service-pm] unknown command ");
-                putdec(other as usize);
-                putstr(" from pid ");
-                putdec(sender);
-                putstr("\n");
+                klog("[service-pm] unknown command ");
+                klog_dec(other as usize);
+                klog(" from pid ");
+                klog_dec(sender);
+                klog("\n");
             }
         }
     }
@@ -803,11 +806,11 @@ fn handle_death_record(msg: &Message) {
             || shell_clean_exit
             || (dying == j_app && j_app != 0 && j_name == APP_PATH))
     {
-        putstr("[service-pm] process ");
-        putdec(dying);
-        putstr(" terminated unexpectedly (cause=");
-        putstr(if cause == 0 { "Exit" } else { "Fault" });
-        putstr(") — reclaiming resources\n");
+        audit_str("[service-pm] process ");
+        audit_dec(dying);
+        audit_str(" terminated unexpectedly (cause=");
+        audit_str(if cause == 0 { "Exit" } else { "Fault" });
+        audit_str(") — reclaiming resources\n");
     }
 
     release_process_resources(dying);
@@ -906,7 +909,7 @@ fn push_ip_experimental(enabled: bool) {
 /// 使用瞬时 2 MiB 隔离块传输，完成后立即归还 MM 块池（零常驻 RAM、绝不与 `SHELL_W_HPA` 共享）。
 fn load_persisted_policy() {
     let Ok(hpa) = try_mm_alloc(POLICY_SCRATCH_VA_PM) else {
-        putstr("[service-pm][warn] policy load skipped: scratch alloc failed\n");
+        klog("[service-pm][warn] policy load skipped: scratch alloc failed\n");
         return;
     };
     let mut req = Message::new();
@@ -917,9 +920,9 @@ fn load_persisted_policy() {
     let send_err = syscall::ipc_send(ST_PID, &req);
     if send_err != Error::Success {
         let _ = mm_free(hpa);
-        putstr("[service-pm][warn] policy load send failed err=");
-        putdec(send_err as usize);
-        putstr("\n");
+        klog("[service-pm][warn] policy load send failed err=");
+        klog_dec(send_err as usize);
+        klog("\n");
         return;
     }
     let reply = j_wait_msg(|m| m.sender as usize == ST_PID && m.payload[0] == CMD_LOAD_POLICY);
@@ -934,16 +937,16 @@ fn load_persisted_policy() {
     let _ = mm_free(hpa);
 
     if err != 0 {
-        putstr("[service-pm][warn] policy load store err=");
-        putdec(err as usize);
-        putstr(" (using defaults)\n");
+        klog("[service-pm][warn] policy load store err=");
+        klog_dec(err as usize);
+        klog(" (using defaults)\n");
         return;
     }
     if len == 0 {
         return;
     }
     if len > POLICY_WIRE_MAX {
-        putstr("[service-pm][warn] policy load oversize (using defaults)\n");
+        klog("[service-pm][warn] policy load oversize (using defaults)\n");
         return;
     }
 
@@ -955,20 +958,20 @@ fn load_persisted_policy() {
             if policy.allow_experimental {
                 push_ip_experimental(true);
             }
-            putstr("[service-pm][audit] policy restored max_safe_ttl_ms=");
-            putdec(policy.max_safe_ttl_ms as usize);
-            putstr(" user_caps=");
-            puthex8(policy.user_caps as usize);
-            putstr(" exp=");
-            putstr(if policy.allow_experimental { "on" } else { "off" });
-            putstr(" custom_templates=");
-            putdec(custom_count);
-            putstr("\n");
+            audit_str("[service-pm][audit] policy restored max_safe_ttl_ms=");
+            audit_dec(policy.max_safe_ttl_ms as usize);
+            audit_str(" user_caps=");
+            audit_hex8(policy.user_caps as usize);
+            audit_str(" exp=");
+            audit_str(if policy.allow_experimental { "on" } else { "off" });
+            audit_str(" custom_templates=");
+            audit_dec(custom_count);
+            audit_str("\n");
         }
         Err(code) => {
-            putstr("[service-pm][warn] policy decode rejected err=");
-            putdec(code as usize);
-            putstr(" (using defaults)\n");
+            klog("[service-pm][warn] policy decode rejected err=");
+            klog_dec(code as usize);
+            klog(" (using defaults)\n");
         }
     }
 }
@@ -979,11 +982,11 @@ fn save_persisted_policy() {
     let Some(len) = (unsafe {
         encode_policy_wire(&*POLICY.0.get(), &*TEMPLATES.0.get(), &mut wire)
     }) else {
-        putstr("[service-pm][warn] policy encode failed\n");
+        klog("[service-pm][warn] policy encode failed\n");
         return;
     };
     let Ok(hpa) = try_mm_alloc(POLICY_SCRATCH_VA_PM) else {
-        putstr("[service-pm][warn] policy persist skipped: scratch alloc failed\n");
+        klog("[service-pm][warn] policy persist skipped: scratch alloc failed\n");
         return;
     };
     for (i, &b) in wire[..len].iter().enumerate() {
@@ -997,18 +1000,18 @@ fn save_persisted_policy() {
     let send_err = syscall::ipc_send(ST_PID, &req);
     if send_err != Error::Success {
         let _ = mm_free(hpa);
-        putstr("[service-pm][warn] policy persist send failed err=");
-        putdec(send_err as usize);
-        putstr("\n");
+        klog("[service-pm][warn] policy persist send failed err=");
+        klog_dec(send_err as usize);
+        klog("\n");
         return;
     }
     let reply = j_wait_msg(|m| m.sender as usize == ST_PID && m.payload[0] == CMD_SAVE_POLICY);
     let err = payload_u32(&reply, 4);
     let _ = mm_free(hpa);
     if err != 0 {
-        putstr("[service-pm][warn] policy persist failed err=");
-        putdec(err as usize);
-        putstr("\n");
+        klog("[service-pm][warn] policy persist failed err=");
+        klog_dec(err as usize);
+        klog("\n");
     }
 }
 
@@ -1169,56 +1172,84 @@ fn is_ps_command(pid: usize) -> bool {
     unsafe { pid == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == TAG_PS }
 }
 
-fn is_ui_command(pid: usize) -> bool {
-    unsafe { pid == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == TAG_UI }
+fn is_top_command(pid: usize) -> bool {
+    unsafe { pid == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == TAG_TOP }
 }
 
-fn is_ps_or_ui_command(pid: usize) -> bool {
-    is_ps_command(pid) || is_ui_command(pid)
+fn is_dmesg_command(pid: usize) -> bool {
+    unsafe { pid == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == TAG_DMESG }
+}
+
+fn is_free_command(pid: usize) -> bool {
+    unsafe { pid == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == TAG_FREE }
+}
+
+fn is_uptime_command(pid: usize) -> bool {
+    unsafe { pid == *EXEC_PID_CUR.0.get() && *EXEC_NAME.0.get() == TAG_UPTIME }
+}
+
+fn is_ps_or_top_command(pid: usize) -> bool {
+    is_ps_command(pid) || is_top_command(pid)
 }
 
 fn handle_ws_op(sender: usize, msg: &Message) {
     let op = payload_u32(msg, 4);
-    let ui_freeze_thaw =
-        is_ui_command(sender) && matches!(op, shared::WS_OP_FREEZE | shared::WS_OP_THAW);
-    let (err, data) = if sender != SHELL_PID && !is_ws_command(sender) && !ui_freeze_thaw {
+    let top_freeze_thaw =
+        is_top_command(sender) && matches!(op, shared::WS_OP_FREEZE | shared::WS_OP_THAW);
+    let dmesg_dump = is_dmesg_command(sender) && op == shared::WS_OP_KLOG_DUMP;
+    let free_quota = is_free_command(sender) && op == shared::WS_OP_QUOTA;
+    let (err, data) = if sender != SHELL_PID
+        && !is_ws_command(sender)
+        && !top_freeze_thaw
+        && !dmesg_dump
+        && !free_quota
+    {
         obs_cap_check(sender, true);
         (Error::CapDenied, 0)
     } else {
-        let arg1 = payload_u64(msg, 8) as usize;
-        let arg2 = payload_u64(msg, 16) as usize;
-        match op {
-            shared::WS_OP_GROW => {
-                let (qerr, cur_bytes) = syscall::workspace(shared::WS_OP_QUOTA as usize, arg1, 0);
-                if qerr != Error::Success {
-                    (qerr, 0)
-                } else {
-                    let cur_blocks = cur_bytes / MEGAPAGE;
-                    let gate = unsafe { &*POLICY.0.get() };
-                    match gate.check_ws_grow(arg1, cur_blocks, arg2) {
-                        Ok(()) => syscall::workspace(op as usize, arg1, arg2),
-                        Err(err) => (err, 0),
+            let arg1 = payload_u64(msg, 8) as usize;
+            let arg2 = payload_u64(msg, 16) as usize;
+            match op {
+                shared::WS_OP_GROW => {
+                    let (qerr, cur_bytes) =
+                        syscall::workspace(shared::WS_OP_QUOTA as usize, arg1, 0);
+                    if qerr != Error::Success {
+                        (qerr, 0)
+                    } else {
+                        let cur_blocks = cur_bytes / MEGAPAGE;
+                        let gate = unsafe { &*POLICY.0.get() };
+                        match gate.check_ws_grow(arg1, cur_blocks, arg2) {
+                            Ok(()) => syscall::workspace(op as usize, arg1, arg2),
+                            Err(err) => (err, 0),
+                        }
                     }
                 }
+                shared::WS_OP_SET_NAME => {
+                    let ws_id = payload_u32(msg, 8) as usize;
+                    let lo = payload_u64(msg, 12) as usize;
+                    let hi = payload_u64(msg, 20) as usize;
+                    syscall::workspace3(op as usize, ws_id, lo, hi)
+                }
+                shared::WS_OP_LIST
+                | shared::WS_OP_STATUS
+                | shared::WS_OP_CREATE
+                | shared::WS_OP_DESTROY
+                | shared::WS_OP_RESTART
+                | shared::WS_OP_SWITCH
+                | shared::WS_OP_SELF
+                | shared::WS_OP_QUOTA
+                | shared::WS_OP_SHRINK
+                | shared::WS_OP_CHAN_METRICS
+                | shared::WS_OP_FREEZE
+                | shared::WS_OP_THAW
+                | shared::WS_OP_DAEMON
+                | shared::WS_OP_FG_EPOCH
+                | shared::WS_OP_VCON_DUMP
+                | shared::WS_OP_KLOG_DUMP
+                | shared::WS_OP_GET_NAME => syscall::workspace(op as usize, arg1, arg2),
+                _ => (Error::InvalidArg, 0),
             }
-            shared::WS_OP_LIST
-            | shared::WS_OP_STATUS
-            | shared::WS_OP_CREATE
-            | shared::WS_OP_DESTROY
-            | shared::WS_OP_RESTART
-            | shared::WS_OP_SWITCH
-            | shared::WS_OP_SELF
-            | shared::WS_OP_QUOTA
-            | shared::WS_OP_SHRINK
-            | shared::WS_OP_CHAN_METRICS
-            | shared::WS_OP_FREEZE
-            | shared::WS_OP_THAW
-            | shared::WS_OP_DAEMON
-            | shared::WS_OP_FG_EPOCH
-            | shared::WS_OP_VCON_DUMP => syscall::workspace(op as usize, arg1, arg2),
-            _ => (Error::InvalidArg, 0),
-        }
-    };
+        };
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_WS_OP;
@@ -1435,12 +1466,6 @@ fn handle_cap_revoke(msg: &Message) {
     let _ = syscall::ipc_send(sender, reply);
 }
 
-fn put_bytes(bytes: &[u8]) {
-    for &b in bytes {
-        syscall::putchar(b);
-    }
-}
-
 fn payload_bytes(msg: &Message) -> [u8; 32] {
     let mut out = [0u8; 32];
     for (i, slot) in out.iter_mut().enumerate() {
@@ -1484,13 +1509,13 @@ fn handle_cap_template(sender: usize, msg: &Message) {
                     match unsafe { (*TEMPLATES.0.get()).register(tmpl, max_ttl) } {
                         Ok(()) => {
                             save_persisted_policy();
-                            putstr("[service-pm][audit] template register ");
-                            put_bytes(tmpl.name_bytes());
-                            putstr(" caps=");
-                            puthex8(tmpl.caps as usize);
-                            putstr(" ttl_ms=");
-                            putdec(tmpl.ttl_ms as usize);
-                            putstr("\n");
+                            audit_str("[service-pm][audit] template register ");
+                            audit_bytes(tmpl.name_bytes());
+                            audit_str(" caps=");
+                            audit_hex8(tmpl.caps as usize);
+                            audit_str(" ttl_ms=");
+                            audit_dec(tmpl.ttl_ms as usize);
+                            audit_str("\n");
                             Error::Success
                         }
                         Err(e) => e.to_error(),
@@ -1597,13 +1622,13 @@ fn apply_template_to_pid(target_pid: u32, name: &[u8]) -> (Error, u32, u64) {
     };
 
     let effective_caps = base_caps | (tmpl.caps & dynamic_bits);
-    putstr("[service-pm][audit] template apply ");
-    put_bytes(tmpl.name_bytes());
-    putstr(" -> pid ");
-    putdec(target);
-    putstr(" caps=");
-    puthex8(effective_caps as usize);
-    putstr("\n");
+    audit_str("[service-pm][audit] template apply ");
+    audit_bytes(tmpl.name_bytes());
+    audit_str(" -> pid ");
+    audit_dec(target);
+    audit_str(" caps=");
+    audit_hex8(effective_caps as usize);
+    audit_str("\n");
     (Error::Success, effective_caps, safe_deadline)
 }
 
@@ -1611,7 +1636,7 @@ fn handle_system_policy(sender: usize) {
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_SYSTEM_POLICY;
-    if sender != SHELL_PID && !is_caps_command(sender) && !is_ui_command(sender) {
+    if sender != SHELL_PID && !is_caps_command(sender) && !is_top_command(sender) {
         obs_cap_check(sender, true);
         reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
     } else {
@@ -1633,9 +1658,9 @@ fn handle_system_ticket(sender: usize, msg: &Message) {
 
     if !is_caps_command(sender) {
         obs_cap_check(sender, true);
-        putstr("[service-pm][audit] system_ticket denied sender=");
-        putdec(sender);
-        putstr("\n");
+        audit_str("[service-pm][audit] system_ticket denied sender=");
+        audit_dec(sender);
+        audit_str("\n");
         reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
         let _ = syscall::ipc_send(sender, reply);
         return;
@@ -1675,9 +1700,9 @@ fn handle_system_request(msg: &Message) {
 
     if !is_caps_command(sender) {
         obs_cap_check(sender, true);
-        putstr("[service-pm][audit] system_request denied sender=");
-        putdec(sender);
-        putstr("\n");
+        audit_str("[service-pm][audit] system_request denied sender=");
+        audit_dec(sender);
+        audit_str("\n");
         system_request_reply(sender, Error::CapDenied as u32, sys_op, 0, 0);
         return;
     }
@@ -1685,13 +1710,13 @@ fn handle_system_request(msg: &Message) {
     let now = syscall::time();
     if let Err(code) = unsafe { (*POLICY.0.get()).consume_ticket(sender as u32, sys_op, token_id, now) } {
         obs_cap_check(sender, true);
-        putstr("[service-pm][audit] system_request ticket rejected sender=");
-        putdec(sender);
-        putstr(" op=");
-        putdec(sys_op as usize);
-        putstr(" err=");
-        putdec(code as usize);
-        putstr("\n");
+        audit_str("[service-pm][audit] system_request ticket rejected sender=");
+        audit_dec(sender);
+        audit_str(" op=");
+        audit_dec(sys_op as usize);
+        audit_str(" err=");
+        audit_dec(code as usize);
+        audit_str("\n");
         system_request_reply(sender, code, sys_op, 0, 0);
         return;
     }
@@ -1705,11 +1730,11 @@ fn handle_system_request(msg: &Message) {
             match unsafe { (*POLICY.0.get()).apply_max_safe_ttl(arg1 as u32) } {
                 Ok(prev) => {
                     save_persisted_policy();
-                    putstr("[service-pm][audit] system max_safe_ttl_ms ");
-                    putdec(prev as usize);
-                    putstr(" -> ");
-                    putdec(arg1 as usize);
-                    putstr("\n");
+                    audit_str("[service-pm][audit] system max_safe_ttl_ms ");
+                    audit_dec(prev as usize);
+                    audit_str(" -> ");
+                    audit_dec(arg1 as usize);
+                    audit_str("\n");
                     system_request_reply(sender, Error::Success as u32, sys_op, prev as u64, arg1);
                 }
                 Err(code) => system_request_reply(sender, code, sys_op, 0, 0),
@@ -1723,11 +1748,11 @@ fn handle_system_request(msg: &Message) {
             match unsafe { (*POLICY.0.get()).apply_user_caps(arg1 as u32) } {
                 Ok(prev) => {
                     save_persisted_policy();
-                    putstr("[service-pm][audit] system user_caps ");
-                    puthex8(prev as usize);
-                    putstr(" -> ");
-                    puthex8(arg1 as usize);
-                    putstr("\n");
+                    audit_str("[service-pm][audit] system user_caps ");
+                    audit_hex8(prev as usize);
+                    audit_str(" -> ");
+                    audit_hex8(arg1 as usize);
+                    audit_str("\n");
                     system_request_reply(sender, Error::Success as u32, sys_op, prev as u64, arg1);
                 }
                 Err(code) => system_request_reply(sender, code, sys_op, 0, 0),
@@ -1741,11 +1766,11 @@ fn handle_system_request(msg: &Message) {
             match unsafe { (*POLICY.0.get()).apply_ws_quota(arg1 as u32, arg2 as u32) } {
                 Ok(prev) => {
                     save_persisted_policy();
-                    putstr("[service-pm][audit] system ws_quota ws=");
-                    putdec(arg1 as usize);
-                    putstr(" max_blocks=");
-                    putdec(arg2 as usize);
-                    putstr("\n");
+                    audit_str("[service-pm][audit] system ws_quota ws=");
+                    audit_dec(arg1 as usize);
+                    audit_str(" max_blocks=");
+                    audit_dec(arg2 as usize);
+                    audit_str("\n");
                     system_request_reply(sender, Error::Success as u32, sys_op, prev as u64, arg2);
                 }
                 Err(code) => system_request_reply(sender, code, sys_op, 0, 0),
@@ -1761,11 +1786,11 @@ fn handle_system_request(msg: &Message) {
                     let enabled = arg1 != 0;
                     push_ip_experimental(enabled);
                     save_persisted_policy();
-                    putstr("[service-pm][audit] system allow_experimental ");
-                    putstr(if prev { "on" } else { "off" });
-                    putstr(" -> ");
-                    putstr(if enabled { "on" } else { "off" });
-                    putstr("\n");
+                    audit_str("[service-pm][audit] system allow_experimental ");
+                    audit_str(if prev { "on" } else { "off" });
+                    audit_str(" -> ");
+                    audit_str(if enabled { "on" } else { "off" });
+                    audit_str("\n");
                     system_request_reply(
                         sender,
                         Error::Success as u32,
@@ -1813,13 +1838,13 @@ fn handle_ps(sender: usize) {
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_PS;
-    if sender != SHELL_PID && !is_ps_or_ui_command(sender) {
+    if sender != SHELL_PID && !is_ps_or_top_command(sender) && !is_uptime_command(sender) {
         obs_cap_check(sender, true);
         reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
         let _ = syscall::ipc_send(sender, reply);
         return;
     }
-    let quiet_ui = is_ui_command(sender);
+    let quiet_ps = is_top_command(sender) || is_uptime_command(sender);
     const BASE_PROCS: &[(usize, &str)] = &[
         (0, "idle"),
         (PM_PID, "service-pm"),
@@ -1833,7 +1858,7 @@ fn handle_ps(sender: usize) {
     ];
     let mut count = 0usize;
     for &(pid, name) in BASE_PROCS {
-        if !quiet_ui {
+        if !quiet_ps {
             ps_row(pid, name, "running");
         }
         count += 1;
@@ -1841,7 +1866,7 @@ fn handle_ps(sender: usize) {
     let e_pid = unsafe { *EXEC_PID_CUR.0.get() };
     let e_name = unsafe { *EXEC_NAME.0.get() };
     if e_pid != 0 {
-        if !quiet_ui {
+        if !quiet_ps {
             ps_row(e_pid, bin_label(e_name), "running");
         }
         count += 1;
@@ -1849,7 +1874,7 @@ fn handle_ps(sender: usize) {
     let j_app = unsafe { *J_APP_PID.0.get() };
     let j_name = unsafe { *J_APP_NAME.0.get() };
     if j_app != 0 {
-        if !quiet_ui {
+        if !quiet_ps {
             ps_row(j_app, j_app_label(j_name), "running");
         }
         count += 1;
@@ -1874,11 +1899,11 @@ fn ps_row(pid: usize, name: &str, state: &str) {
     putstr("\n");
 }
 
-/// S3：汇总微内核遥测（`SYSCALL_PROC_METRICS`）与 PM 观测计数（仅授权给 SHELL_PID、封存 `/bin/ps` 或 `/bin/ui`）。
+/// S3：汇总微内核遥测（`SYSCALL_PROC_METRICS`）与 PM 观测计数（仅授权给 SHELL_PID、封存 `/bin/ps` 或 `/bin/top`）。
 fn handle_proc_stats(sender: usize, msg: &Message) {
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
-    if sender != SHELL_PID && !is_ps_or_ui_command(sender) {
+    if sender != SHELL_PID && !is_ps_or_top_command(sender) {
         obs_cap_check(sender, true);
         encode_proc_stats_reply(&mut reply.payload, Error::CapDenied, None);
         let _ = syscall::ipc_send(sender, reply);
@@ -2165,9 +2190,9 @@ fn handle_run(sender: usize, msg: &Message) {
         }
         Error::InvalidPid => {
             // 极端时间片抢占下若新进程在 watch 前已异常退出，立即回收其区块与状态。
-            putstr("[service-pm] process ");
-            putdec(pid);
-            putstr(" terminated unexpectedly (cause=Fault) — reclaiming resources\n");
+            audit_str("[service-pm] process ");
+            audit_dec(pid);
+            audit_str(" terminated unexpectedly (cause=Fault) — reclaiming resources\n");
             let _ = dereg_entries(pid);
             let _ = reclaim_blocks(pid);
             cap_scrub_process(pid);

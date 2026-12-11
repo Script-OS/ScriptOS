@@ -86,7 +86,9 @@ use sos_services::blk_protocol::{
 use sos_services::bump::BumpAllocator;
 use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CAP_SAFE_ACCESS, CMD_CAP_QUERY};
 use sos_services::clean;
-use sos_services::console::{putdec, puthex, putstr};
+use sos_services::console::{
+    audit_dec, audit_str, klog as putstr, klog_dec as putdec, klog_hex as puthex,
+};
 use sos_services::mm_protocol::{CMD_MAP, PERM_RW};
 use sos_services::package_image::boot_catalog;
 use spaces::{space, PackageOwner, PackageTemps, Space};
@@ -1069,11 +1071,9 @@ fn split_path(path: &str) -> Result<Vec<&str>, u32> {
     Ok(out)
 }
 
-/// 打印路径（ASCII 输入按字节）。
+/// 打印路径至 `klog`。
 fn put_path(path: &str) {
-    for b in path.as_bytes() {
-        syscall::putchar(*b);
-    }
+    putstr(path);
 }
 
 // ---- 主循环 ----
@@ -1413,13 +1413,11 @@ fn fat_ensure() -> Result<(), VfsError> {
     let storage = BlkStorage::new(vis, base, fat_read512, Some(fat_write512));
     let fs = FatFs::mount(storage)?;
     unsafe { *FAT.0.get() = Some(fs) };
-    if !quiet() {
-        putstr("[sos-services] service-vfs: fatfs mounted /disk (disk_id=1, ");
-        putdec(vis as usize);
-        putstr(" sectors, part lba ");
-        putdec(base as usize);
-        putstr(", bounce in VFS_HPA pool)\n");
-    }
+    putstr("[service-vfs] fatfs mounted /disk (disk_id=1, ");
+    putdec(vis as usize);
+    putstr(" sectors, part lba ");
+    putdec(base as usize);
+    putstr(")\n");
     Ok(())
 }
 
@@ -1447,9 +1445,7 @@ pub extern "C" fn rust_main() -> ! {
             break;
         }
     }
-    if !quiet() {
-        putstr("[sos-services] service-vfs: go received — mounts: / = lorefs (lore repo branch tip, snapshot/rollback = branch ops), /tmp = tmpfs (volatile, no snapshot), /disk = fatfs (FAT32, virtio-blk) (D51)\n");
-    }
+    putstr("[service-vfs] ready (mounts: /, /tmp, /disk, /bin, /pkg, /trash, /shadow)\n");
     let tmpfs = ramfs::RamFs::new();
     register_as_provider();
     sos_services::schema::publish_schema(NAME_VFS, sos_services::vfs_protocol::VFS_PID, sos_services::schema::VFS_OPS);
@@ -1666,7 +1662,7 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         } else {
             "write"
         };
-        putstr("[sos-services] service-vfs: ");
+        putstr("[service-vfs] ");
         putstr(op);
         putstr(" CapDenied: pid ");
         putdec(requester);
@@ -1676,7 +1672,7 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         } else {
             "WRITE"
         });
-        putstr(" (pm cap_query, D40-3 interception at vfs)\n");
+        putstr("\n");
         reply(cmd, ERR_CAP_DENIED, 0, 0);
         return;
     }
@@ -3398,13 +3394,13 @@ fn put_path_err(cmd: u8, path: &str, code: u32) {
         CMD_ROLLBACK => "rollback",
         _ => "fs",
     };
-    putstr("[sos-services] service-vfs: ");
+    putstr("[service-vfs] ");
     putstr(name);
     putstr(" ");
     put_path(path);
     putstr(" -> ");
     putstr(fs_err_name(code));
-    putstr(" (structured, not silent)\n");
+    putstr("\n");
 }
 
 // ---- tmpfs 命令实现（路径分量已剥去 "tmp"）----
@@ -3499,9 +3495,9 @@ fn tmp_write(
         Err(VfsError::NotFound) => match parent.create(name, NodeKind::File) {
             Ok(n) => n,
             Err(VfsError::NoSpace) => {
-                putstr("[sos-services] service-vfs: tmpfs write ENOSPC: node table (");
+                putstr("[service-vfs] tmpfs write ENOSPC: node table (");
                 putdec(ramfs::NODES);
-                putstr(") exhausted — structured, not silent\n");
+                putstr(") exhausted\n");
                 reply(CMD_WRITE, ERR_NOSPC, 0, 0);
                 return;
             }
@@ -3523,9 +3519,9 @@ fn tmp_write(
         u64::from(write_off)
     };
     if incoming.len() > ramfs::ARENA {
-        putstr("[sos-services] service-vfs: tmpfs write ENOSPC: arena (");
+        putstr("[service-vfs] tmpfs write ENOSPC: arena (");
         putdec(ramfs::ARENA);
-        putstr("B) or node table exhausted — structured, not silent\n");
+        putstr("B) exhausted\n");
         reply(CMD_WRITE, ERR_NOSPC, 0, 0);
         return;
     }
@@ -3543,18 +3539,18 @@ fn tmp_write(
         return;
     }
     if new_len > ramfs::ARENA as u64 {
-        putstr("[sos-services] service-vfs: tmpfs write ENOSPC: arena (");
+        putstr("[service-vfs] tmpfs write ENOSPC: arena (");
         putdec(ramfs::ARENA);
-        putstr("B) or node table exhausted — structured, not silent\n");
+        putstr("B) exhausted\n");
         reply(CMD_WRITE, ERR_NOSPC, 0, 0);
         return;
     }
     match file.write_at(offset, &incoming) {
         Ok(_) => {}
         Err(VfsError::NoSpace) => {
-            putstr("[sos-services] service-vfs: tmpfs write ENOSPC: arena (");
+            putstr("[service-vfs] tmpfs write ENOSPC: arena (");
             putdec(ramfs::ARENA);
-            putstr("B) or node table exhausted — structured, not silent\n");
+            putstr("B) exhausted\n");
             reply(CMD_WRITE, ERR_NOSPC, 0, 0);
             return;
         }
@@ -3579,14 +3575,14 @@ fn tmp_write(
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    putstr("[sos-services] service-vfs PANIC: ");
+    audit_str("[service-vfs] PANIC: ");
     if let Some(location) = info.location() {
-        putstr(location.file());
-        putstr(":");
-        putdec(location.line() as usize);
+        audit_str(location.file());
+        audit_str(":");
+        audit_dec(location.line() as usize);
     } else {
-        putstr("unknown location");
+        audit_str("unknown location");
     }
-    putstr(" — spin (visible via watchdog)\n");
+    audit_str("\n");
     loop {}
 }

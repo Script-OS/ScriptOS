@@ -358,6 +358,7 @@ pub const MM_OPS: &[OpcodeSpec] = &[
     OpcodeSpec::new(mm_protocol::CMD_FREE, ARG_SCALAR, RET_STATUS, 0, *b"fr2m"),
     OpcodeSpec::new(mm_protocol::CMD_ALLOC_PAGE, ARG_PAGE_SPEC, RET_U64_PAIR, 0, *b"al4k"),
     OpcodeSpec::new(mm_protocol::CMD_RECLAIM, ARG_SCALAR, RET_U64_PAIR, 0, *b"rclm"),
+    OpcodeSpec::new(mm_protocol::CMD_MEM_INFO, ARG_NONE, RET_U64_PAIR, 0, *b"info"),
 ];
 
 pub const STORE_OPS: &[OpcodeSpec] = &[

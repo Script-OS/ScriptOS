@@ -19,10 +19,10 @@ global_asm!(include_str!("../../entry.S"));
 
 use shared::{Error, Message};
 use sos_services::blk_protocol::BLK_PID;
-use sos_services::console::{putdec, puthex, putstr};
+use sos_services::console::{klog, klog_dec, klog_hex, putdec, putstr};
 use sos_services::mm_protocol::{
-    BLOCK_VA, CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_MAP, CMD_MM_STATS,
-    CMD_RECLAIM, CMD_SHUTDOWN, PAGE_SIZE, PERM_RW, POOL_SIZE,
+    encode_mem_info_reply, MemInfo, BLOCK_VA, CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE,
+    CMD_MAP, CMD_MEM_INFO, CMD_MM_STATS, CMD_RECLAIM, CMD_SHUTDOWN, PAGE_SIZE, PERM_RW, POOL_SIZE,
 };
 use sos_services::pm_protocol::{MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
@@ -112,6 +112,7 @@ pub extern "C" fn rust_main() -> ! {
         MM_PID,
         sos_services::schema::MM_OPS,
     );
+    klog("[service-mm] ready (9 x 2MiB pool)\n");
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         let err = syscall::ipc_recv(msg);
@@ -143,17 +144,18 @@ fn dispatch_cmd(sender: usize, msg: &Message) {
         CMD_ALLOC_PAGE => handle_alloc_page(sender, msg),
         CMD_FREE_PAGE => handle_free_page(sender, msg),
         CMD_MM_STATS => handle_mm_stats(sender),
+        CMD_MEM_INFO => handle_mem_info(sender),
         CMD_SHUTDOWN => {
             if sender != PM_PID {
                 reply(sender, CMD_SHUTDOWN, Error::CapDenied, 0, 0);
             }
         }
         other => {
-            putstr("[service-mm] unknown command ");
-            putdec(other as usize);
-            putstr(" from pid ");
-            putdec(sender);
-            putstr("\n");
+            klog("[service-mm] unknown command ");
+            klog_dec(other as usize);
+            klog(" from pid ");
+            klog_dec(sender);
+            klog("\n");
         }
     }
 }
@@ -189,7 +191,7 @@ fn handle_alloc(sender: usize, msg: &Message) {
         match blocks.iter().position(|used| !used) {
             Some(i) => i,
             None => {
-                putstr("[service-mm] alloc denied: all 9 blocks in use\n");
+                klog("[service-mm] alloc denied: all 9 blocks in use\n");
                 reply(sender, CMD_ALLOC, Error::NoFreeSlot, 0, 0);
                 return;
             }
@@ -224,9 +226,9 @@ fn handle_alloc(sender: usize, msg: &Message) {
 fn handle_free(sender: usize, msg: &Message) {
     let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
     let Some(i) = BLOCK_POOL.iter().position(|b| *b == hpa) else {
-        putstr("[service-mm] free invalid GPA ");
-        puthex(hpa);
-        putstr("\n");
+        klog("[service-mm] free invalid GPA ");
+        klog_hex(hpa);
+        klog("\n");
         reply(sender, CMD_FREE, Error::InvalidArg, 0, 0);
         return;
     };
@@ -448,6 +450,27 @@ fn handle_mm_stats(sender: usize) {
         (free_blocks, used_pages)
     };
     reply(sender, CMD_MM_STATS, Error::Success, free_blocks, used_pages);
+}
+
+fn handle_mem_info(sender: usize) {
+    let info = unsafe {
+        let block_used = (&*BLOCKS.0.get()).iter().filter(|&&u| u).count() as u32;
+        let slabs = &*SLABS.0.get();
+        let active_slabs = slabs.iter().filter(|s| s.active).count();
+        let page_used: usize = slabs.iter().filter(|s| s.active).map(|s| s.used).sum();
+        MemInfo {
+            block_total: POOL_SIZE as u32,
+            block_used,
+            page_total: (active_slabs * PAGES_PER_SLAB) as u32,
+            page_used: page_used as u32,
+            block_bytes_kib: (MEGAPAGE / 1024) as u32,
+            page_bytes_kib: (PAGE_SIZE / 1024) as u32,
+        }
+    };
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    encode_mem_info_reply(&mut reply.payload, Error::Success, Some(&info));
+    let _ = syscall::ipc_send(sender, reply);
 }
 
 fn handle_reclaim(sender: usize, msg: &Message) {

@@ -67,6 +67,10 @@ impl<'a> Image<'a> {
         let index = BIN_APPS.iter().position(|app| app.name == name)?;
         self.file(index)
     }
+
+    pub fn total_bytes(&self) -> usize {
+        self.directory.len() + self.payload.len()
+    }
 }
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]

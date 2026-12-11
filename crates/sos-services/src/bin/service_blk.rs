@@ -50,7 +50,9 @@ use sos_services::blk_protocol::{
     ERR_CAP_DENIED, ERR_INVALID_ARG, ERR_OUT_OF_RANGE, ERR_SUCCESS, GO_MAGIC, NAME_BLK,
     RAMDISK_VBASE, SCRATCH_VA, STORE_SECTOR_OFF,
 };
-use sos_services::console::{putdec, puthex, putstr};
+use sos_services::console::{
+    audit_dec, audit_str, klog as putstr, klog_dec as putdec, klog_hex as puthex,
+};
 use sos_services::mm_protocol::{CMD_MAP, PERM_RW};
 use sos_services::pm_protocol::PM_PID;
 use sos_services::protocol::CMD_EXIT_REQUEST;
@@ -119,9 +121,7 @@ pub extern "C" fn rust_main() -> ! {
     }
     let w_gpa = payload_u64(&msg, 4) as usize;
     virtio_boot(w_gpa);
-    if !quiet() {
-        putstr("[sos-services] service-blk: go received — ramdisk 0x42000000..0x44000000 (32MiB, 65536 blocks x 512B), recv loop (read/write/size; no FS semantics, D50)\n");
-    }
+    putstr("[service-blk] ready (ramdisk 32 MiB)\n");
 
     // D42（统一键空间）：注册自身为进程 provider「blk 」——本进程死亡时
     // 条目经 pm 退出流程自动注销（provided-by 存活绑定）。
@@ -433,15 +433,13 @@ fn ensure_virtio(drv: &mut VirtioBlk) -> bool {
     }
     match drv.init() {
         Ok(()) => {
-            if !quiet() {
-                putstr("[sos-services] service-blk: virtio-blk mmio ");
-                puthex(drv.mmio);
-                putstr(" DeviceID ");
-                putdec(DEVICE_ID_BLK as usize);
-                putstr(" DRIVER_OK, capacity ");
-                putdec(drv.capacity as usize);
-                putstr(" sectors\n");
-            }
+            putstr("[service-blk] virtio-blk mmio ");
+            puthex(drv.mmio);
+            putstr(" DeviceID ");
+            putdec(DEVICE_ID_BLK as usize);
+            putstr(" DRIVER_OK, capacity ");
+            putdec(drv.capacity as usize);
+            putstr(" sectors\n");
             true
         }
         Err(_) => {
@@ -755,14 +753,14 @@ fn reply_msg_mut() -> &'static mut Message {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    putstr("[sos-services] service-blk PANIC: ");
+    audit_str("[service-blk] PANIC: ");
     if let Some(location) = info.location() {
-        putstr(location.file());
-        putstr(":");
-        putdec(location.line() as usize);
+        audit_str(location.file());
+        audit_str(":");
+        audit_dec(location.line() as usize);
     } else {
-        putstr("unknown location");
+        audit_str("unknown location");
     }
-    putstr(" — spin (visible via watchdog)\n");
+    audit_str("\n");
     loop {}
 }
