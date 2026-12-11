@@ -6,15 +6,15 @@ ScriptOS 利用 RISC-V H 扩展将系统拆分为职责严格的四层：
 
 ```mermaid
 flowchart TD
-    subgraph VU["VU 态：用户态服务与应用"]
-        APPS["/bin/shell、44 个原生命令（含 /bin/top、/bin/edit、/bin/more、/bin/dmesg、df/which/free/uptime/uname）、PIE ELF 与 .wasm（含可选 WASI Preview 1）载荷"]
-        SVCS["系统服务栈：PM / MM(4KiB Slab) / IPC-Reg(Schema) / Store / Blk / VFS(Overlay) / Assembler / Exec(env+WASI) / Net"]
+    subgraph VU["VU 态：全 4KiB W^X PIE 用户态服务与应用 (54 个 PIE)"]
+        APPS["/bin/shell (PID 9)、全部 45 个原生命令（含 kill、top、edit、more、dmesg、df/which/free/uptime/uname）、PIE ELF 与 .wasm 载荷"]
+        SVCS["根账本服务 PM(1) + 统一页帧 MM(2) | 受监督服务树：IPC-Reg(3) / Store(4) / Blk(5) / VFS(6) / Assembler(7) / Net(8) + 按需 Exec"]
     end
-    subgraph VS["VS 态：sos-kernel（极简微内核）"]
-        KRN["Sv39 2MiB+4KiB W^X 页表 | 抢占调度 | 防 ABA 能力句柄 IPC | Death Watcher"]
+    subgraph VS["VS 态：sos-kernel（极简微内核，25 个系统调用）"]
+        KRN["Sv39 2MiB+4KiB W^X 页表 | 32 槽注意力调度 + IPC 权重继承 | 流式环形管道 | 防 ABA 能力句柄 IPC | Death Watcher"]
     end
     subgraph HS["HS 态：hivebase（虚拟化资源底座）"]
-        HB["DTB 内存发现 | hgatp G 阶段隔离 | 共享只读包缓存 | 双核并行调度 | 跨 Workspace 受控通道"]
+        HB["DTB 内存发现 | hgatp G 阶段隔离 + 在线扩缩容 | 4 核对称注意力 SMP 调度 | PLIC UART0 IRQ 10 + Tickless wfi | 跨 Workspace 受控通道"]
     end
     subgraph M["M 态：RustSBI 固件"]
         SBI["硬件引导 | 时钟源 | 系统复位 (SRST)"]
@@ -29,50 +29,59 @@ flowchart TD
 
 ### 各层边界不变量
 
-- **M 态（RustSBI）**：仅负责硬件上电初始化、定时器中断投递与 `SRST` 关机，不包含任何 OS 策略。
-- **HS 态（`hivebase`）**：管理整机物理内存（2MiB 帧/区域池）、`hgatp` Sv39x4 两级地址转换、跨 Workspace 只读包缓存共享、主核（Hart 0）交互/MMIO 工作区轮转与副核（Hart 1）无 MMIO 计算工作区并发执行、每 Workspace 自定义 ASCII 名称（`1..=16` 字节 `[a-zA-Z0-9_-]`，`WS_OP_SET_NAME(21)` / `WS_OP_GET_NAME(22)` 寄存器打包零指针翻译）、每 Workspace 4 KiB 虚拟控制台环形缓冲（`vcon`，隔离后台 `daemon on` 输出，支持 `WS_OP_VCON_DUMP(17)` 转储与前台切回自动刷出）、每 Workspace 16 KiB `dmesg` 环形日志缓冲（`klog`，支持 `WS_OP_KLOG_WRITE(19)` 零指针翻译 8B 打包写入与 `WS_OP_KLOG_DUMP(20)` 转储/清空，静默承载底座/内核/服务常规日志）、64 B 前台 UART RX 环、每工作区 `Ctrl-C` (`0x03`) 原子中断标志（`WS_OP_TAKE_INTR(18)`）与全局 `Ctrl-]` (`0x1D`) 前缀热键（`Ctrl-] 0..7` 锁外瞬时切屏、`Ctrl-] l` 工作区摘要、`Ctrl-] Ctrl-]` 字面 `0x1D`），以及受控的跨 Workspace 指标邮箱通道。
-- **VS 态（`sos-kernel`）**：定位为**最小 CPU 驱动**。代码保持在千行级规模，仅提供 23 个正交机制系统调用（控制台 I/O、让出 CPU、40B IPC 与防 ABA 能力句柄铸造/发送/单调收窄转授/销毁、进程创建/原子启动/中止回收/退出、2MiB 块与 4KiB W^X 页映射/解映射、Death Watcher、单调时钟、Workspace 转发、K2 缺页挂起回复 `SYSCALL_FAULT_REPLY(21)`、S3 零分配进程遥测 `SYSCALL_PROC_METRICS(22)` 与受限系统服务日志通道 `SYSCALL_KLOG(23)`——仅允许 `pid < SHELL_PID` 的引导与系统服务写入，普通应用返回 `CapDenied`），不解析 ELF/WASM、不分配物理页、不认识文件系统或网络协议，也不硬编码任何上层服务名或 `pid >= 4`。当存在受监控的前台用户子进程（`pid >= 9`）时，微内核在时钟中断、`idle_wfi` 唤醒与子进程输入路径经内部 `WS_OP_TAKE_INTR(18)` 消费前台 `Ctrl-C` 并向观察者投递 `sender = 0` 的 `MAGIC_INTERRUPT("INTR")` 消息，同时 `SYSCALL_PROCESS_ABORT(20)` 支持持 `KCAP_PROC` 的根服务中止非运行态用户进程（`Suspended`/`Ready`/`WaitingIpc`/`Faulted`，禁止中止根服务）以零泄漏回收槽位与页表。
-  - **最小根能力位掩码（`kernel_caps`）**：仅引导期创建的 3 个基础根服务持有明确内核权限——`PM(1)` 持有 `KCAP_PROC | KCAP_MAP | KCAP_DEV_MAP | KCAP_MINT_GRANT`，`MM(2)` 持有 `KCAP_MAP | KCAP_MINT_GRANT`，`IP(3)` 持有 `KCAP_MINT_GRANT`；所有运行期创建的进程（`pid >= 4`）`kernel_caps == 0`。进程生命周期原语、`watch`、缺页恢复/进程遥测、跨进程映射/解映射、带 `HANDLE_RIGHT_GRANT` 的句柄铸造以及变更类 `SYSCALL_WORKSPACE` 操作均由内核强制校验，越权一律返回 `Error::CapDenied`。
-  - **硬件设备、块内存与包目录私密隔离**：所有用户进程页表根均不链接 MMIO L1 表（`root[0] = 0`），共享内核 L1 表（`root[2]`）仅包含内核自身（`U=0`）、包目录槽 `0x8960_0000`（`U=0` 只读）与其余共享只读包缓存（`U=1` 只读），彻底取消默认的全局 `U=1` MMIO（`0x1000_0000..0x1020_0000`）、RAMDISK（`0x8A00_0000..0x8C00_0000`）与包目录暴露。仅持有 `KCAP_DEV_MAP` 的 `PM` 可向对应系统服务私有虚拟地址空间映射非可执行窗口：`service-blk` 独享 `RAMDISK_VBASE = 0x4200_0000`（32 MiB）与 `BLK_MMIO_VA = 0x40C0_0000`（当前 Workspace 的 2×4 KiB VirtIO-blk 页），`service-net` 独享 `NET_MMIO_VA = 0x40E0_0000`（1×4 KiB VirtIO-net 页），`PM`/`IP`/`ST`/`VFS`/`ASM` 及运行 `/pkg` WASM 时的瞬态 `service-exec` 独享包目录只读映射 `CACHE_VA = 0x4100_0000`（`0x8960_0000`）；QEMU 16550 UART 页（`0x1000_0000`）永不允许以 `U=1` 映射入任何用户进程。详见[驱动接口规范与通道治理](driver-interface.md)。
-- **VU 态（`sos-services` + `apps`）**：每个系统服务与用户命令都运行在各自独立的 Sv39 用户地址空间中；全部 44/44 个 `/bin` 系统命令（含交互式 `/bin/shell`——镜像槽上限 `96 KiB`、`SHELL_IMAGE_CAP`、支持备用屏幕实时差分刷新的 `/bin/top` 与 `/bin/edit`、交互分页器 `/bin/more`、启动/内核日志工具 `/bin/dmesg` 以及日常系统检视命令 `df`/`which`/`free`/`uptime`/`uname`）及独立原生 PIE ELF 应用均按 4KiB 粒度分离映射 `R|X` 代码页、`R` 只读数据/启动页、`R|W` 数据页与初始 2 页（8 KiB）弹性栈（按需经内核 `MAGIC_PAGE_FAULT` 上调 `service-pm` + `service-mm` 向下扩容至 64 KiB `0x402F_0000..0x4030_0000`，栈底 `0x402E_F000` 保留为永久未映射硬件 Guard Page；`/bin/shell` 另以非可执行 `PERM_RW` 映射独立 2MiB 共享数据面块于 `0x4040_0000`）；`service-vfs` 镜像运行期复制上限为 `512 KiB`（`VFS_IMAGE_LEN = 0x8_0000`），`service-pm` 将 S2 `SystemPolicy` 与自定义 `.cap` 模板经 `service-store`（`RecordKind::Policy = 6`）冷重启持久化；`service-exec` 在同一隔离沙盒内同时支持原生 `env.*` 与可选标准 `wasi_snapshot_preview1` 适配层，故障进程由微内核转化为结构化死亡消息交由 `service-pm` 与 `service-mm` 回收。
+- **M 态（RustSBI）**：仅负责硬件上电初始化、4 核 HSM 启动、定时器中断投递与 `SRST` 关机，不包含任何 OS 策略。
+- **HS 态（`hivebase`）**：管理整机物理内存（2MiB 帧/区域池）、`hgatp` Sv39x4 两级地址转换、交互式工作区在线扩缩容动态页映射（`WS_OP_GPA_TO_HPA(25)`，允许 `ws 0..7` 在线 `ws grow` / `ws shrink` 扩缩 `0x8700_0000..0x8900_0000` `+32 MiB` 区间至最高 `64 MiB`）、跨 Workspace 只读包与服务缓存共享、**4 核全对称无绑定注意力加权 `vtime` SMP 调度**（受 `scx_rust_scheduler` 启发：全局 `HS_LOCK` 认领池、前台聚焦权重 `>= 400`、后台交互 `nvcsw` 短脉冲平滑加权、计算工作区权重 `50`、竞争自适应时间片、跨核工作窃取、`hfence.gvma + hfence.vvma` TLB 一致性，以及 `WS_OP_SET_WEIGHT(23)` / `WS_OP_SCHED_INFO(24)` 控制与遥测）、**PLIC UART0 RX 硬件中断（IRQ 10）与全链路 Tickless `wfi`/IPI 低功耗休眠**（16550A `IER_RDI` 中断到达时自动唤醒阻塞于串口的前台 Guest 并重编程 `stimecmp`，4 核 QEMU 稳态空闲功耗实测仅 **~0.05% CPU**，`ws irqs` 实时观测中断计数）、每 Workspace 自定义 ASCII 名称（`WS_OP_SET_NAME(21)` / `WS_OP_GET_NAME(22)`）、每 Workspace 4 KiB 虚拟控制台环形缓冲（`vcon`，`WS_OP_VCON_DUMP(17)`）、每 Workspace 16 KiB `dmesg` 环形日志缓冲（`klog`，`WS_OP_KLOG_WRITE(19)` / `WS_OP_KLOG_DUMP(20)`）、64 B 前台 UART RX 环、每工作区 `Ctrl-C` (`0x03`) 原子中断标志（`WS_OP_TAKE_INTR(18)`）、全局 `Ctrl-]` (`0x1D`) 前缀热键（`Ctrl-] 0..7` 锁外瞬时切屏、`Ctrl-] l` 工作区摘要、`Ctrl-] Ctrl-]` 字面 `0x1D`），以及受控的跨 Workspace 指标邮箱通道。
+- **VS 态（`sos-kernel`）**：定位为**最小 CPU 驱动**。仅依赖 `shared`，提供 **25 个**正交机制系统调用（控制台 I/O 与 Tickless 阻塞唤醒、让出/定时休眠、40B IPC 与防 ABA 能力句柄铸造/发送/单调收窄转授/销毁、进程创建/原子启动/中止回收/退出、2MiB 块与 4KiB W^X 页映射/解映射、Death Watcher、单调时钟、Workspace 转发、K2 缺页挂起回复 `SYSCALL_FAULT_REPLY(21)`、S3 零分配进程遥测 `SYSCALL_PROC_METRICS(22)`、受限系统服务日志通道 `SYSCALL_KLOG(23)`、进程级注意力权重设置/查询 `SYSCALL_PROC_ATTENTION(24)` 与内核流式环形管道 `SYSCALL_PIPE(25)`），支持 `MAX_PROCS = 32` 进程槽、512 槽 IPC 消息池、192 槽 L0 页表池与 8 槽 × 4 KiB 环形流式管道（`Error::BrokenPipe = 11`），内置进程级注意力加权 `vtime` 调度器（`WEIGHT_PROC_FG = 400`、`WEIGHT_PROC_NORMAL = 100`、`WEIGHT_PROC_BG = 50`）与同步 IPC 权重继承（前台客户端向系统服务发起阻塞 IPC 时临时传递高注意力权重）；不解析 ELF/WASM、不分配物理页、不认识文件系统或网络协议。
+  - **最小根账本能力（`kernel_caps`）与根服务故障停机保护**：内核引导期仅直接启动 **2 个**根账本服务（来自预重定位 4 KiB W^X `boot-services.bin`）——`PM(1)` 持有 `KCAP_PROC | KCAP_MAP | KCAP_DEV_MAP | KCAP_MINT_GRANT`，`MM(2)` 持有 `KCAP_MAP | KCAP_MINT_GRANT`（`0 = idle` 仅占 `0x8520_0000` 单页 4 KiB `RX` 页）；`PM(1)` 在启动或监督重启 `service-ipc-reg(3)` 时显式向其委托 `KCAP_MINT_GRANT`，所有其余运行期服务与用户进程（`pid >= 4`）恒保持 `kernel_caps == 0`。若根账本持有者 `PID 1` 或 `PID 2` 在正常有序关机之外意外终止，微内核立即输出 `[sos-kernel] FATAL: root service pid <1|2> terminated unexpectedly — halting workspace` 并停机隔离该工作区，绝不带残缺根账本盲跑。
+  - **硬件设备、块内存与包目录私密隔离**：所有用户进程页表根均不链接 MMIO L1 表（`root[0] = 0`），共享内核 L1 表（`root[2]`）仅包含内核自身（`U=0`）、包目录槽 `0x8960_0000`（`U=0` 只读）、系统服务镜像包 `0x89A0_0000`（`U=0` 只读）与其余共享只读缓存（`U=1` 只读），彻底取消默认的全局 `U=1` MMIO（`0x1000_0000..0x1020_0000`）、RAMDISK（`0x8A00_0000..0x8C00_0000`）与包目录暴露。仅持有 `KCAP_DEV_MAP` 的 `PM` 可向对应系统服务私有虚拟地址空间映射非可执行窗口：`service-blk` 独享 `RAMDISK_VBASE = 0x4200_0000`（32 MiB）与 `BLK_MMIO_VA = 0x40C0_0000`（2×4 KiB VirtIO-blk 页），`service-net`（仅 `ws 0`）独享 `NET_MMIO_VA = 0x40E0_0000`（1×4 KiB VirtIO-net 页），`PM`/`IP`/`ST`/`VFS`/`ASM` 及运行 `/pkg` WASM 时的瞬态 `service-exec` 独享包目录只读映射 `CACHE_VA = 0x4100_0000`（`0x8960_0000`），`PM` 独享系统服务镜像只读映射（`0x89A0_0000`）；QEMU 16550 UART 页（`0x1000_0000`）永不允许以 `U=1` 映射入任何用户进程。详见[驱动接口规范与通道治理](driver-interface.md)。
+- **VU 态（`sos-services` + `apps`）**：**全部 9/9 个系统服务与全部 45/45 个 `/bin` 系统命令（共 54 个二进制）均运行在各自独立的 4 KiB W^X Sv39 用户地址空间中**（`R|X` 代码页、`R` 只读数据/启动页、`R|W` 数据页、初始 2×4 KiB = 8 KiB K2 弹性栈按需扩容至 64 KiB + 永久未映射硬件 Guard Page `0x402E_F000`，彻底告别 2 MiB `RWX` 平铺服务镜像）。`service-mm`（PID 2）作为统一 4 KiB 页帧与 2 MiB 块分配器统一管理 `0x8520_0000..0x8900_0000` 全部动态物理帧（默认 `32 MiB` 配额下 `15 × 2 MiB = 30 MiB`，在线 `ws grow` 至 `64 MiB` 时扩展至 `31 × 2 MiB = 15,872 × 4 KiB` 页，零永久碎片，并通过 `CMD_MM_SHRINK(11)` 协同安全在线缩容）。`service-pm`（PID 1）对常驻服务 `ipc-reg(3)`、`store(4)`、`blk(5)`、`vfs(6)`、`assembler(7)` 与 `net(8)` 实施确定性**服务监督树（Supervision Tree）**故障隔离与自愈重启。
 
-## 2. Workspace 核心抽象与双核并行模型
+## 2. Workspace 核心抽象与 4 核对称注意力 SMP 模型
 
 在 ScriptOS 中，**Workspace 是计算、存储视图、权限边界与资源配额的第一抽象**，传统的“虚拟机”与“轻量计算沙盒”统一在同一组契约之下：
 
-- **隔离级别与多核亲和是 Workspace 的内生属性**：
-  - **一等交互式 Workspace（`ws 0`、`ws 1` 及默认 `ws create [name]` 动态创建的 `ws 2..7`）**：拥有独立 `hgatp` 根页表、独立 `sos-kernel` 实例、完整服务栈与独立 32 MiB 块设备 RAMDISK，支持自定义 ASCII 名称（`ws rename <id|name> <new>`，全 `ws` 子命令接受 `<id|name>`）以及 HiveBase 全局 `Ctrl-]` (`0x1D`) 热键（`Ctrl-] 0..7` 瞬时切屏、`Ctrl-] l` 紧凑摘要、`Ctrl-] Ctrl-]` 透传字面 `0x1D`）。启动期 `hivebase` 在 `0x8200_0000..0x82E0_0000` 备份 14 MiB 纯净内核与根服务模板镜像；`ws 1`（`ws-b`）默认处于 `Standby` 态，`ws create` 优先激活 `ws 1`（初始 `Frozen`，避免刷屏），其后动态为 `ws 2..7` 分配 32 MiB Guest RAM + 32 MiB 私有 RAMDISK（由 `service-blk` 划分为 8 MiB `DISK_RAM` 与 24 MiB Lore CAS `DISK_STORE`，不映射 VirtIO-blk MMIO），并在主核（Hart 0）上按 `is_interactive(id)` 统一轮转。切换前台时，切离的非 `daemon` 工作区自动进入 `Frozen` 状态（0 CPU 时间片、0 宿主 `stimecmp` 中断），切入或显式 `ws thaw` 时透明恢复并递增只读 `WS_OP_FG_EPOCH(16)`，保障 `/bin/shell`（彩色提示符 `[<name|ws<id>>] <cwd> > `，非零状态显示红色 `[N] >`）在冻结与 `daemon on` 两种模式下均立即重绘提示符；后台 `daemon on` 工作区的控制台输出写入各自独占的 4 KiB 虚拟控制台环形缓冲（绝不污染前台终端），可通过 `ws logs <id|name> [--clear]` 随时查看/清空，并在切入时自动带分隔头刷出；`ws destroy <id|name>` 完整回收 64 MiB 区域、G 阶段页表、自定义名称与虚拟控制台缓冲。
-  - **并行计算 Worker（`ws create --compute`）**：显式以 `WS_CREATE_COMPUTE(1)` 创建的 2 MiB 无 MMIO 轻量计算工作区，支持弹性扩缩容（`grow` / `shrink` / `quota`）与显式冻融（`freeze` / `thaw` / `daemon`）；在多核环境下由副核（Hart 1）原子认领并以 VS 模式真正并行执行（`ws switch` 对计算工作区给出明确提示拒绝切入，不影响前台）。
-- **受控跨 Workspace 指标通道与 32B 实时增量同步（`hivebase::channel` + `chan_frame`）**：
-  不同 Workspace 之间不存在任何共享可写物理页；跨界通信统一经 HS 层有界邮箱环（`ws send <dst> <msg>`、`ws recv`、`ws chan [id]`，每帧 `1..=32` 字节）以寄存器值拷贝完成，同时记录收发帧数、字节数、单向投递延迟（ticks）与满环丢包指标。在此之上，`/bin/lore sync serve-ws <peer-ws> [branch]` 与 `lore sync pull-ws <peer-ws> <target-branch>` 经零分配 `sos_services::chan_frame`（`"SM"` 8B 帧头 + 24B 载荷分片）与 `service-store`/`service-vfs` 的 `adv -> want -> delta` 握手协议实现跨 VM 实时增量 BLAKE3 CAS 同步（自动排除 `LocalOnly` 与私有 `/pkg` 对象）。
-- **零冗余只读包共享**：所有 Workspace 在 G 阶段共享同一段只读物理包缓存区（`0x8900_0000..0x8A00_0000`，权限 `R|X` 无 `W`），只读软件包代码在整机物理内存中仅驻留一份。
+- **全核对称无绑定、在线扩缩容与注意力加权调度**：
+  - **一等交互式 Workspace（`ws 0`、`ws 1` 及默认 `ws create [name]` 动态创建的 `ws 2..7`）**：拥有独立 `hgatp` 根页表、独立 `sos-kernel` 实例、完整受监督服务栈与独立 32 MiB 块设备 RAMDISK，支持自定义 ASCII 名称（`ws rename <id|name> <new>`）、**在线动态扩缩容**（`ws grow <id|name> <n>` 按 2 MiB 步进在线扩容至最高 `64 MiB`，`service-mm` 即时感知新增物理帧；`ws shrink <id|name> <n>` 由 `PM` 与 `MM::CMD_MM_SHRINK` 校验高段页帧空闲后安全归还底座）、在线注意力权重调节（`ws attention <id|name> <high|normal|low|1..10000>`）以及 HiveBase 全局 `Ctrl-]` (`0x1D`) 热键。启动期 `hivebase` 仅需在 `0x8200_0000..0x8240_0000` 备份 **4 MiB** 纯净内核与引导根服务模板镜像（`sos-kernel` + `boot-services.bin`，较旧平铺布局节省 10 MiB 保留内存）；`ws 1` 默认处于 `Standby` 态，`ws create` 优先激活 `ws 1`（初始 `Frozen`），其后动态为 `ws 2..7` 分配 32 MiB Guest RAM + 32 MiB 私有 RAMDISK（划分为 8 MiB `DISK_RAM` 与 24 MiB Lore CAS `DISK_STORE`）。全部交互式工作区无核绑定，可在任意在线 hart（Hart 0..3）上并行执行与工作窃取；切离的非 `daemon` 工作区自动进入 `Frozen` 状态（跨全部 4 核严格 0 CPU 时间片、0 宿主定时器中断），配合 PLIC UART0 RX 硬件中断与 Tickless `wfi` 实现 4 核稳态空闲 **~0.05% CPU**。
+  - **并行计算 Worker（`ws create --compute [name]`）**：显式以 `WS_CREATE_COMPUTE(1)` 创建的 2 MiB 无 MMIO 轻量计算工作区（默认权重 50），支持弹性扩缩容（`grow` / `shrink` / `quota`）与显式冻融（`freeze` / `thaw` / `daemon`），与交互工作区共用统一 4 核对称调度池。
+- **受控跨 Workspace 指标通道与跨 VM / 跨 QEMU 实时增量同步（`hivebase::channel` + `service-net` + `chan_frame`）**：
+  不同 Workspace 之间不存在任何共享可写物理页；同机跨 Workspace 通信经 HS 层 32B 有界邮箱环（`ws send / recv / chan`）完成，承载 `lore sync serve-ws / pull-ws` 实时增量同步；跨物理节点 / 跨 QEMU 实例则复用同一套 `chan_frame` 三阶段 BLAKE3 CAS 协议（`MSG_ADVERTISE -> MSG_WANT -> MSG_DELTA`），经本工作区常驻 `service-net`（`ETHERTYPE_LORE_SYNC = 0x88B6`）完成 `lore sync serve-net / pull-net` L2 实时增量同步。
+- **零冗余只读包与服务共享**：所有 Workspace 在 G 阶段共享同一段只读物理缓存区（`0x8900_0000..0x8A00_0000`，权限 `R|X` 无 `W`），只读系统命令（`/bin`）、常驻/按需系统服务镜像（`system-services.bin`）与 Cordis 软件包代码在整机物理内存中仅驻留一份。
 
 ## 3. 物理内存布局（QEMU `virt` 512 MiB 基线）
 
 | 物理地址区间（HPA） | 大小 | 归属与用途 |
 |---|---|---|
 | `0x8000_0000..0x8020_0000` | 2 MiB | M 态 RustSBI 固件区 |
-| `0x8020_0000..0x8140_0000` | 18 MiB | HS 态 `boot` + `hivebase` 代码、每核栈与 G 阶段页表池（`0x8120_0000` 起 64 组 × 32 KiB） |
-| `0x8200_0000..0x82E0_0000` | 14 MiB | 交互式工作区内核与 5 个根服务纯净模板镜像（HS 启动期冷拷贝，供动态创建 `ws 2..7` 与重建 `ws 1`） |
-| `0x8400_0000..0x8500_0000` | 16 MiB | 动态 Workspace 物理内存池（低段，优先承接 2 MiB `--compute` 计算工作区） |
-| `0x8500_0000..0x8700_0000` | 32 MiB | **Workspace A (`ws 0`)**（`0x8500_0000` 内核 + 核心服务初始镜像 + `0x85E0_0000..0x8700_0000` 共 9 个 2MiB `service-mm` 池块，按需切分 512×4KiB Slab） |
-| `0x8700_0000..0x8900_0000` | 32 MiB | **Workspace B (`ws 1`)**（G 阶段将 GPA `0x8500_0000..0x8700_0000` 偏移映射至此，默认 `Standby` 按需实例化） |
-| `0x8900_0000..0x8A00_0000` | 16 MiB | **跨 Workspace 共享只读区**。首槽容纳 Shell 初始化脚本和从 `0x8902_0000` 开始的系统命令镜像，后续槽容纳包目录、示例载体和按需启动的服务。 |
+| `0x8020_0000..0x8140_0000` | 18 MiB | HS 态 `boot` + `hivebase` 代码、每核 64 KiB 栈与 G 阶段页表池（`0x8120_0000` 起 64 组 × 32 KiB） |
+| `0x8200_0000..0x8240_0000` | 4 MiB | 交互式工作区内核（2 MiB）与 `idle/PM/MM` 预重定位 4 KiB W^X 引导包 `boot-services.bin` 纯净模板镜像（HS 启动期冷拷贝） |
+| `0x8400_0000..0x8500_0000` | 16 MiB | 动态 Workspace 物理内存池（低段，承接 `--compute` 计算工作区或交互工作区在线 `ws grow` 扩展帧） |
+| `0x8500_0000..0x8700_0000` | 32 MiB | **Workspace A (`ws 0`)**（`0x8500_0000` 内核 + `0x8520_0000..0x8700_0000` 共 **15 个 2MiB 帧 = 30 MiB** 统一由 `service-mm` 管理 4 KiB 页帧与 2 MiB 块；在线 `ws grow` 可追加映射 GPA `0x8700_0000..0x8900_0000` 至最高 64 MiB） |
+| `0x8700_0000..0x8900_0000` | 32 MiB | **Workspace B (`ws 1`)**（G 阶段将 GPA `0x8500_0000..0x8700_0000` 偏移映射至此，默认 `Standby` 按需实例化；同样支持在线扩缩容至 64 MiB） |
+| `0x8900_0000..0x8A00_0000` | 16 MiB | **跨 Workspace 共享只读区**。含 `0x8900_0000` 初始化脚本、`0x8902_0000` 45 个 `/bin` PIE 镜像（`system-commands.bin`）、`0x8960_0000` Cordis 包目录（`U=0` 只读隔离）、`0x8980_0000` `service-hello` 演示载荷与 `0x89A0_0000..0x8A00_0000` 7 个系统服务 PIE 打包镜像（`system-services.bin`）。 |
 | `0x8A00_0000..0x8C00_0000` | 32 MiB | Workspace A 独立块设备 RAM 区 |
 | `0x8C00_0000..0x8E00_0000` | 32 MiB | Workspace B 独立块设备 RAM 区 |
-| `0x8E00_0000..0x9FE0_0000` | 286 MiB | 动态 Workspace 物理内存池（高段，供多个动态 32 MiB 交互式工作区 + 32 MiB 私有 RAMDISK 及计算工作区分配与回收） |
+| `0x8E00_0000..0x9FE0_0000` | 286 MiB | 动态 Workspace 物理内存池（高段，供多个动态交互式工作区 32 MiB RAM + 32 MiB 私有 RAMDISK、在线 `ws grow` 扩展帧及计算工作区分配与回收） |
 | `0x9FE0_0000..0xA000_0000` | 2 MiB | QEMU 512 MiB 末端 DTB 保护帧 |
 
-## 4. 确定性服务启动与有序关机
+## 4. 确定性服务启动、服务监督树自愈与有序关机
 
-系统启动不依赖任何槽位填充进程，PID 分配清晰固定：
+系统启动不依赖任何槽位填充进程，确定性 PID 布局与监督层级清晰固定：
 
-1. **内核引导创建**：`0 = idle`，`1 = service-pm`，`2 = service-mm`，`3 = service-ipc-reg`（自举加载 `"reg "` 指令契约表）。
-2. **PM 顺序编排（握手驱动、无竞态）**：
-   - 创建 `4 = service-store`，启动 `5 = service-blk`，经 `KCAP_DEV_MAP` 将本 Workspace 的 RAMDISK（`RAMDISK_VBASE = 0x4200_0000`）与 2×4KiB VirtIO-blk MMIO 页（`BLK_MMIO_VA = 0x40C0_0000`）私密映射进 `service-blk`，并等待块服务注册完成；
-   - 将扇区交换页映射给存储服务，通知其打开本工作区的 Lore 卷并等待 `MAGIC_STORE_READY`，随后经瞬时隔离块从存储服务加载冷重启持久化的 S2 `SystemPolicy` 与自定义 `.cap` 模板（若 `allow_experimental` 已开启则立即同步至 `service-ipc-reg`）；
-   - 启动 `6 = service-vfs`（运行期复制上限 `512 KiB`）并发布 `"vfs "`。VFS 在 `/` 使用当前分支的文件树，在 `/bin` 挂载随系统交付的只读工具；
-   - 创建缺少的 `/data`、`/safe` 并提交初始用户目录。已有完整根的提交序号保持不变；
-   - 启动 `7 = service-assembler` 完成初始 Cordis 包装配；
-   - 发布 `"pm  "` 指令契约并以 4KiB W^X PIE（分离 2MiB 非可执行 `PERM_RW` 共享数据面于 `0x4040_0000`）启动 `8 = /bin/shell`，打印简洁 2 行欢迎横幅并进入彩色交互式提示符 `[ws0] / > `（底座、内核与各根服务常规启动日志静默写入 16 KiB `klog` 环，可随时运行 `dmesg` 查阅）。
-3. **有序关机级联**：用户在 Shell 执行 `exit` 后，`service-pm` 批准退出并待内核投递 `SHELL_PID` 死亡通知安全回收 4KiB 页与数据面块，随后按逆依赖顺序通知各核心服务走完退出协议并释放内存块/页，最后由内核通过 `SRST` 请求 `hivebase` 安全停靠副核并关闭整机。
+1. **内核引导创建（根账本持有者）**：
+   - `0 = idle`（单页 4 KiB `RX` `@ 0x8520_0000`）；
+   - `1 = service-pm`（4 KiB W^X PIE，根账本持有者，`boot-services.bin`）；
+   - `2 = service-mm`（4 KiB W^X PIE，根账本持有者，统一接管 `0x8520_0000..0x8700_0000` 中已占用引导页之外的全部空闲 4 KiB 页与 2 MiB 帧）。
+2. **PM 顺序编排与常驻服务监督树（`system-services.bin` `@ 0x89A0_0000`）**：
+   - 拉起并监督 `3 = service-ipc-reg`（委托 `KCAP_MINT_GRANT`，自举加载 `"reg "` 指令契约表）；
+   - 拉起并监督 `4 = service-store` 与 `5 = service-blk`，经 `KCAP_DEV_MAP` 将 RAMDISK（`0x4200_0000`）与 2×4 KiB VirtIO-blk MMIO 页（`0x40C0_0000`）私密映射进 `service-blk`，建立扇区交换页并等待 `MAGIC_STORE_READY`，随后恢复冷重启持久化的 S2 `SystemPolicy` 与自定义 `.cap` 模板；
+   - 拉起并监督 `6 = service-vfs`（发布 `"vfs "`，挂载 `/` 当前分支与只读 `/bin`，补齐初始 `/data`、`/safe`）；
+   - 拉起并监督 `7 = service-assembler` 完成初始 Cordis 包装配；
+   - 拉起并监督常驻网络服务 `8 = service-net`（分配专用 2 MiB `NET_DMA_VA = 0x40A0_0000`；`ws 0` 私密映射 `NET_MMIO_VA = 0x40E0_0000` 并默认激活 `CHANNEL_VIRTIO`，`ws >= 1` 默认激活 `CHANNEL_SIMULATED`，发布 `"net "` 契约）；
+   - 发布 `"pm  "` 指令契约并以分离内存模型 4 KiB W^X PIE 启动 **`9 = /bin/shell`（`SHELL_PID = 9`）**，输出简洁 2 行欢迎横幅并进入彩色交互提示符 `[ws0] / > `；用户进程与按需 `service-exec` 使用槽位 `10..=31`。
+3. **服务监督树故障自愈协议（F5 Part 3）**：
+   当受监督服务 `PID 3..=8` 发生意外异常崩溃（如页违例或故障注入 `caps supervise-fault <reg|store|blk|vfs|asm|net>`）时，`service-pm` 捕获 `MAGIC_DEATH`：
+   - 若目标为 `blk(5)` 或 `net(8)`，先对私有 VirtIO MMIO 执行 `REG_STATUS = 0` + `REG_QUEUE_PFN = 0` 硬件静默复位；
+   - 调用 `MM::CMD_RECLAIM` 零泄漏回收故障实例名下全部 4 KiB 页（含按需生长的弹性栈页）与私有 2 MiB 块；
+   - 从只读 `system-services.bin` 将对应 4 KiB W^X PIE 重新装载入**同一确定性 PID 槽位**（微内核自动递增该槽 `generation`，所有指向旧实例的能力句柄立即因代数失配失效并返回 `Error::InvalidPid`）；
+   - 重新装配 `KCAP_MINT_GRANT`（`ipc-reg`）或 `KCAP_DEV_MAP` 私有窗口并执行状态重握手（`ipc-reg` 重建全部在线服务契约与活跃 Cordis 包图并重推 `allow_experimental`；`store` 从持久 Lore 扇区重挂载活跃分支；`vfs` 重挂载已提交分支 tip 并丢弃未提交 Overlay/tmpfs 脏草稿，输出明确审计日志），恢复后记录 `[service-pm][supervise] service pid <N> (<name>) recovered (respawn #<k>)`。
+4. **有序关机级联**：用户在 Shell 执行 `exit` 后，`service-pm` 置位有序关机状态、回收剩余后台作业与 `SHELL_PID(9)` 的 4 KiB 页及数据面块，按逆依赖顺序通知常驻服务 `8..=2` 有序退出，最后由内核经 `SRST` 请求 `hivebase` 安全停靠全部 4 核并整机关机。

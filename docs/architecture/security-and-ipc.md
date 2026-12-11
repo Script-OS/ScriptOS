@@ -2,12 +2,13 @@
 
 ## 1. 极简分层安全模型
 
-ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量能力句柄**与**时限能力租约（Timeboxed Capability）**之上，坚决摒弃将系统内部做成“零信任密码学迷宫”的过度防御做法。
+ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量能力句柄**、**根账本/受监督服务分层**与**时限能力租约（Timeboxed Capability）**之上，坚决摒弃将系统内部做成“零信任密码学迷宫”的过度防御做法。
 
-### 1.1 硬件隔离底线
+### 1.1 硬件隔离底线与服务监督边界
 
-- **跨 Workspace 边界（HS 态 `hgatp`）**。G 阶段页表隔离私有内存，为共享包缓存设置 `R|X` 权限。A、B 各自只能访问分配给自己的 FAT 和 Lore 块设备 MMIO 页。块驱动使用本 Workspace 的 DMA 缓冲区，Lore 扇区接口仅接受本地 `service-store` 的请求。[设备与持久卷](storage.md#5-qemu-介质与冷启动恢复)
-- **同 Workspace 进程边界（VS 态 `satp` W^X 与目录隔离）**：每个 VU 服务与应用运行在独立 Sv39 页表中，4KiB 页表层强制执行硬件 **W^X**（禁止同时具备 `W` 与 `X` 权限）并在栈底保留未映射 Guard Page。物理包目录槽 `0x8960_0000..0x8980_0000` 在全局共享内核页表中设为 `U=0` 只读，仅由持有 `KCAP_DEV_MAP` 的 `service-pm` 以只读非可执行方式私密映射到 `VA 0x4100_0000` 给 6 个授权系统服务（`PM`、`IP`、`ST`、`VFS`、`ASM` 及运行 `/pkg` WASM 时的瞬态 `service-exec`），Shell 与一切用户进程直接读取 `0x8960_0000` 会触发硬件 `scause=13` 载入页异常（`caps probe-pkg-cache` 可实机验证）。
+- **跨 Workspace 边界（HS 态 `hgatp`）**。G 阶段页表隔离私有内存，为共享包与服务缓存设置 `R|X` 权限。A、B 各自只能访问分配给自己的 FAT 和 Lore 块设备 MMIO 页，`ws 0` 独占 VirtIO-net MMIO 页。驱动使用本 Workspace 的 DMA 缓冲区，Lore 扇区接口仅接受本地 `service-store` 的请求。[设备与持久卷](storage.md#5-qemu-介质与冷启动恢复)
+- **同 Workspace 进程边界（VS 态 `satp` 100% 4 KiB W^X 与目录隔离）**：全系统 **54 个二进制**（全部 9 个系统服务与全部 45 个 `/bin` 工具）均运行在独立 4 KiB W^X Sv39 页表中（禁止同时具备 `W` 与 `X` 权限），并在弹性栈底 `0x402E_F000` 保留永久未映射 Guard Page。物理包目录槽 `0x8960_0000..0x8980_0000` 与系统服务镜像槽 `0x89A0_0000..0x8A00_0000` 在全局共享内核页表中均设为 `U=0` 只读；包目录仅由持有 `KCAP_DEV_MAP` 的 `service-pm` 以只读非可执行方式私密映射到 `VA 0x4100_0000` 给 6 个授权系统服务（`PM`、`IP`、`ST`、`VFS`、`ASM` 及运行 `/pkg` WASM 时的瞬态 `service-exec`），Shell 与一切用户进程直接读取 `0x8960_0000` 会触发硬件 `scause=13` 载入页异常（`caps probe-pkg-cache` 可实机验证）。
+- **根账本持有者 vs. 受监督系统服务**：内核引导期仅授予 `PM(1)`（`KCAP_PROC | KCAP_MAP | KCAP_DEV_MAP | KCAP_MINT_GRANT`）与 `MM(2)`（`KCAP_MAP | KCAP_MINT_GRANT`）根能力，两者异常终止时微内核立即输出 `[sos-kernel] FATAL: root service pid <1|2> terminated unexpectedly — halting workspace` 并停机遏制；常驻服务 `ipc-reg(3)`（由 `PM` 显式委托 `KCAP_MINT_GRANT`）、`store(4)`、`blk(5)`、`vfs(6)`、`assembler(7)` 与 `net(8)`（`4..=8` 均 `kernel_caps == 0`）由 `PM(1)` 监督——崩溃后经 VirtIO MMIO 静默复位、`MM::CMD_RECLAIM` 零泄漏回收与原 PID 槽代数递增重生，任何残留的旧能力句柄均因 `generation` 失配自动失效并返回 `Error::InvalidPid`。
 
 ### 1.2 `CAP = 用户配置 + UserID + 时间期限` 与声明式模板
 
@@ -23,33 +24,33 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
 - **单次、短时限、白名单 `SystemTicket`**：仅封存只读 `/bin/caps`（PM 以 `EXEC_NAME == TAG_CAPS` 鉴权，任何 `/pkg` 或未封存 ELF 一律返回 `Error::CapDenied`）可经 `CMD_SYSTEM_TICKET`（`0xCA`）为显式白名单系统配置变更操作铸造单次使用、5 秒有效期、绑定调用者 PID 与操作码的临时凭证，并在 `CMD_SYSTEM_REQUEST`（`0xC7`）中核销生效：
   - `SYS_OP_SET_MAX_SAFE_TTL`（`caps system set-max-safe-ttl <ms>`）：调整 `[1_000, 300_000] ms` 的 `/safe` 租约上限并立即生效；
   - `SYS_OP_SET_USER_CAPS`（`caps system set-user-caps <mask>`）：调整新建进程的永久用户基准能力（严禁写入 `CAP_SAFE_ACCESS`）；
-  - `SYS_OP_SET_WS_QUOTA`（`caps system set-ws-quota <ws_id> <max_blocks>`）：设置指定 Workspace 的 2 MiB 块扩容配额上限（由 PM 在 `WS_OP_GROW` 入口强制执行）；
-  - `SYS_OP_SET_EXPERIMENTAL`（`caps system set-experimental <on|off>`）：控制 `service-ipc-reg` 对 K4 `Experimental` 通道服务操作的运行期总开关（默认关闭，开启后经 `CMD_SET_EXPERIMENTAL` 推送至 `IP_PID`）。
-  - **冷重启持久化**：`service-pm` 在启动期 `MAGIC_STORE_READY` 后调用 `ST_PID::CMD_LOAD_POLICY`（严格限定 `sender == PM_PID`）从 Lore `POLICY = 6` 记录恢复 `SystemPolicy` 与自定义模板（若 `allow_experimental == true` 则同步推送给 `IP_PID`）；每次 `CMD_SYSTEM_REQUEST` 或 `TMPL_OP_REGISTER` 成功后通过瞬态隔离页 `POLICY_SCRATCH_VA_PM` 即时落盘 `CMD_SAVE_POLICY`。
-  - 无凭证、伪造令牌、操作码不匹配、调用者不匹配或已核销重放均返回 `Error::CapDenied`，超期凭证返回 `Error::CapExpired` 且立即作废；原始 `CMD_CAP_GRANT` 禁止以 `CAP_TARGET_USER`、系统服务（`pid < 8`）或 `/pkg` 实例为目标（仅允许 `CMD_CAP_REVOKE` 对 `CAP_TARGET_USER` 单调收窄）；子进程创建时全部 5 项能力均单调受限于父进程且基准能力与当前 `user_caps` 取交集。全部成功变更与拒绝事件均输出 `[service-pm][audit]` 控制台审计行（可通过 `caps system probe` 实机验证 6 项对抗边界）。
-- **受限系统服务日志通道（`SYSCALL_KLOG(23)` + `WS_OP_KLOG_DUMP(20)`）**：`sos-kernel` 仅允许引导与常驻系统服务（`pid < SHELL_PID`，即 `1..=7`）经 `SYSCALL_KLOG(23)` 将校验过的用户态日志字节写入本工作区 HiveBase 16 KiB `klog` 环，所有普通用户应用与 `/pkg` 软件包调用恒返 `Error::CapDenied`，防止不受信任代码刷爆内核日志；`WS_OP_KLOG_DUMP(20)` 经 `KCAP_PROC` 与 `service-pm::CMD_WS_OP` 仅向 Shell 与封存 `/bin/dmesg` 开放（`caps check-handle` 对上述两项边界均做对抗自检）。安全审计事件（`[service-pm][audit]`、`[service-ipc-reg][deprecated]`、`[service-ipc-reg][experimental]`）与硬件异常/恐慌始终双写 UART 与 `klog`。
+  - `SYS_OP_SET_WS_QUOTA`（`caps system set-ws-quota <ws_id> <max_blocks>`）：设置指定 Workspace 的 2 MiB 块扩容配额上限（由 PM 在 `WS_OP_GROW` 入口强制执行，交互工作区最高支持 32 块 = 64 MiB）；
+  - `SYS_OP_SET_EXPERIMENTAL`（`caps system set-experimental <on|off>`）：控制 `service-ipc-reg` 对 K4 `Experimental` 通道服务操作的运行期总开关（默认关闭，开启后经 `CMD_SET_EXPERIMENTAL` 推送至 `IP_PID`，并在 `IP_PID` 监督重启后自动重推）。
+  - **冷重启持久化**：`service-pm` 在启动期 `MAGIC_STORE_READY` 后调用 `ST_PID::CMD_LOAD_POLICY`（严格限定 `sender == PM_PID`）从 Lore `POLICY = 6` 记录恢复 `SystemPolicy` 与自定义模板；每次 `CMD_SYSTEM_REQUEST` 或 `TMPL_OP_REGISTER` 成功后通过瞬态隔离页 `POLICY_SCRATCH_VA_PM` 即时落盘 `CMD_SAVE_POLICY`。
+  - 无凭证、伪造令牌、操作码不匹配、调用者不匹配或已核销重放均返回 `Error::CapDenied`，超期凭证返回 `Error::CapExpired` 且立即作废；原始 `CMD_CAP_GRANT` 禁止以 `CAP_TARGET_USER`、系统服务（`pid < SHELL_PID`，即 `pid < 9`）或 `/pkg` 实例为目标（仅允许 `CMD_CAP_REVOKE` 对 `CAP_TARGET_USER` 单调收窄）；同样，`/bin/kill` 与封存专属监督探针 `caps supervise-fault` 严格禁止由未封存 ELF 调用或越权终止根服务与 Shell。全部成功变更与拒绝事件均输出 `[service-pm][audit]` 审计行（可通过 `caps system probe` 实机验证 6 项对抗边界）。
+- **受限系统服务日志通道（`SYSCALL_KLOG(23)` + `WS_OP_KLOG_DUMP(20)`）**：`sos-kernel` 仅允许引导与常驻系统服务（`pid < SHELL_PID`，即 `1..=8`）经 `SYSCALL_KLOG(23)` 将校验过的用户态日志字节写入本工作区 HiveBase 16 KiB `klog` 环，所有普通用户应用与 `/pkg` 软件包调用恒返 `Error::CapDenied`；`WS_OP_KLOG_DUMP(20)` 经 `KCAP_PROC` 与 `service-pm::CMD_WS_OP` 仅向 Shell 与封存 `/bin/dmesg` 开放（`caps check-handle` 对 `SYSCALL_KLOG`、`SYSCALL_PROC_ATTENTION`、`SYSCALL_PIPE` 等全部微内核权限边界做对抗自检）。安全审计事件（`[service-pm][audit]`、`[service-pm][supervise]`、`[service-ipc-reg][deprecated]`、`[service-ipc-reg][experimental]`）与硬件异常/恐慌始终双写 UART 与 `klog`。
 - **拒绝内部密码学仪式**：禁止运行期内部自哈希互证，禁止线性收据/见证人（Witness/Receipt）链。
 
 ## 2. 防 ABA 能力句柄 IPC 与类型化指令注册表
 
 ### 2.1 内核轻量级能力句柄表（`sos-kernel::proc::CapHandle`）
 
-为解决快速短生命周期进程复用 PID 槽位引发的 **ABA 误投递问题**，并支持最小权限委托，`sos-kernel` 在每个进程控制块内维护 16 槽紧凑能力句柄表（每槽仅 4 字节：`target_pid: u8, rights: u8, generation: u16`）：
+为解决快速短生命周期进程或受监督服务重生复用 PID 槽位引发的 **ABA 误投递问题**，并支持最小权限委托，`sos-kernel` 在每个进程控制块（`MAX_PROCS = 32`）内维护 16 槽紧凑能力句柄表（每槽仅 4 字节：`target_pid: u8, rights: u8, generation: u16`）：
 
-- **代数绑定防 ABA**：每次进程槽分配都会递增 16 位非零 `generation`；通过 `SYSCALL_HANDLE_MINT(16)` 铸造句柄后，若目标进程退出且同一 PID 被新进程复用，`SYSCALL_HANDLE_SEND(17)` 检测到代数失配会立即作废旧句柄并返回 `Error::InvalidPid`。
-- **单调权限收窄转授**：`SYSCALL_HANDLE_GRANT(18)` 要求源句柄显式具备 `HANDLE_RIGHT_GRANT` 位，且派生权限必须满足 `new_rights ⊆ src.rights`，任何权限放大尝试均返回 `Error::CapDenied`（可通过 `caps check-handle` 实机自检）。
+- **代数绑定防 ABA**：每次进程槽分配或受监督服务原槽重生都会递增 16 位非零 `generation`；通过 `SYSCALL_HANDLE_MINT(16)` 铸造句柄后，若目标进程退出/崩溃且同一 PID 被新实例复用，`SYSCALL_HANDLE_SEND(17)` 检测到代数失配会立即作废旧句柄并返回 `Error::InvalidPid`。
+- **单调权限收窄转授**：`SYSCALL_HANDLE_GRANT(18)` 要求源句柄显式具备 `HANDLE_RIGHT_GRANT` 位，且派生权限必须满足 `new_rights ⊆ src.rights`，任何权限放大尝试均返回 `Error::CapDenied`（可通过 `caps check-handle` 与 `caps supervise-fault` 实机自检）。
 - **零消息队列污染探活**：`handle_send(slot, null)` 直接在内核校验目标同代存活状态，无需向子进程队列注入空探针消息。
 
 ### 2.2 类型化服务指令注册表（`sos-services::schema` + `service-ipc-reg`）
 
-围绕“一切皆指令”的组合式理念，`service-ipc-reg`（PID 3）不仅维护服务名与依赖图，还索引每个核心服务在启动期发布的**类型化指令契约（`OpcodeSpec`，8 字节/条）**：
+围绕“一切皆指令”的组合式理念，`service-ipc-reg`（PID 3）不仅维护服务名与依赖图，还索引全系统 **7 个在线核心服务**（`reg`、`stor`、`blk`、`vfs`、`mm`、`net`、`pm`）在启动期发布的**类型化指令契约（`OpcodeSpec`，8 字节/条）**：
 
-- 每条指令显式声明：`opcode`、4 字符助记符（如 `read`、`cmit`、`merg`、`al4k`）、请求数据面类型（`u64` / `blk` 共享块 / `page` 页规格 / `cap` 租约规格）、**生命周期通道**（`arg_kind` 高 2 位零膨胀编码 `Stable` / `Experimental` / `Deprecated`）、返回类型（`st` / `u64` / `hash`）以及所需 PEP 权限门禁（`[SR]`、`[FR]`、`[FW]`）；`schema.rs` 同时以 `DriverContract` 静态声明用户态驱动接口契约（详见 [驱动接口契约与通道治理](driver-interface.md)）。
-- 用户与代理可随时通过 `ps ipc` 经能力句柄实时查询全系统在线服务的类型化指令签名表与驱动契约；`service-ipc-reg` 默认拒绝 `Experimental` 通道调用（返回 `CapDenied`，须经 `caps system set-experimental on` 显式开启），并对 `Deprecated` 调用输出结构化弃用告警。服务进程退出或崩溃时，其名下指令表随 provider 条目自动原子注销。
+- 每条指令显式声明：`opcode`、4 字符助记符（如 `read`、`cmit`、`merg`、`al4k`、`shrk`、`metr`）、请求数据面类型（`u64` / `blk` 共享块 / `page` 页规格 / `cap` 租约规格）、**生命周期通道**（`arg_kind` 高 2 位零膨胀编码 `Stable` / `Experimental` / `Deprecated`）、返回类型（`st` / `u64` / `hash`）以及所需 PEP 权限门禁（`[SR]`、`[FR]`、`[FW]`）；`schema.rs` 同时以 `DriverContract` 静态声明用户态驱动接口契约（详见 [驱动接口契约与通道治理](driver-interface.md)）。
+- 用户与代理可随时通过 `ps ipc` 经能力句柄实时查询全系统 7 个在线服务的类型化指令签名表与驱动契约；`service-ipc-reg` 默认拒绝 `Experimental` 通道调用（返回 `CapDenied`，须经 `caps system set-experimental on` 显式开启），并对 `Deprecated` 调用输出结构化弃用告警。服务进程退出或崩溃时，其名下指令表随 provider 条目自动原子注销；在监督树重启后自动重新发布完整契约表。
 
 ### 2.3 从 Shell 调用服务
 
-`call blk size 0` 返回 RAM 盘的块数和块大小，`call reg look vfs` 返回 VFS 提供者的 PID 和种类。两列结果用空格分隔，可进入管道或重定向到文件。参数错误、未发布可调用签名和服务返回错误都会产生非零状态，脚本可以用 `||` 处理。
+`call blk size 0` 返回 RAM 盘的块数和块大小，`call reg look vfs` 返回 VFS 提供者的 PID 和种类。两列结果用空格分隔，可进入流式管道或重定向到文件。参数错误、未发布可调用签名和服务返回错误都会产生非零状态，脚本可以用 `||` 处理。
 
 服务在签名中声明可由命令文本编码的参数。目前支持消息偏移 4 的小端 `u32` 或右补空格的四字节标签，回复包含状态和两个整数字段。注册表在同一次具名查询中返回签名并向调用者转授仅含 SEND 权限的提供者句柄，内核在发送时检查进程代数。现有的共享块、页映射等接口继续通过各自的客户端使用。
 
@@ -85,7 +86,7 @@ Shell 默认 `$PATH=/bin:/pkg`，`/bin/<cmd>` 始终先于 `/pkg/<cmd>` 解析�
 
 ### 在线切换多版本装配图与快照导出
 
-`pkg list` 仅列举对当前 Workspace 可见的候选包（对不可见租户包完全隐藏），逐行显示 `[<source>/]<name>`、版本、载体、状态（`available`、`active` 或 `active @2` / `active @1,@2`）及租户私密标记 `[private]`。输出可重定向或接到管道，捕获沿用 Shell 的 16 KiB（`16,376` 字节）上限并在超限时输出截断警告。
+`pkg list` 仅列举对当前 Workspace 可见的候选包（对不可见租户包完全隐藏），逐行显示 `[<source>/]<name>`、版本、载体、状态（`available`、`active` 或 `active @2` / `active @1,@2`）及租户私密标记 `[private]`。输出可重定向或接到管道。
 
 `pkg apply <路径>` 从 VFS 读取完整目标图，每行格式为 `[source/]name version [@realm]`（支持空行和 `#` 注释）：
 - **官方源优先（P4）**：未限定 `source/` 的行仅匹配 `source == "official"`，即使官方源不存在该名称也绝不回落至第三方源（返回 `NotFound`）；安装第三方包必须显式写为 `<source>/<name> <version>`。
@@ -101,7 +102,7 @@ community/sum 2.0 @3
 
 `pkg export <目标路径>` 经 `ASM_PID::CMD_PKG_EXPORT` 将当前 Workspace 已装配的多版本选择按规范 `(realm, slot)` 顺序导出为可确定性往返的图快照文件，随后可随时经 `pkg apply <目标路径>` 完整还原。
 
-assembler 只接收受信任 Shell 的图变更与导出请求。注册表在一次调用内完成多 Realm Cordis 条目、提供键和依赖订阅的原子校验，随后请求存储服务保存修订摘要（`@1` 保持 `pkg.revision`，`@2..=@15` 采用 `sos-realm-v1\0` 域分离 BLAKE3 摘要 `revision_for_realm`），存储确认后再提交新绑定。冷启动时按当前 Workspace 可见性还原各 Realm 的已保存修订，无需改动 Lore 存储段格式。
+assembler 只接收受信任 Shell 的图变更与导出请求。注册表在一次调用内完成多 Realm Cordis 条目、提供键和依赖订阅的原子校验，随后请求存储服务保存修订摘要（`@1` 保持 `pkg.revision`，`@2..=@15` 采用 `sos-realm-v1\0` 域分离 BLAKE3 摘要 `revision_for_realm`），存储确认后再提交新绑定。冷启动或 `service-ipc-reg` / `service-assembler` 监督重生时均自动还原当前活动包图，无需改动 Lore 存储段格式。
 
 ### 包的文件空间与授权
 
