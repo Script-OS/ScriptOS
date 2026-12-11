@@ -12,8 +12,9 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::backend::{BackendError, StoreBackend};
+use crate::backend::{BackendError, CompactSnapshot, StoreBackend};
 use crate::chunker;
+use crate::gc::{GcMode, GcStats, VolumeUsage};
 use crate::hash::Hash;
 use crate::object::{self, chunk_address};
 use crate::policy_store::{decode_policy, encode_policy, PersistedPolicy};
@@ -154,6 +155,9 @@ pub struct Repo<B: StoreBackend> {
     current: String,
     sync_markers: SyncMarkerMap,
     policy: Option<PersistedPolicy>,
+    /// Uncommitted detached revisions staged via `put_detached` (kept alive across
+    /// transparent auto-compaction until a branch FS root publishes or explicit GC runs).
+    staged_roots: Vec<Hash>,
 }
 
 impl<B: StoreBackend> Repo<B> {
@@ -175,7 +179,40 @@ impl<B: StoreBackend> Repo<B> {
             current: String::from(DEFAULT_BRANCH),
             sync_markers: SyncMarkerMap::new(),
             policy,
+            staged_roots: Vec::new(),
         }
+    }
+
+    /// Run reachable root-set mark-and-sweep GC and crash-safe dual-arena compaction
+    /// using the default [`GcMode::ReachableTips`] policy.
+    ///
+    /// Preserves all objects reachable from every live branch (`main`, user branches,
+    /// `trash/*`, `shadow/*`, etc.), plus all live branches, latest packages, sync markers,
+    /// and persisted policy. Sweeps dead/overwritten blobs and deleted/purged branches.
+    pub fn gc_and_compact(&mut self) -> Result<GcStats, Error> {
+        self.gc_and_compact_with_mode(GcMode::ReachableTips)
+    }
+
+    /// Run reachable root-set mark-and-sweep GC and compaction under an explicit [`GcMode`].
+    pub fn gc_and_compact_with_mode(&mut self, mode: GcMode) -> Result<GcStats, Error> {
+        let stats = self.compact_internal(mode, None, &[], &[])?;
+        self.staged_roots.clear();
+        Ok(stats)
+    }
+
+    /// Report current volume/arena sector utilization and live vs total object counts.
+    pub fn volume_usage(&self) -> VolumeUsage {
+        let mut usage = self.backend.volume_usage();
+        if let Ok(live) = crate::gc::collect_live_objects(self) {
+            usage.live_objects = live.len();
+        }
+        usage
+    }
+
+    /// Re-query the underlying block volume's sector count and adopt any on-demand expansion.
+    /// Returns the updated total sector count (`0` for in-memory backends).
+    pub fn sync_volume_capacity(&mut self) -> u64 {
+        self.backend.sync_capacity()
     }
 
     /// 校验、规范化编码并崩溃安全地持久化系统策略与自定义 CAP 模板。
@@ -183,7 +220,16 @@ impl<B: StoreBackend> Repo<B> {
     pub fn save_policy(&mut self, policy: &PersistedPolicy) -> Result<(), Error> {
         let encoded = encode_policy(policy)?;
         let canonical = decode_policy(&encoded)?;
-        self.backend.put_policy(&encoded)?;
+        match self.backend.put_policy(&encoded) {
+            Ok(()) => {}
+            Err(BackendError::NoSpace) => {
+                if !self.auto_gc_and_compact(&[], &[])? {
+                    return Err(Error::Backend(BackendError::NoSpace));
+                }
+                self.backend.put_policy(&encoded)?;
+            }
+            Err(err) => return Err(err.into()),
+        }
         self.policy = Some(canonical);
         Ok(())
     }
@@ -199,7 +245,16 @@ impl<B: StoreBackend> Repo<B> {
         if self.sync_markers.exact_class(&norm) == Some(class) {
             return Ok(());
         }
-        self.backend.put_sync_marker(&norm, class)?;
+        match self.backend.put_sync_marker(&norm, class) {
+            Ok(()) => {}
+            Err(BackendError::NoSpace) => {
+                if !self.auto_gc_and_compact(&[], &[])? {
+                    return Err(Error::Backend(BackendError::NoSpace));
+                }
+                self.backend.put_sync_marker(&norm, class)?;
+            }
+            Err(err) => return Err(err.into()),
+        }
         self.sync_markers.set_normalized(norm, class);
         Ok(())
     }
@@ -251,7 +306,11 @@ impl<B: StoreBackend> Repo<B> {
 
     /// Store a parentless revision without advancing the user's current branch.
     pub fn put_detached(&mut self, content: &[u8]) -> Result<Hash, Error> {
-        Ok(self.write_commit(content, Hash::ZERO, 1)?.commit.address())
+        let rev = self.write_commit(content, Hash::ZERO, 1)?.commit.address();
+        if !self.staged_roots.contains(&rev) {
+            self.staged_roots.push(rev);
+        }
+        Ok(rev)
     }
 
     fn commit_on_branch(&mut self, content: &[u8], fs_root: bool) -> Result<CommitOutcome, Error> {
@@ -266,12 +325,34 @@ impl<B: StoreBackend> Repo<B> {
             seq: outcome.commit.seq,
             fs_root: if fs_root { revision } else { tip.fs_root },
         };
-        self.backend.publish_branch(&self.current, next, true)?;
+        let current_name = self.current.clone();
+        self.publish_branch_with_retry(&current_name, next, true)?;
         self.branches[index].1 = next;
+        if fs_root {
+            self.staged_roots.clear();
+        }
         Ok(outcome)
     }
 
     fn write_commit(
+        &mut self,
+        content: &[u8],
+        parent: Hash,
+        seq: u64,
+    ) -> Result<CommitOutcome, Error> {
+        match self.write_commit_once(content, parent, seq) {
+            Ok(outcome) => Ok(outcome),
+            Err(Error::Backend(BackendError::NoSpace)) => {
+                if !self.auto_gc_and_compact(&[], &[])? {
+                    return Err(Error::Backend(BackendError::NoSpace));
+                }
+                self.write_commit_once(content, parent, seq)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn write_commit_once(
         &mut self,
         content: &[u8],
         parent: Hash,
@@ -374,7 +455,7 @@ impl<B: StoreBackend> Repo<B> {
         if tip.revision.is_zero() {
             return Err(Error::BranchTipEmpty { branch: current });
         }
-        self.backend.publish_branch(name, tip, false)?;
+        self.publish_branch_with_retry(name, tip, false)?;
         self.branches.push((String::from(name), tip));
         Ok(())
     }
@@ -394,7 +475,7 @@ impl<B: StoreBackend> Repo<B> {
                 branch: String::from(name),
             });
         }
-        self.backend.publish_branch(name, tip, false)?;
+        self.publish_branch_with_retry(name, tip, false)?;
         self.branches.push((String::from(name), tip));
         Ok(())
     }
@@ -429,8 +510,9 @@ impl<B: StoreBackend> Repo<B> {
             seq: outcome.commit.seq,
             fs_root: revision,
         };
-        self.backend.publish_branch(name, next, false)?;
+        self.publish_branch_with_retry(name, next, false)?;
         self.branches.push((String::from(name), next));
+        self.staged_roots.clear();
         Ok(outcome)
     }
 
@@ -441,7 +523,7 @@ impl<B: StoreBackend> Repo<B> {
         }
         if self.current != name {
             let tip = self.tip(name)?;
-            self.backend.publish_branch(name, tip, true)?;
+            self.publish_branch_with_retry(name, tip, true)?;
             self.current = String::from(name);
         }
         Ok(())
@@ -457,7 +539,7 @@ impl<B: StoreBackend> Repo<B> {
             .ok_or_else(|| Error::BranchNotFound {
                 branch: String::from(name),
             })?;
-        self.backend.delete_branch(name)?;
+        self.delete_branch_with_retry(name)?;
         self.branches.remove(index);
         Ok(())
     }
@@ -477,9 +559,9 @@ impl<B: StoreBackend> Repo<B> {
         if self.branch_index(&trash_name).is_some() {
             return Err(Error::BranchExists { branch: trash_name });
         }
-        self.backend.publish_branch(&trash_name, tip, false)?;
+        self.publish_branch_with_retry(&trash_name, tip, false)?;
         self.branches.push((trash_name.clone(), tip));
-        self.backend.delete_branch(name)?;
+        self.delete_branch_with_retry(name)?;
         if let Some(idx) = self.branch_index(name) {
             self.branches.remove(idx);
         }
@@ -498,9 +580,9 @@ impl<B: StoreBackend> Repo<B> {
                 branch: String::from(dst),
             });
         }
-        self.backend.publish_branch(dst, tip, false)?;
+        self.publish_branch_with_retry(dst, tip, false)?;
         self.branches.push((String::from(dst), tip));
-        self.backend.delete_branch(&trash_name)?;
+        self.delete_branch_with_retry(&trash_name)?;
         if let Some(idx) = self.branch_index(&trash_name) {
             self.branches.remove(idx);
         }
@@ -518,7 +600,7 @@ impl<B: StoreBackend> Repo<B> {
             .ok_or_else(|| Error::BranchNotFound {
                 branch: trash_name.clone(),
             })?;
-        self.backend.delete_branch(&trash_name)?;
+        self.delete_branch_with_retry(&trash_name)?;
         self.branches.remove(idx);
         Ok(())
     }
@@ -626,12 +708,13 @@ impl<B: StoreBackend> Repo<B> {
             return Err(Error::InvalidArg("import branch tip cannot be empty"));
         }
         let is_current = self.current == name;
-        self.backend.publish_branch(name, tip, is_current)?;
+        self.publish_branch_with_retry(name, tip, is_current)?;
         if let Some(idx) = self.branch_index(name) {
             self.branches[idx].1 = tip;
         } else {
             self.branches.push((String::from(name), tip));
         }
+        self.staged_roots.clear();
         Ok(())
     }
 
@@ -656,12 +739,117 @@ impl<B: StoreBackend> Repo<B> {
             fs_root: revision,
         };
         let is_current = self.current == dst;
-        self.backend.publish_branch(dst, next, is_current)?;
+        self.publish_branch_with_retry(dst, next, is_current)?;
         self.branches[index].1 = next;
+        self.staged_roots.clear();
         Ok(outcome)
     }
 
     pub(crate) fn branch_index(&self, name: &str) -> Option<usize> {
         self.branches.iter().position(|(n, _)| n == name)
+    }
+
+    pub(crate) fn branches_slice(&self) -> &[(String, BranchTip)] {
+        &self.branches
+    }
+
+    pub(crate) fn unstage_root(&mut self, rev: Hash) {
+        self.staged_roots.retain(|h| *h != rev);
+    }
+
+    pub(crate) fn auto_gc_and_compact(
+        &mut self,
+        extra_revisions: &[Hash],
+        extra_fs_roots: &[Hash],
+    ) -> Result<bool, Error> {
+        let mut pinned = self.staged_roots.clone();
+        pinned.extend_from_slice(extra_revisions);
+        let stats = self.compact_internal(GcMode::ReachableTips, None, &pinned, extra_fs_roots)?;
+        Ok(stats.compacted)
+    }
+
+    fn compact_internal(
+        &mut self,
+        mode: GcMode,
+        exclude_branch: Option<&str>,
+        extra_revisions: &[Hash],
+        extra_fs_roots: &[Hash],
+    ) -> Result<GcStats, Error> {
+        let live_objects = crate::gc::collect_live_objects_internal(
+            self,
+            mode,
+            exclude_branch,
+            extra_revisions,
+            extra_fs_roots,
+        )?;
+
+        let mut sorted_branches: Vec<(&str, BranchTip, bool)> = self
+            .branches
+            .iter()
+            .filter(|(name, _)| exclude_branch != Some(name.as_str()))
+            .map(|(name, tip)| (name.as_str(), *tip, name == &self.current))
+            .collect();
+        sorted_branches.sort_by(|a, b| a.0.cmp(b.0));
+
+        let sync_markers: Vec<(&str, SyncClass)> = self
+            .sync_markers
+            .list()
+            .iter()
+            .map(|(path, class)| (path.as_str(), *class))
+            .collect();
+
+        let policy_owned: Option<Vec<u8>> = self.backend.persisted_policy().map(|raw| raw.to_vec());
+
+        let snapshot = CompactSnapshot {
+            live_objects: &live_objects,
+            branches: &sorted_branches,
+            sync_markers: &sync_markers,
+            policy: policy_owned.as_deref(),
+        };
+        Ok(self.backend.compact_snapshot(&snapshot)?)
+    }
+
+    fn publish_branch_with_retry(
+        &mut self,
+        name: &str,
+        tip: BranchTip,
+        current: bool,
+    ) -> Result<(), Error> {
+        match self.backend.publish_branch(name, tip, current) {
+            Ok(()) => Ok(()),
+            Err(BackendError::NoSpace) => {
+                let extra_revs: &[Hash] = if tip.revision.is_zero() {
+                    &[]
+                } else {
+                    core::slice::from_ref(&tip.revision)
+                };
+                let extra_fs: &[Hash] = if tip.fs_root.is_zero() {
+                    &[]
+                } else {
+                    core::slice::from_ref(&tip.fs_root)
+                };
+                if !self.auto_gc_and_compact(extra_revs, extra_fs)? {
+                    return Err(Error::Backend(BackendError::NoSpace));
+                }
+                self.backend.publish_branch(name, tip, current)?;
+                Ok(())
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    fn delete_branch_with_retry(&mut self, name: &str) -> Result<(), Error> {
+        match self.backend.delete_branch(name) {
+            Ok(()) => Ok(()),
+            Err(BackendError::NoSpace) => {
+                let pinned = self.staged_roots.clone();
+                let stats = self.compact_internal(GcMode::ReachableTips, Some(name), &pinned, &[])?;
+                if !stats.compacted {
+                    return Err(Error::Backend(BackendError::NoSpace));
+                }
+                Ok(())
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 }

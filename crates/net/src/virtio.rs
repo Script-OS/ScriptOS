@@ -309,8 +309,12 @@ impl VirtioChannel {
         if self.version != VERSION_LEGACY || self.device_id != DEVICE_ID_NET {
             return Err(ChannelError::DeviceError);
         }
-        // reset → ACKNOWLEDGE → DRIVER
+        // reset → release legacy QueuePFN bindings → ACKNOWLEDGE → DRIVER
         mmio_write32(self.mmio, REG_STATUS, 0);
+        for q in [0u32, 1] {
+            mmio_write32(self.mmio, REG_QUEUE_SEL, q);
+            mmio_write32(self.mmio, REG_QUEUE_PFN, 0);
+        }
         if mmio_read32(self.mmio, REG_STATUS) != 0 {
             return Err(ChannelError::DeviceError);
         }

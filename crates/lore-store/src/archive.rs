@@ -467,16 +467,30 @@ pub(crate) fn insert_verified_objects<B: StoreBackend>(
     local: &mut Repo<B>,
     objects: &[(u8, Hash, &[u8])],
 ) -> Result<(usize, usize), Error> {
-    let mut imported_new = 0usize;
-    let mut skipped_existing = 0usize;
-    for &(_, hash, data) in objects {
-        if local.backend.put(&hash, data)? {
-            imported_new += 1;
-        } else {
-            skipped_existing += 1;
+    let mut retried = false;
+    loop {
+        let mut imported_new = 0usize;
+        let mut skipped_existing = 0usize;
+        let mut hit_no_space = false;
+        for &(_, hash, data) in objects {
+            match local.backend.put(&hash, data) {
+                Ok(true) => imported_new += 1,
+                Ok(false) => skipped_existing += 1,
+                Err(BackendError::NoSpace) if !retried => {
+                    hit_no_space = true;
+                    break;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        if !hit_no_space {
+            return Ok((imported_new, skipped_existing));
+        }
+        retried = true;
+        if !local.auto_gc_and_compact(&[], &[])? {
+            return Err(Error::Backend(BackendError::NoSpace));
         }
     }
-    Ok((imported_new, skipped_existing))
 }
 
 /// 将分支导出为便携、BLAKE3 校验的 `workspace-archive`（`SOSARC\0\x01`），严格排除 `LocalOnly` 与 `/pkg*`。
@@ -500,7 +514,9 @@ pub fn export_archive<B: StoreBackend>(
     };
     out.extend_from_slice(rev.as_bytes());
     out.extend_from_slice(snap.filtered_fs_root.as_bytes());
-    encode_objects(repo, &snap.objects, &mut out)?;
+    let encode_res = encode_objects(repo, &snap.objects, &mut out);
+    repo.unstage_root(snap.filtered_fs_root);
+    encode_res?;
     let digest = compute_envelope_digest(ARCHIVE_DIGEST_DOMAIN, &out);
     out.extend_from_slice(&digest);
 

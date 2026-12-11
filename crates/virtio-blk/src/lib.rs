@@ -153,6 +153,8 @@ impl VirtioBlk {
             return Err(BlkError::DeviceError);
         }
         mmio_write32(self.mmio, REG_STATUS, 0);
+        mmio_write32(self.mmio, REG_QUEUE_SEL, 0);
+        mmio_write32(self.mmio, REG_QUEUE_PFN, 0);
         mmio_write32(self.mmio, REG_STATUS, STATUS_ACKNOWLEDGE);
         mmio_write32(self.mmio, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
         mmio_write32(self.mmio, REG_DEVICE_FEATURES_SEL, 0);
@@ -181,6 +183,18 @@ impl VirtioBlk {
         Ok(())
     }
 
+    /// Re-read the live VirtIO-blk capacity (in 512-byte sectors) from MMIO config space
+    /// without any hardcoded upper clamp, enabling transparent offline/online volume expansion.
+    pub fn capacity_sectors(&mut self) -> u64 {
+        if !self.ready_ok || self.mmio == 0 {
+            return self.capacity;
+        }
+        let lo = mmio_read32(self.mmio, REG_CONFIG) as u64;
+        let hi = mmio_read32(self.mmio, REG_CONFIG + 4) as u64;
+        self.capacity = lo | (hi << 32);
+        self.capacity
+    }
+
     fn setup_queue(&mut self) -> bool {
         mmio_write32(self.mmio, REG_QUEUE_SEL, 0);
         let num_max = mmio_read32(self.mmio, REG_QUEUE_NUM_MAX);
@@ -189,11 +203,15 @@ impl VirtioBlk {
         }
         mmio_write32(self.mmio, REG_QUEUE_NUM, QUEUE_CAP as u32);
         mmio_write32(self.mmio, REG_QUEUE_ALIGN, 4096);
-        mmio_write32(self.mmio, REG_QUEUE_PFN, (self.dma_hpa >> 12) as u32);
         dma_write16(self.dma_va, AVAIL_OFF, 0);
         dma_write16(self.dma_va, AVAIL_OFF + 2, 0);
         dma_write16(self.dma_va, USED_OFF, 0);
         dma_write16(self.dma_va, USED_OFF + 2, 0);
+        #[cfg(target_arch = "riscv64")]
+        unsafe {
+            core::arch::asm!("fence rw, o", options(nostack));
+        }
+        mmio_write32(self.mmio, REG_QUEUE_PFN, (self.dma_hpa >> 12) as u32);
         self.used_seen = 0;
         true
     }

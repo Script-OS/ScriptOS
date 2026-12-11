@@ -4,6 +4,7 @@
 //! 去重是后端的真实语义：`put` 对已存在地址返回 `Ok(false)` 且不重复存储，
 //! stats 的去重计数来自后端自身的 put 逻辑。
 
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::cell::Cell;
 
@@ -47,6 +48,20 @@ pub struct BackendStats {
     pub put_deduplicated: u64,
     /// `get` 调用次数。
     pub gets: u64,
+}
+
+/// Borrowed canonical snapshot of all live repository state passed to
+/// [`StoreBackend::compact_snapshot`].
+#[derive(Debug)]
+pub struct CompactSnapshot<'a> {
+    /// Reachable CAS objects `(kind, hash)`, sorted canonically by `(kind, hash)` and deduplicated.
+    pub live_objects: &'a [(u8, Hash)],
+    /// Live branches `(name, tip, is_current)`, sorted lexicographically by `name`.
+    pub branches: &'a [(&'a str, crate::BranchTip, bool)],
+    /// Current explicit path sync classification markers `(path, class)`, sorted by `path`.
+    pub sync_markers: &'a [(&'a str, crate::SyncClass)],
+    /// Latest canonical encoded policy bytes, if any policy has been persisted.
+    pub policy: Option<&'a [u8]>,
 }
 
 /// 对象存储后端语义接口。
@@ -94,6 +109,51 @@ pub trait StoreBackend {
     /// Return the latest persisted canonical policy bytes replayed from storage, if any.
     fn persisted_policy(&self) -> Option<&[u8]> {
         None
+    }
+
+    /// Return the latest persisted package selection revision hashes, if tracked by the backend.
+    fn persisted_package_revisions(&self) -> Option<&[Hash]> {
+        None
+    }
+
+    /// Report current volume / arena usage statistics.
+    fn volume_usage(&self) -> crate::VolumeUsage {
+        let count = self.stats().objects as usize;
+        crate::VolumeUsage {
+            total_sectors: 0,
+            arena_sectors: 0,
+            used_sectors: 0,
+            active_arena: 0,
+            generation: 0,
+            live_objects: count,
+            total_objects: count,
+        }
+    }
+
+    /// Re-query the backing storage medium's sector count and adopt any online expansion.
+    /// Returns the current total sector count (`0` for non-sector backends).
+    fn sync_capacity(&mut self) -> u64 {
+        0
+    }
+
+    /// Sweep dead objects not in `snapshot.live_objects` and, on segment-backed
+    /// volumes, atomically compact all live state into the alternate arena.
+    ///
+    /// Minimal wrapper backends inherit a no-op default returning `compacted = false`.
+    fn compact_snapshot(
+        &mut self,
+        snapshot: &CompactSnapshot<'_>,
+    ) -> Result<crate::GcStats, BackendError> {
+        let stats = self.stats();
+        Ok(crate::GcStats {
+            live_objects: snapshot.live_objects.len(),
+            reclaimed_objects: 0,
+            live_bytes: stats.bytes,
+            reclaimed_bytes: 0,
+            sectors_before: 0,
+            sectors_after: 0,
+            compacted: false,
+        })
     }
 }
 
@@ -155,6 +215,45 @@ impl StoreBackend for MemBackend {
 
     fn persisted_policy(&self) -> Option<&[u8]> {
         self.policy.as_deref()
+    }
+
+    fn volume_usage(&self) -> crate::VolumeUsage {
+        let count = self.objects.len();
+        crate::VolumeUsage {
+            total_sectors: 0,
+            arena_sectors: 0,
+            used_sectors: 0,
+            active_arena: 0,
+            generation: 0,
+            live_objects: count,
+            total_objects: count,
+        }
+    }
+
+    fn compact_snapshot(
+        &mut self,
+        snapshot: &CompactSnapshot<'_>,
+    ) -> Result<crate::GcStats, BackendError> {
+        let mut live_set: BTreeSet<Hash> = BTreeSet::new();
+        for &(_, hash) in snapshot.live_objects {
+            live_set.insert(hash);
+        }
+        let before_count = self.objects.len();
+        let before_bytes = self.bytes;
+        self.objects.retain(|(addr, _)| live_set.contains(addr));
+        let after_count = self.objects.len();
+        let after_bytes: u64 = self.objects.iter().map(|(_, data)| data.len() as u64).sum();
+        self.objects_count = after_count as u64;
+        self.bytes = after_bytes;
+        Ok(crate::GcStats {
+            live_objects: after_count,
+            reclaimed_objects: before_count.saturating_sub(after_count),
+            live_bytes: after_bytes,
+            reclaimed_bytes: before_bytes.saturating_sub(after_bytes),
+            sectors_before: 0,
+            sectors_after: 0,
+            compacted: true,
+        })
     }
 }
 
