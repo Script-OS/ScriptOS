@@ -27,6 +27,7 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
   - `SYS_OP_SET_EXPERIMENTAL`（`caps system set-experimental <on|off>`）：控制 `service-ipc-reg` 对 K4 `Experimental` 通道服务操作的运行期总开关（默认关闭，开启后经 `CMD_SET_EXPERIMENTAL` 推送至 `IP_PID`）。
   - **冷重启持久化**：`service-pm` 在启动期 `MAGIC_STORE_READY` 后调用 `ST_PID::CMD_LOAD_POLICY`（严格限定 `sender == PM_PID`）从 Lore `POLICY = 6` 记录恢复 `SystemPolicy` 与自定义模板（若 `allow_experimental == true` 则同步推送给 `IP_PID`）；每次 `CMD_SYSTEM_REQUEST` 或 `TMPL_OP_REGISTER` 成功后通过瞬态隔离页 `POLICY_SCRATCH_VA_PM` 即时落盘 `CMD_SAVE_POLICY`。
   - 无凭证、伪造令牌、操作码不匹配、调用者不匹配或已核销重放均返回 `Error::CapDenied`，超期凭证返回 `Error::CapExpired` 且立即作废；原始 `CMD_CAP_GRANT` 禁止以 `CAP_TARGET_USER`、系统服务（`pid < 8`）或 `/pkg` 实例为目标（仅允许 `CMD_CAP_REVOKE` 对 `CAP_TARGET_USER` 单调收窄）；子进程创建时全部 5 项能力均单调受限于父进程且基准能力与当前 `user_caps` 取交集。全部成功变更与拒绝事件均输出 `[service-pm][audit]` 控制台审计行（可通过 `caps system probe` 实机验证 6 项对抗边界）。
+- **受限系统服务日志通道（`SYSCALL_KLOG(23)` + `WS_OP_KLOG_DUMP(20)`）**：`sos-kernel` 仅允许引导与常驻系统服务（`pid < SHELL_PID`，即 `1..=7`）经 `SYSCALL_KLOG(23)` 将校验过的用户态日志字节写入本工作区 HiveBase 16 KiB `klog` 环，所有普通用户应用与 `/pkg` 软件包调用恒返 `Error::CapDenied`，防止不受信任代码刷爆内核日志；`WS_OP_KLOG_DUMP(20)` 经 `KCAP_PROC` 与 `service-pm::CMD_WS_OP` 仅向 Shell 与封存 `/bin/dmesg` 开放（`caps check-handle` 对上述两项边界均做对抗自检）。安全审计事件（`[service-pm][audit]`、`[service-ipc-reg][deprecated]`、`[service-ipc-reg][experimental]`）与硬件异常/恐慌始终双写 UART 与 `klog`。
 - **拒绝内部密码学仪式**：禁止运行期内部自哈希互证，禁止线性收据/见证人（Witness/Receipt）链。
 
 ## 2. 防 ABA 能力句柄 IPC 与类型化指令注册表

@@ -17,7 +17,7 @@
    - 内核防 ABA 轻量能力句柄 IPC 与 `service-ipc-reg` 带通道治理的类型化指令契约注册表
    - Cordis 风格的声明式只读包装配（多版本 Realm、官方源优先、硬件反枚举与快照导出）
 4. **[双轨执行模型、4KiB W^X 分页与指标网络渠道](architecture/execution-and-networking.md)**
-   - RISC-V Native PIE ELF（全部 36/36 `/bin` 命令，含 `shell` 与 `ui`）与 WASM（原生 `env` + 可选 WASI Preview 1）透明双轨执行
+   - RISC-V Native PIE ELF（全部 36/36 `/bin` 命令，含 `shell` 与 `top`）与 WASM（原生 `env` + 可选 WASI Preview 1）透明双轨执行
    - 微内核 4KiB W^X 分页、按需弹性用户栈（K2）、零分配进程遥测（S3）与用户态 `service-mm` 动态 Slab 解耦
    - 仅向应用暴露性能指标的统一网络渠道（`Channel`）、ANSI/VT100 帧缓冲与跨 Workspace 受控通道
 5. **[驱动接口契约与通道治理](architecture/driver-interface.md)**
