@@ -250,6 +250,143 @@ pub fn is_command_token(buf: &[u8], start: usize) -> bool {
     buf[..start].iter().all(|&b| b == b' ')
 }
 
+/// 若当前光标 token 是第 1 个参数（即紧随行首唯一命令词之后，其间仅有空格），
+/// 返回行首命令词切片；否则返回 `None`。
+pub fn subcommand_owner(buf: &[u8], start: usize) -> Option<&[u8]> {
+    let prefix = &buf[..start.min(buf.len())];
+    let mut i = 0usize;
+    while i < prefix.len() && prefix[i] == b' ' {
+        i += 1;
+    }
+    if i >= prefix.len() {
+        return None;
+    }
+    let w0_start = i;
+    while i < prefix.len() && prefix[i] != b' ' {
+        i += 1;
+    }
+    let w0_end = i;
+    if w0_end == prefix.len() {
+        return None;
+    }
+    if prefix[w0_end..].iter().all(|&b| b == b' ') {
+        Some(&prefix[w0_start..w0_end])
+    } else {
+        None
+    }
+}
+
+/// 返回多子命令/选项工具的真实 Token 1 候选表（未注册命令返回空切片）。
+pub fn subcommands_for(cmd: &[u8]) -> &'static [&'static [u8]] {
+    match cmd {
+        b"ws" => &[
+            b"list", b"create", b"rename", b"switch", b"status", b"logs", b"restart", b"destroy",
+            b"freeze", b"thaw", b"daemon", b"quota", b"grow", b"shrink", b"send", b"recv", b"chan",
+        ],
+        b"lore" => &[
+            b"status", b"commit", b"discard", b"branches", b"checkout", b"merge", b"log", b"init",
+            b"fork", b"handoff", b"trash", b"sync", b"archive", b"shadow",
+        ],
+        b"caps" => &[
+            b"grant-safe",
+            b"revoke-safe",
+            b"grant-pkg-safe",
+            b"revoke-pkg-safe",
+            b"template",
+            b"system",
+            b"check-handle",
+            b"probe-stack-grow",
+            b"probe-stack-overflow",
+            b"probe-mmio",
+            b"probe-ramdisk",
+            b"probe-pkg-cache",
+        ],
+        b"pkg" => &[b"list", b"apply", b"export"],
+        b"ps" => &[b"ipc", b"stats", b"-i", b"-s"],
+        b"top" => &[b"-b", b"--batch", b"-n", b"-d", b"--help"],
+        b"dmesg" => &[b"-c", b"--clear", b"--help"],
+        b"uname" => &[b"-a", b"-s", b"-r", b"-m", b"--help"],
+        _ => &[],
+    }
+}
+
+/// 按前缀筛选指定命令的 Token 1 子命令/选项候选，返回写入数量。
+pub fn filter_subcommands<'a>(cmd: &[u8], prefix: &[u8], out: &mut [&'a [u8]]) -> usize {
+    let mut count = 0usize;
+    for &sub in subcommands_for(cmd) {
+        if sub.starts_with(prefix) && count < out.len() {
+            out[count] = sub;
+            count += 1;
+        }
+    }
+    count
+}
+
+/// 解析 VFS `CMD_LS` 换行分隔输出，按 `prefix` 筛选条目至 `out_buf`/`out_lens`。
+/// `include_dirs == false` 时跳过目录项（用于裸命令位置收集 `/pkg` 可执行文件）。
+pub fn parse_ls_candidates<const W: usize>(
+    ls_out: &[u8],
+    prefix: &[u8],
+    include_dirs: bool,
+    out_buf: &mut [[u8; W]],
+    out_lens: &mut [usize],
+    unique_dir: &mut bool,
+) -> usize {
+    let cap = out_buf.len().min(out_lens.len());
+    let mut n = 0usize;
+    let mut i = 0usize;
+    *unique_dir = false;
+    while i < ls_out.len() && n < cap {
+        let s = i;
+        while i < ls_out.len() && ls_out[i] != b'\n' {
+            i += 1;
+        }
+        let mut ent = &ls_out[s..i];
+        if i < ls_out.len() && ls_out[i] == b'\n' {
+            i += 1;
+        }
+        if ent.is_empty() {
+            continue;
+        }
+        let is_dir = ent.last() == Some(&b'/');
+        if is_dir {
+            if !include_dirs {
+                continue;
+            }
+            ent = &ent[..ent.len() - 1];
+        }
+        if ent.is_empty() || !ent.starts_with(prefix) || ent.len() >= W {
+            continue;
+        }
+        out_buf[n][..ent.len()].copy_from_slice(ent);
+        out_lens[n] = ent.len();
+        *unique_dir = n == 0 && is_dir;
+        n += 1;
+    }
+    if n != 1 {
+        *unique_dir = false;
+    }
+    n
+}
+
+/// 将 `extra` 中的候选去重追加到 `base[..base_count]`，返回合并后的总数量。
+pub fn merge_unique_candidates<'a>(
+    base: &mut [&'a [u8]],
+    mut base_count: usize,
+    extra: &[&'a [u8]],
+) -> usize {
+    for &cand in extra {
+        if base_count >= base.len() {
+            break;
+        }
+        if !base[..base_count].contains(&cand) {
+            base[base_count] = cand;
+            base_count += 1;
+        }
+    }
+    base_count
+}
+
 /// 匹配项的公共前缀长度。
 pub fn common_prefix_len(cands: &[&[u8]]) -> usize {
     if cands.is_empty() {

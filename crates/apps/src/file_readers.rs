@@ -1,13 +1,16 @@
-//! 原生分页文件命令。正文写入标准输出，摘要和诊断写入控制台。
+//! 原生分页文件命令（`cat` / `head` / `tail`）。正文写入标准输出，错误写入控制台。
 
 use crate::cmd::{
-    first_n_lines, is_help_opt, is_help_opt_bytes, last_n_lines, parse_head_tail_opt,
-    vfs_err_name, CountKind, HeadTailErr, ARGC_MAX,
+    first_n_lines, is_help_opt, is_help_opt_bytes, is_safe_path, last_n_lines, pager_line_count,
+    pager_line_slice, parse_head_tail_opt, vfs_err_msg, CountKind, HeadTailErr, ARGC_MAX,
+    MORE_HELP,
 };
-use sos_app::{arg, read, stdin_is_present, stdout_is_captured, write};
+use shared::Error;
+use sos_app::{arg, is_stdout_captured, read, stdin_is_present, write};
 use sos_services::{
     app_vfs::Client,
     console::{putdec, putstr},
+    syscall,
     vfs_protocol::{ERR_CAP_DENIED, ERR_INVALID_ARG},
 };
 
@@ -46,37 +49,40 @@ pub(crate) fn read_source(
     }
 }
 
-pub(crate) fn print_vfs_err_detail(code: u32) {
+/// 标准 CLI VFS 错误输出：`<cmd>: <target>: <reason>\n`（走控制台，不污染 stdout 捕获）。
+pub(crate) fn print_vfs_cmd_err(command: &str, target: &str, code: u32, is_write: bool) {
+    putstr(command);
+    putstr(": ");
+    putstr(target);
+    putstr(": ");
     if code == ERR_CAP_DENIED {
-        putstr("CapDenied (no CAP_FS_READ; D40-3 interception at vfs)\n");
+        putstr("permission denied (");
+        if is_safe_path(target) {
+            putstr("CAP_SAFE_ACCESS");
+        } else if is_write {
+            putstr("CAP_FS_WRITE");
+        } else {
+            putstr("CAP_FS_READ");
+        }
+        putstr(")\n");
     } else {
-        putstr(vfs_err_name(code));
-        putstr(" (structured, not silent)\n");
+        putstr(vfs_err_msg(code));
+        putstr("\n");
     }
 }
 
 fn with_file(
     command: &str,
     source: &str,
-    output: impl FnOnce(&mut Client, &mut [u8]) -> Result<usize, u32>,
+    output: impl FnOnce(&mut Client, &mut [u8]) -> Result<(), u32>,
 ) -> u32 {
     // 每个命令是独立的单线程进程，只在入口借用一次自己的零初始化数据页。
     static mut FILE: [u8; shared::app_fs::CAPACITY] = [0; shared::app_fs::CAPACITY];
     let file = unsafe { &mut *(&raw mut FILE) };
-    let result = output(&mut Client::new(), file);
-
-    putstr(command);
-    putstr(" ");
-    putstr(source);
-    putstr(" -> ");
-    match result {
-        Ok(count) => {
-            putdec(count);
-            putstr(" bytes\n");
-            0
-        }
+    match output(&mut Client::new(), file) {
+        Ok(()) => 0,
         Err(code) => {
-            print_vfs_err_detail(code);
+            print_vfs_cmd_err(command, source, code, false);
             1
         }
     }
@@ -110,14 +116,13 @@ Example: cat /disk/README.TXT\n",
     let source = path.unwrap_or(STDIN_LABEL);
     with_file("cat", source, |client, file| {
         let total = read_source(client, path, file)?;
-        let preview = if stdout_is_captured() {
-            total
-        } else {
-            total.min(1024)
-        };
+        let captured = is_stdout_captured();
+        let preview = if captured { total } else { total.min(1024) };
         write(&file[..preview]);
-        putstr("\n");
-        Ok(total)
+        if !captured && preview > 0 && file[preview - 1] != b'\n' {
+            write(b"\n");
+        }
+        Ok(())
     })
 }
 
@@ -163,7 +168,7 @@ fn head_tail(tail: bool) -> u32 {
             if let Ok(option) = core::str::from_utf8(&[ch]) {
                 putstr(option);
             }
-            putstr(" (structured, not silent)\n");
+            putstr("\n");
             return 1;
         }
         Err(_) => return usage(command),
@@ -208,7 +213,10 @@ fn head_tail(tail: bool) -> u32 {
             },
         };
         write(bytes);
-        Ok(bytes.len())
+        if !is_stdout_captured() && !bytes.is_empty() && bytes[bytes.len() - 1] != b'\n' {
+            write(b"\n");
+        }
+        Ok(())
     })
 }
 
@@ -218,4 +226,116 @@ fn usage(command: &str) -> u32 {
     putstr(command);
     putstr(" [-n N|-c N] <path>\n");
     1
+}
+
+const MORE_PAGE_LINES: usize = 23;
+const MORE_POLL_YIELD_TICKS: u64 = 40_000;
+
+fn emit_page_range(data: &[u8], start_line: usize, end_line: usize) {
+    let (s, e) = pager_line_slice(data, start_line, end_line);
+    if s >= e {
+        return;
+    }
+    let slice = &data[s..e];
+    write(slice);
+    if slice[slice.len() - 1] != b'\n' {
+        write(b"\n");
+    }
+}
+
+pub fn more() -> u32 {
+    if arg(1).is_some() {
+        putstr("more: usage: more [path]\n");
+        return 1;
+    }
+    if let Some(first) = arg(0) {
+        if is_help_opt_bytes(first) {
+            putstr(MORE_HELP);
+            return 0;
+        }
+    }
+    let path = match arg(0) {
+        Some(raw) => match core::str::from_utf8(raw) {
+            Ok(p) if !p.is_empty() => Some(p),
+            _ => {
+                putstr("more: usage: more [path]\n");
+                return 1;
+            }
+        },
+        None if stdin_is_present() => None,
+        None => {
+            putstr("more: usage: more [path]\n");
+            return 1;
+        }
+    };
+    let source = path.unwrap_or(STDIN_LABEL);
+    with_file("more", source, |client, file| {
+        let total = read_source(client, path, file)?;
+        let data = &file[..total];
+        if is_stdout_captured() {
+            write(data);
+            return Ok(());
+        }
+        let total_lines = pager_line_count(data);
+        if total_lines == 0 {
+            return Ok(());
+        }
+        if total_lines <= MORE_PAGE_LINES {
+            write(data);
+            if data[data.len() - 1] != b'\n' {
+                write(b"\n");
+            }
+            return Ok(());
+        }
+
+        let mut top = 0usize;
+        let mut shown_end = MORE_PAGE_LINES.min(total_lines);
+        emit_page_range(data, 0, shown_end);
+
+        while shown_end < total_lines {
+            let pct = ((shown_end * 100) / total_lines).min(100);
+            putstr("\x1b[7m--More--(");
+            putdec(pct);
+            putstr("%) [Space:page Enter:line b:back q:quit]--\x1b[0m");
+
+            loop {
+                let (err, ch) = syscall::getchar();
+                if err != Error::Success {
+                    syscall::yield_wait(MORE_POLL_YIELD_TICKS);
+                    continue;
+                }
+                match ch {
+                    b' ' => {
+                        putstr("\r\x1b[2K");
+                        let next_end = (shown_end + MORE_PAGE_LINES).min(total_lines);
+                        emit_page_range(data, shown_end, next_end);
+                        top = shown_end;
+                        shown_end = next_end;
+                        break;
+                    }
+                    b'\r' | b'\n' => {
+                        putstr("\r\x1b[2K");
+                        let next_end = (shown_end + 1).min(total_lines);
+                        emit_page_range(data, shown_end, next_end);
+                        shown_end = next_end;
+                        top = shown_end.saturating_sub(MORE_PAGE_LINES);
+                        break;
+                    }
+                    b'b' | b'B' => {
+                        putstr("\r\x1b[2K\x1b[2J\x1b[H");
+                        top = top.saturating_sub(MORE_PAGE_LINES);
+                        shown_end = (top + MORE_PAGE_LINES).min(total_lines);
+                        emit_page_range(data, top, shown_end);
+                        break;
+                    }
+                    b'q' | b'Q' | 0x03 => {
+                        putstr("\r\x1b[2K");
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    })
 }

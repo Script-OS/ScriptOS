@@ -1,8 +1,10 @@
-//! 统计文件字节数或换行符个数，默认统计换行符。
+//! 统计文件或标准输入的行数与字节数：`-l` 输出 `<lines>`，`-c` 输出 `<bytes>`，默认输出 `<lines> <bytes> <source>`。
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
-use apps::cmd::{count_lines, is_help_opt, parse_opts, vfs_err_name, ParseOptsErr, ARGC_MAX};
+use apps::cmd::{
+    count_lines, is_help_opt, is_safe_path, parse_opts, vfs_err_msg, ParseOptsErr, ARGC_MAX,
+};
 use core::fmt::Write;
 use sos_app::{arg, fs, write, Stdout};
 use sos_services::vfs_protocol::ERR_CAP_DENIED;
@@ -11,15 +13,31 @@ sos_app::entry!(wc);
 
 const OPT_C: u32 = 1;
 const OPT_L: u32 = 2;
-const USAGE: &[u8] = b"wc: usage: wc [-c|-l] <path>\n";
+const USAGE: &str = "wc: usage: wc [-l|-c] [path]\n";
 static mut FILE: [u8; shared::app_fs::CAPACITY] = [0; shared::app_fs::CAPACITY];
+
+struct ErrOut;
+
+impl core::fmt::Write for ErrOut {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        #[cfg(all(target_arch = "riscv64", target_os = "none"))]
+        {
+            sos_services::console::putstr(s);
+        }
+        #[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
+        {
+            write(s.as_bytes());
+        }
+        Ok(())
+    }
+}
 
 fn wc() -> u32 {
     let mut argv = [""; ARGC_MAX];
     let mut n = 0;
     for raw in (0..).map_while(arg) {
         let (Some(slot), Ok(text)) = (argv.get_mut(n), core::str::from_utf8(raw)) else {
-            write(USAGE);
+            let _ = ErrOut.write_str(USAGE);
             return 1;
         };
         *slot = text;
@@ -28,22 +46,22 @@ fn wc() -> u32 {
     let args = &argv[..n];
     if args.len() == 1 && is_help_opt(args[0]) {
         write(concat!(
-            "wc - Count lines or bytes in a file or stdin\n\n",
-            "Usage: wc [-c|-l] [path]\n",
-            "  -c  Count bytes\n",
-            "  -l  Count newline characters (default)\n\n",
-            "Example: ls -l /bin | wc -l\n",
+            "wc - Count lines and bytes in a file or stdin\n\n",
+            "Usage: wc [-l|-c] [path]\n",
+            "  -l  Print newline count only\n",
+            "  -c  Print byte count only\n\n",
+            "Example: ls /bin | wc -l\n",
         ).as_bytes());
         return 0;
     }
     let parsed = match parse_opts(args, b"cl") {
         Ok(opts) if opts.bits != (OPT_C | OPT_L) => opts,
         Err(ParseOptsErr::Unknown(ch)) => {
-            let _ = writeln!(Stdout, "wc: unknown option -{} (structured, not silent)", char::from(ch));
+            let _ = writeln!(ErrOut, "wc: unknown option -{}", char::from(ch));
             return 1;
         }
         _ => {
-            write(b"wc: usage: wc [-c|-l] <path> (structured, not silent)\n");
+            let _ = ErrOut.write_str(USAGE);
             return 1;
         }
     };
@@ -51,7 +69,7 @@ fn wc() -> u32 {
         [path] if !path.is_empty() => Some(*path),
         [] if sos_app::stdin_is_present() => None,
         _ => {
-            write(USAGE);
+            let _ = ErrOut.write_str(USAGE);
             return 1;
         }
     };
@@ -62,11 +80,16 @@ fn wc() -> u32 {
         Some(path) => match fs::read(path.as_bytes(), file) {
             Ok(len) => (path, len),
             Err(ERR_CAP_DENIED) => {
-                let _ = writeln!(Stdout, "wc {path} -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)");
+                let cap = if is_safe_path(path) {
+                    "CAP_SAFE_ACCESS"
+                } else {
+                    "CAP_FS_READ"
+                };
+                let _ = writeln!(ErrOut, "wc: {path}: permission denied ({cap})");
                 return 1;
             }
             Err(err) => {
-                let _ = writeln!(Stdout, "wc {path} -> {} (structured, not silent)", vfs_err_name(err));
+                let _ = writeln!(ErrOut, "wc: {path}: {}", vfs_err_msg(err));
                 return 1;
             }
         },
@@ -82,12 +105,15 @@ fn wc() -> u32 {
             ("<stdin>", total)
         }
     };
-    let (n, unit) = if parsed.bits & OPT_C != 0 {
-        (len, "bytes")
+    if parsed.bits & OPT_C != 0 {
+        let _ = writeln!(Stdout, "{len}");
+    } else if parsed.bits & OPT_L != 0 {
+        let lines = count_lines(&file[..len]);
+        let _ = writeln!(Stdout, "{lines}");
     } else {
-        (count_lines(&file[..len]), "lines")
-    };
-    let _ = writeln!(Stdout, "wc {source} -> {n} {unit}");
+        let lines = count_lines(&file[..len]);
+        let _ = writeln!(Stdout, "{lines} {len} {source}");
+    }
     0
 }
 

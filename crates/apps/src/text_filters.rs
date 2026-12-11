@@ -1,29 +1,16 @@
 //! 原生分页文本过滤命令（`grep` / `sort` / `uniq` / `cut` / `tr`）。
-//! 正文写入标准输出（支持管道与重定向捕获），摘要与诊断写入控制台。
+//! 仅将实际过滤结果写入标准输出（支持管道与重定向捕获），错误写入控制台。
 //! 所有大缓冲均放在 `.bss`（`static mut`），避免占用 4KiB PIE 的 16KiB 栈。
 
 use crate::cmd::{
     cut_field, is_help_opt, line_spans, name_matches, parse_pid, sort_span_order, tr_apply,
     uniq_adjacent, ARGC_MAX,
 };
-use crate::file_readers::{
-    collect_args, print_vfs_err_detail, read_source, STDIN_LABEL,
-};
+use crate::file_readers::{collect_args, print_vfs_cmd_err, read_source, STDIN_LABEL};
 use sos_app::{stdin_is_present, write};
-use sos_services::{
-    app_vfs::Client,
-    console::{putdec, putstr},
-};
+use sos_services::{app_vfs::Client, console::putstr};
 
 const MAX_LINES: usize = 256;
-
-fn print_err(command: &str, source: &str, code: u32) {
-    putstr(command);
-    putstr(" ");
-    putstr(source);
-    putstr(" -> ");
-    print_vfs_err_detail(code);
-}
 
 fn load_input(path: Option<&str>) -> Result<&'static [u8], u32> {
     // 每个命令是独立单线程进程，只在入口借用一次本进程的零初始化 `.bss` 缓冲区。
@@ -59,12 +46,7 @@ Example: grep \"hello world\" /tmp/note.txt\n",
     let data = match load_input(path) {
         Ok(data) => data,
         Err(err) => {
-            putstr("grep ");
-            putstr(pat);
-            putstr(" ");
-            putstr(source);
-            putstr(" -> ");
-            print_vfs_err_detail(err);
+            print_vfs_cmd_err("grep", source, err, false);
             return 1;
         }
     };
@@ -92,13 +74,6 @@ Example: grep \"hello world\" /tmp/note.txt\n",
         }
     }
 
-    putstr("grep ");
-    putstr(pat);
-    putstr(" ");
-    putstr(source);
-    putstr(" -> ");
-    putdec(hits);
-    putstr(" matches\n");
     if hits == 0 {
         1
     } else {
@@ -135,7 +110,7 @@ Example: sort /tmp/list.txt | uniq\n",
     let data = match load_input(path) {
         Ok(data) => data,
         Err(err) => {
-            print_err("sort", source, err);
+            print_vfs_cmd_err("sort", source, err, false);
             return 1;
         }
     };
@@ -149,12 +124,6 @@ Example: sort /tmp/list.txt | uniq\n",
         write(&data[s..e]);
         write(b"\n");
     }
-
-    putstr("sort ");
-    putstr(source);
-    putstr(" -> ");
-    putdec(n);
-    putstr(" lines\n");
     0
 }
 
@@ -187,7 +156,7 @@ Example: sort /tmp/list.txt | uniq\n",
     let data = match load_input(path) {
         Ok(data) => data,
         Err(err) => {
-            print_err("uniq", source, err);
+            print_vfs_cmd_err("uniq", source, err, false);
             return 1;
         }
     };
@@ -195,7 +164,7 @@ Example: sort /tmp/list.txt | uniq\n",
     let spans = unsafe { &mut *(&raw mut SPANS) };
     let keep = unsafe { &mut *(&raw mut KEEP) };
     let n = line_spans(data, spans);
-    let kept = uniq_adjacent(data, &spans[..n], keep);
+    let _ = uniq_adjacent(data, &spans[..n], keep);
     for i in 0..n {
         if !keep[i] {
             continue;
@@ -204,12 +173,6 @@ Example: sort /tmp/list.txt | uniq\n",
         write(&data[s..e]);
         write(b"\n");
     }
-
-    putstr("uniq ");
-    putstr(source);
-    putstr(" -> ");
-    putdec(kept);
-    putstr(" lines\n");
     0
 }
 
@@ -246,7 +209,7 @@ pub fn cut() -> u32 {
     let data = match load_input(path) {
         Ok(data) => data,
         Err(err) => {
-            print_err("cut", source, err);
+            print_vfs_cmd_err("cut", source, err, false);
             return 1;
         }
     };
@@ -257,12 +220,6 @@ pub fn cut() -> u32 {
         write(cut_field(&data[s..e], field));
         write(b"\n");
     }
-
-    putstr("cut ");
-    putstr(source);
-    putstr(" -> ");
-    putdec(n);
-    putstr(" lines\n");
     0
 }
 
@@ -298,7 +255,7 @@ Example: tr ab AB /tmp/note.txt\n",
     let data = match load_input(path) {
         Ok(data) => data,
         Err(err) => {
-            print_err("tr", source, err);
+            print_vfs_cmd_err("tr", source, err, false);
             return 1;
         }
     };
@@ -306,25 +263,15 @@ Example: tr ab AB /tmp/note.txt\n",
     let chunk = unsafe { &mut *(&raw mut CHUNK) };
     // 即使输入为 0 字节也必须校验 from/to 长度一致。
     if tr_apply(&[], from.as_bytes(), to.as_bytes(), chunk).is_none() {
-        putstr("tr: from/to length mismatch (structured, not silent)\n");
+        putstr("tr: from/to length mismatch\n");
         return 1;
     }
     for part in data.chunks(chunk.len()) {
         let Some(n) = tr_apply(part, from.as_bytes(), to.as_bytes(), chunk) else {
-            putstr("tr: from/to length mismatch (structured, not silent)\n");
+            putstr("tr: from/to length mismatch\n");
             return 1;
         };
         write(&chunk[..n]);
     }
-
-    putstr("tr ");
-    putstr(from);
-    putstr(" ");
-    putstr(to);
-    putstr(" ");
-    putstr(source);
-    putstr(" -> ");
-    putdec(data.len());
-    putstr(" bytes\n");
     0
 }

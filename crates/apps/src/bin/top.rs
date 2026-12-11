@@ -2,7 +2,7 @@
 #![cfg_attr(target_os = "none", no_main)]
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
-sos_app::entry!(apps::ui_ops::ui);
+sos_app::entry!(apps::top_ops::top);
 
 #[cfg(not(target_os = "none"))]
 fn main() {}

@@ -5,23 +5,28 @@
 
 use crate::client;
 use crate::cmd::{
-    is_help_flag, is_help_opt, launch_target, parse_handoff_src, parse_lore_init_mode, parse_pid,
-    parse_sync_class, parse_ws_create_mode, vfs_err_name, ws_state_name, CAPS_HELP, LORE_HELP,
-    PS_HELP, RUN_HELP, WS_HELP,
+    classify, disk_capacity_kib, format_uname, format_uptime_hms, is_help_flag, is_help_opt,
+    launch_target, parse_handoff_src, parse_lore_init_mode, parse_pid, parse_sync_class,
+    parse_uname_args, parse_ws_create_args, vfs_err_name, ws_state_name, FreeSummary, ShellCmd,
+    UnameCmd, ARGC_MAX, CAPS_HELP, DF_HELP, DMESG_HELP, FREE_HELP, LORE_HELP, PS_HELP, RUN_HELP,
+    SHELL_PATH_MAX, UNAME_HELP, UPTIME_HELP, WHICH_HELP, WS_HELP,
 };
 use shared::{
     Error, Message, FAULT_ACTION_RESUME, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND,
     USER_STACK_GUARD_VA, WATCH_OP_REGISTER, WS_CREATE_INTERACTIVE, WS_FRAME_MAX,
     WS_OP_CHAN_METRICS, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FREEZE, WS_OP_GROW,
-    WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH,
-    WS_OP_THAW, WS_OP_VCON_DUMP, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING,
-    WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
+    WS_OP_KLOG_DUMP, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SELF, WS_OP_SET_NAME,
+    WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW, WS_OP_VCON_DUMP, WS_STATE_DEAD,
+    WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING, WS_STATUS_FLAG_DAEMON,
+    WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
 };
 use sos_services::app_vfs::Client;
+use sos_services::asm_protocol::CMD_ACTIVE_PACKAGES;
+use sos_services::bin_protocol::BIN_APPS;
 use sos_services::blk_protocol::{
     BLK_PID, BLOCK_SIZE, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
-    CMD_WRITE as BLK_CMD_WRITE, ERR_OUT_OF_RANGE as BLK_ERR_OUT_OF_RANGE,
-    ERR_SUCCESS as BLK_ERR_SUCCESS,
+    CMD_WRITE as BLK_CMD_WRITE, DISK_ID_OFF_SIZE, DISK_VIRTIO,
+    ERR_OUT_OF_RANGE as BLK_ERR_OUT_OF_RANGE, ERR_SUCCESS as BLK_ERR_SUCCESS,
 };
 use sos_services::cap_policy::{
     decode_tmpl_get_reply, encode_tmpl_apply_req, encode_tmpl_get_req, encode_tmpl_register_req,
@@ -38,11 +43,12 @@ use sos_services::chan_frame::{
     MSG_ADVERTISE, MSG_DELTA, MSG_WANT,
 };
 use sos_services::console::{putdec, puthex, puthex32, puthex8, putstr};
-use sos_services::mm_protocol::PERM_RW;
+use sos_services::mm_protocol::{decode_mem_info_reply, CMD_MEM_INFO, PERM_RW};
 use sos_services::net_protocol::{CMD_METRICS as NET_CMD_METRICS, NET_PID};
+use sos_services::package_image::ActiveSelection;
 use sos_services::pm_protocol::{
     decode_proc_stats_reply, ProcStats, CMD_CHECK_HANDLE, CMD_PROC_STATS, CMD_WS_OP, IP_PID,
-    PM_PID,
+    MM_PID, PM_PID,
 };
 use sos_services::reg_protocol::CMD_QUERY_SCHEMA;
 use sos_services::schema::{decode_query_reply, encode_query_req, OpcodeSpec, DRIVER_CONTRACTS};
@@ -149,7 +155,7 @@ Example: snapshot s1\n",
             putstr(name);
             putstr(" -> ");
             putstr(vfs_err_name(err));
-            putstr(" (structured, not silent)\n");
+            putstr("\n");
             1
         }
     }
@@ -184,7 +190,7 @@ Example: rollback main\n",
             putstr(name);
             putstr(" -> ");
             putstr(vfs_err_name(err));
-            putstr(" (structured, not silent)\n");
+            putstr("\n");
             1
         }
     }
@@ -1679,6 +1685,9 @@ fn check_handle_semantics() -> u32 {
         || syscall::workspace(WS_OP_THAW as usize, 1, 0).0 != Error::CapDenied
         || syscall::workspace(WS_OP_DAEMON as usize, 1, 1).0 != Error::CapDenied
         || syscall::workspace(WS_OP_VCON_DUMP as usize, 0, 0).0 != Error::CapDenied
+        || syscall::workspace(WS_OP_KLOG_DUMP as usize, 0, 0).0 != Error::CapDenied
+        || syscall::workspace3(WS_OP_SET_NAME as usize, 0, b'x' as usize, 0).0 != Error::CapDenied
+        || syscall::klog(b"probe") != Error::CapDenied
         || syscall::fault_reply(PM_PID, FAULT_ACTION_RESUME as usize) != Error::CapDenied
         || syscall::proc_metrics(PM_PID, metrics_buf.as_mut_ptr()).0 != Error::CapDenied
     {
@@ -2409,6 +2418,75 @@ fn ws_id_arg(i: usize) -> Option<usize> {
     parse_pid(arg_str(i)?)
 }
 
+fn resolve_ws_ref(arg: &[u8]) -> Option<usize> {
+    if let Ok(s) = core::str::from_utf8(arg) {
+        if let Some(id) = parse_pid(s) {
+            return Some(id);
+        }
+    }
+    let (lerr, ldata) = syscall::workspace(WS_OP_LIST as usize, 0, 0);
+    if lerr == Error::Success {
+        let bitmap = (ldata >> 8) & 0xff;
+        let mut buf = [0u8; 16];
+        for id in 0..8usize {
+            if bitmap & (1 << id) == 0 {
+                continue;
+            }
+            let n = syscall::ws_get_name(id, &mut buf);
+            if n > 0 && &buf[..n] == arg {
+                return Some(id);
+            }
+        }
+    }
+    if arg.len() == 3 && arg[0] == b'w' && arg[1] == b's' && (b'0'..=b'7').contains(&arg[2]) {
+        return Some((arg[2] - b'0') as usize);
+    }
+    None
+}
+
+fn ws_ref_arg(i: usize) -> Result<usize, Option<&'static str>> {
+    let Some(s) = arg_str(i) else {
+        return Err(None);
+    };
+    resolve_ws_ref(s.as_bytes()).ok_or(Some(s))
+}
+
+fn ws_display_name(id: usize, buf: &mut [u8; 16]) -> &str {
+    let n = syscall::ws_get_name(id, buf);
+    if n > 0 && core::str::from_utf8(&buf[..n]).is_ok() {
+        return core::str::from_utf8(&buf[..n]).unwrap_or("ws0");
+    }
+    buf[0] = b'w';
+    buf[1] = b's';
+    buf[2] = b'0' + (id.min(7) as u8);
+    core::str::from_utf8(&buf[..3]).unwrap_or("ws0")
+}
+
+fn pm_ws_set_name(id: usize, name: &[u8]) -> Error {
+    if name.len() > 16 {
+        return Error::InvalidArg;
+    }
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_WS_OP;
+    msg.payload[4..8].copy_from_slice(&WS_OP_SET_NAME.to_le_bytes());
+    msg.payload[8..12].copy_from_slice(&(id as u32).to_le_bytes());
+    msg.payload[12..12 + name.len()].copy_from_slice(name);
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        return serr;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_WS_OP);
+    syscall::err_of(client::vu32(&reply, 4) as usize)
+}
+
+fn ws_unknown_err(name: &str) -> u32 {
+    putstr("ws: unknown workspace '");
+    putstr(name);
+    putstr("'\n");
+    1
+}
+
 struct WsStatusInfo {
     state: u32,
     daemon: bool,
@@ -2467,7 +2545,11 @@ fn ws_usage() {
 
 fn put_pad(s: &str, width: usize) {
     putstr(s);
-    for _ in s.len()..width {
+    if s.len() < width {
+        for _ in s.len()..width {
+            syscall::putchar(b' ');
+        }
+    } else {
         syscall::putchar(b' ');
     }
 }
@@ -2523,7 +2605,7 @@ fn ws_list() {
     if err != Error::Success {
         putstr("ws: list failed err ");
         putdec(err as usize);
-        putstr(" (structured, not silent)\n");
+        putstr("\n");
         return;
     }
     let bitmap = (data >> 8) & 0xff;
@@ -2541,11 +2623,11 @@ fn ws_list() {
     putstr("Workspaces (foreground: ws ");
     putdec(fg_id);
     putstr("):\n");
-    putstr("  ID  TYPE         STATE       HART    MEM     SLICES\n");
+    putstr("  ID  NAME        TYPE         STATE       HART    MEM     SLICES\n");
     for id in 0..8usize {
         if bitmap & (1 << id) == 0 {
             if id == 1 {
-                putstr("  1   interactive  Standby     hart 0  32 MiB  0\n");
+                putstr("  1   ws1         interactive  Standby     hart 0  32 MiB  0\n");
             }
             continue;
         }
@@ -2585,9 +2667,12 @@ fn ws_list() {
                 _ => "Unknown",
             }
         };
+        let mut name_buf = [0u8; 16];
+        let name = ws_display_name(id, &mut name_buf);
         putstr("  ");
         putdec(id);
         putstr("   ");
+        put_pad(name, 12);
         put_pad(if st.interactive { "interactive" } else { "compute" }, 13);
         put_pad(state_label, 12);
         putstr("hart ");
@@ -2606,29 +2691,59 @@ fn ws_create() -> u32 {
             return 0;
         }
     }
-    let Some(mode) = parse_ws_create_mode(arg_str(1)) else {
-        putstr("ws: usage: ws create [--compute]\n");
+    let Some((mode, name_opt)) = parse_ws_create_args(arg_str(1), arg_str(2), arg_str(3)) else {
+        putstr("ws: usage: ws create [--compute] [name]\n");
         return 1;
     };
+    if let Some(name) = name_opt {
+        if resolve_ws_ref(name.as_bytes()).is_some() {
+            putstr("ws: create -> InvalidArg (name already in use)\n");
+            return 1;
+        }
+    }
     let (err, id) = pm_ws_op(WS_OP_CREATE, mode, 0);
     if err != Error::Success {
         putstr("ws: create -> ");
         putstr(ws_err_name(err));
-        putstr(" (structured, not silent)\n");
+        putstr("\n");
         return 1;
+    }
+    if let Some(name) = name_opt {
+        let nerr = pm_ws_set_name(id, name.as_bytes());
+        if nerr != Error::Success {
+            putstr("ws: rename ");
+            putdec(id);
+            putstr(" -> ");
+            putstr(ws_err_name(nerr));
+            putstr("\n");
+            return 1;
+        }
     }
     if mode == WS_CREATE_INTERACTIVE {
         putstr("ws: created interactive workspace id ");
         putdec(id);
-        putstr(" (32 MiB, hart 0) — run 'ws switch ");
-        putdec(id);
-        putstr("' to enter\n");
+        if let Some(name) = name_opt {
+            putstr(" (");
+            putstr(name);
+            putstr(", 32 MiB, hart 0) — run 'ws switch ");
+            putstr(name);
+            putstr("' to enter\n");
+        } else {
+            putstr(" (32 MiB, hart 0) — run 'ws switch ");
+            putdec(id);
+            putstr("' to enter\n");
+        }
         return 0;
     }
     match ws_status_raw(id) {
         Ok(st) => {
             putstr("ws: created compute worker id ");
             putdec(id);
+            if let Some(name) = name_opt {
+                putstr(" (");
+                putstr(name);
+                putstr(")");
+            }
             putstr(", region ");
             puthex32(st.region);
             putstr(" (");
@@ -2649,6 +2764,42 @@ fn ws_create() -> u32 {
     0
 }
 
+fn ws_rename_cmd() -> u32 {
+    let id = match ws_ref_arg(1) {
+        Ok(id) => id,
+        Err(Some(bad)) => return ws_unknown_err(bad),
+        Err(None) => {
+            putstr("ws: usage: ws rename <id|name> <new-name>\n");
+            return 1;
+        }
+    };
+    let (Some(new_name), None) = (arg_str(2), arg_str(3)) else {
+        putstr("ws: usage: ws rename <id|name> <new-name>\n");
+        return 1;
+    };
+    let err = pm_ws_set_name(id, new_name.as_bytes());
+    if err != Error::Success {
+        putstr("ws: rename ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(ws_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    if new_name.is_empty() {
+        putstr("ws: cleared name for workspace ");
+        putdec(id);
+        putstr("\n");
+    } else {
+        putstr("ws: renamed workspace ");
+        putdec(id);
+        putstr(" -> ");
+        putstr(new_name);
+        putstr("\n");
+    }
+    0
+}
+
 fn ws_status_cmd(id: usize) -> u32 {
     match ws_status_raw(id) {
         Ok(st) => {
@@ -2664,7 +2815,7 @@ fn ws_status_cmd(id: usize) -> u32 {
             putdec(id);
             putstr(" -> ");
             putstr(ws_err_name(err));
-            putstr(" (structured, not silent)\n");
+            putstr("\n");
             1
         }
     }
@@ -2677,7 +2828,7 @@ fn ws_destroy_cmd(id: usize) -> u32 {
         putdec(id);
         putstr(" -> ");
         putstr(ws_err_name(err));
-        putstr(" (structured, not silent)\n");
+        putstr("\n");
         return 1;
     }
     putstr("ws: destroyed id ");
@@ -2693,7 +2844,7 @@ fn ws_restart_cmd(id: usize) -> u32 {
         putdec(id);
         putstr(" -> ");
         putstr(ws_err_name(err));
-        putstr(" (structured, not silent)\n");
+        putstr("\n");
         return 1;
     }
     putstr("ws: restarted id ");
@@ -2821,7 +2972,7 @@ fn ws_logs_cmd(id: usize, clear: bool) -> u32 {
         putdec(id);
         putstr(" -> ");
         putstr(ws_err_name(err));
-        putstr(" (structured, not silent)\n");
+        putstr("\n");
         return 1;
     }
     if n == 0 {
@@ -2849,7 +3000,7 @@ fn ws_grow_cmd(id: usize, units: usize) {
         putdec(id);
         putstr(" -> ");
         putstr(ws_err_name(err));
-        putstr(" (structured, not silent)\n");
+        putstr("\n");
         return;
     }
     putstr("ws: grew id ");
@@ -2866,7 +3017,7 @@ fn ws_shrink_cmd(id: usize, units: usize) {
         putdec(id);
         putstr(" -> ");
         putstr(ws_err_name(err));
-        putstr(" (structured, not silent)\n");
+        putstr("\n");
         return;
     }
     putstr("ws: shrunk id ");
@@ -2883,7 +3034,7 @@ fn ws_quota_cmd(id: usize) {
         putdec(id);
         putstr(" -> ");
         putstr(ws_err_name(err));
-        putstr(" (structured, not silent)\n");
+        putstr("\n");
         return;
     }
     putstr("ws: id ");
@@ -3028,102 +3179,119 @@ pub fn ws() -> u32 {
             0
         }
         "create" => ws_create(),
-        "status" => match ws_id_arg(1) {
-            Some(id) => ws_status_cmd(id),
-            None => {
+        "rename" => ws_rename_cmd(),
+        "status" => match ws_ref_arg(1) {
+            Ok(id) => ws_status_cmd(id),
+            Err(Some(bad)) => ws_unknown_err(bad),
+            Err(None) => {
                 ws_usage();
                 1
             }
         },
-        "destroy" => match ws_id_arg(1) {
-            Some(id) => ws_destroy_cmd(id),
-            None => {
+        "destroy" => match ws_ref_arg(1) {
+            Ok(id) => ws_destroy_cmd(id),
+            Err(Some(bad)) => ws_unknown_err(bad),
+            Err(None) => {
                 ws_usage();
                 1
             }
         },
-        "restart" => match ws_id_arg(1) {
-            Some(id) => ws_restart_cmd(id),
-            None => {
+        "restart" => match ws_ref_arg(1) {
+            Ok(id) => ws_restart_cmd(id),
+            Err(Some(bad)) => ws_unknown_err(bad),
+            Err(None) => {
                 ws_usage();
                 1
             }
         },
-        "switch" => match ws_id_arg(1) {
-            Some(id) => ws_switch_cmd(id),
-            None => {
+        "switch" => match ws_ref_arg(1) {
+            Ok(id) => ws_switch_cmd(id),
+            Err(Some(bad)) => ws_unknown_err(bad),
+            Err(None) => {
                 ws_usage();
                 1
             }
         },
-        "freeze" => match ws_id_arg(1) {
-            Some(id) => ws_freeze_cmd(id),
-            None => {
+        "freeze" => match ws_ref_arg(1) {
+            Ok(id) => ws_freeze_cmd(id),
+            Err(Some(bad)) => ws_unknown_err(bad),
+            Err(None) => {
                 ws_usage();
                 1
             }
         },
-        "thaw" => match ws_id_arg(1) {
-            Some(id) => ws_thaw_cmd(id),
-            None => {
+        "thaw" => match ws_ref_arg(1) {
+            Ok(id) => ws_thaw_cmd(id),
+            Err(Some(bad)) => ws_unknown_err(bad),
+            Err(None) => {
                 ws_usage();
                 1
             }
         },
-        "daemon" => match (ws_id_arg(1), arg_str(2)) {
-            (Some(id), Some(mode)) => ws_daemon_cmd(id, mode),
+        "daemon" => match (ws_ref_arg(1), arg_str(2)) {
+            (Ok(id), Some(mode)) => ws_daemon_cmd(id, mode),
+            (Err(Some(bad)), _) => ws_unknown_err(bad),
             _ => {
-                putstr("ws: usage: ws daemon <id> <on|off>\n");
+                putstr("ws: usage: ws daemon <id|name> <on|off>\n");
                 1
             }
         },
-        "logs" => match (ws_id_arg(1), arg_str(2), arg_str(3)) {
-            (Some(id), None, None) => ws_logs_cmd(id, false),
-            (Some(id), Some("--clear"), None) => ws_logs_cmd(id, true),
+        "logs" => match (ws_ref_arg(1), arg_str(2), arg_str(3)) {
+            (Ok(id), None, None) => ws_logs_cmd(id, false),
+            (Ok(id), Some("--clear"), None) => ws_logs_cmd(id, true),
+            (Err(Some(bad)), _, _) => ws_unknown_err(bad),
             _ => {
-                putstr("ws: usage: ws logs <id> [--clear]\n");
+                putstr("ws: usage: ws logs <id|name> [--clear]\n");
                 1
             }
         },
-        "grow" => match (ws_id_arg(1), ws_id_arg(2)) {
-            (Some(id), Some(units)) => {
+        "grow" => match (ws_ref_arg(1), ws_id_arg(2)) {
+            (Ok(id), Some(units)) => {
                 ws_grow_cmd(id, units);
                 0
             }
+            (Err(Some(bad)), _) => ws_unknown_err(bad),
             _ => {
                 ws_usage();
                 1
             }
         },
-        "quota" => match ws_id_arg(1) {
-            Some(id) => {
+        "quota" => match ws_ref_arg(1) {
+            Ok(id) => {
                 ws_quota_cmd(id);
                 0
             }
-            None => {
+            Err(Some(bad)) => ws_unknown_err(bad),
+            Err(None) => {
                 ws_usage();
                 1
             }
         },
-        "shrink" => match (ws_id_arg(1), ws_id_arg(2)) {
-            (Some(id), Some(units)) => {
+        "shrink" => match (ws_ref_arg(1), ws_id_arg(2)) {
+            (Ok(id), Some(units)) => {
                 ws_shrink_cmd(id, units);
                 0
             }
+            (Err(Some(bad)), _) => ws_unknown_err(bad),
             _ => {
                 ws_usage();
                 1
             }
         },
-        "send" => match ws_id_arg(1) {
-            Some(id) => ws_send_cmd(id),
-            None => {
+        "send" => match ws_ref_arg(1) {
+            Ok(id) => ws_send_cmd(id),
+            Err(Some(bad)) => ws_unknown_err(bad),
+            Err(None) => {
                 ws_usage();
                 1
             }
         },
         "recv" => ws_recv_cmd(),
-        "chan" => ws_chan_cmd(ws_id_arg(1)),
+        "chan" => match ws_ref_arg(1) {
+            Ok(id) => ws_chan_cmd(Some(id)),
+            Err(None) => ws_chan_cmd(None),
+            Err(Some(bad)) => ws_unknown_err(bad),
+        },
         _ => {
             ws_usage();
             1
@@ -3192,7 +3360,7 @@ fn blktest_with_hpa(hpa: usize) -> u32 {
     if err != BLK_ERR_SUCCESS {
         putstr("blktest write -> blk error ");
         putdec(err as usize);
-        putstr(" (structured, not silent)\n");
+        putstr("\n");
         return 1;
     }
 
@@ -3201,7 +3369,7 @@ fn blktest_with_hpa(hpa: usize) -> u32 {
     if err != BLK_ERR_SUCCESS {
         putstr("blktest read -> blk error ");
         putdec(err as usize);
-        putstr(" (structured, not silent)\n");
+        putstr("\n");
         return 1;
     }
     if !verify_pattern() {
@@ -3334,4 +3502,460 @@ pub fn run() -> u32 {
         client::probe_exit(pid);
     }
     client::vu32(&reply, 16)
+}
+
+// ---------------------------------------------------------------------------
+// 10. dmesg
+// ---------------------------------------------------------------------------
+
+pub fn dmesg() -> u32 {
+    let clear = match (arg_str(0), arg_str(1)) {
+        (None, None) => false,
+        (Some("-c" | "--clear"), None) => true,
+        (Some(s), None) if is_help_flag(s) => {
+            putstr(DMESG_HELP);
+            return 0;
+        }
+        _ => {
+            putstr("dmesg: usage: dmesg [-c|--clear]\n");
+            return 1;
+        }
+    };
+    let (err, _) = pm_ws_op(WS_OP_KLOG_DUMP, usize::from(clear), 0);
+    if err != Error::Success {
+        putstr("dmesg: ");
+        putstr(match err {
+            Error::CapDenied => "permission denied",
+            _ => ws_err_name(err),
+        });
+        putstr("\n");
+        return 1;
+    }
+    0
+}
+
+// ---------------------------------------------------------------------------
+// 11. Pipeable stdout helpers & daily OS utilities (df / which / free / uptime / uname)
+// ---------------------------------------------------------------------------
+
+fn out_str(s: &str) {
+    sos_app::write(s.as_bytes());
+}
+
+fn out_bytes(b: &[u8]) {
+    sos_app::write(b);
+}
+
+fn fmt_u64_dec(mut v: u64, buf: &mut [u8; 20]) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    &buf[i..]
+}
+
+fn out_u64(v: u64) {
+    let mut buf = [0u8; 20];
+    sos_app::write(fmt_u64_dec(v, &mut buf));
+}
+
+fn out_spaces(mut n: usize) {
+    const SPACES: [u8; 32] = [b' '; 32];
+    while n > 0 {
+        let take = n.min(SPACES.len());
+        sos_app::write(&SPACES[..take]);
+        n -= take;
+    }
+}
+
+fn out_pad_str(s: &str, width: usize) {
+    out_str(s);
+    if width > s.len() {
+        out_spaces(width - s.len());
+    }
+}
+
+fn out_pad_u64_unit(v: u64, unit: &str, width: usize) {
+    let mut buf = [0u8; 20];
+    let digits = fmt_u64_dec(v, &mut buf);
+    sos_app::write(digits);
+    out_str(unit);
+    let used = digits.len() + unit.len();
+    if width > used {
+        out_spaces(width - used);
+    }
+}
+
+fn query_disk1_kib() -> Option<u64> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = BLK_CMD_SIZE;
+    msg.payload[DISK_ID_OFF_SIZE..DISK_ID_OFF_SIZE + 4]
+        .copy_from_slice(&DISK_VIRTIO.to_le_bytes());
+    if syscall::ipc_send(BLK_PID, msg) != Error::Success {
+        return None;
+    }
+    let reply = client::wait_reply(BLK_PID, BLK_CMD_SIZE);
+    if client::vu32(&reply, 4) != BLK_ERR_SUCCESS {
+        return None;
+    }
+    disk_capacity_kib(client::vu64(&reply, 8), client::vu64(&reply, 16))
+}
+
+fn query_active_pkg_count() -> usize {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_ACTIVE_PACKAGES;
+    if syscall::ipc_send(IP_PID, msg) != Error::Success {
+        return 0;
+    }
+    let reply = client::wait_reply(IP_PID, CMD_ACTIVE_PACKAGES);
+    if client::vu32(&reply, 4) != 0 {
+        return 0;
+    }
+    ActiveSelection::from_u64(client::vu64(&reply, 8)).len()
+}
+
+pub fn df() -> u32 {
+    match (arg_str(0), arg_str(1)) {
+        (None, None) => {}
+        (Some(s), None) if is_help_opt(s) => {
+            out_str(DF_HELP);
+            return 0;
+        }
+        _ => {
+            putstr("df: usage: df [-h|--help]\n");
+            return 1;
+        }
+    }
+
+    struct DfListBuf(core::cell::UnsafeCell<[u8; 2048]>);
+    unsafe impl Sync for DfListBuf {}
+    static BUF: DfListBuf = DfListBuf(core::cell::UnsafeCell::new([0; 2048]));
+
+    let mut vfs = Client::new();
+    let mut branch_buf = [0u8; 32];
+    let data_info = vfs.overlay_status(&mut branch_buf);
+    // SAFETY: 独立单线程命令进程，独占访问局部 .bss 缓冲。
+    let list_buf = unsafe { &mut *BUF.0.get() };
+    let trash_count = vfs.list_branches(true, list_buf).map(|(_, c)| c).unwrap_or(0);
+    let shadow_count = vfs
+        .list_entries(b"/shadow", list_buf)
+        .map(|(_, c)| c)
+        .unwrap_or(0);
+    let disk_kib = query_disk1_kib();
+    let bin_kib = sos_services::system_image::boot_image().map(|img| img.total_bytes() / 1024);
+    let pkg_count = query_active_pkg_count();
+
+    out_str("MOUNT      TYPE       ACCESS     DETAIL\n");
+
+    // 1. /data
+    out_pad_str("/data", 11);
+    out_pad_str("lore", 11);
+    out_pad_str("rw", 11);
+    match data_info {
+        Ok((blen, dirty, _)) => {
+            let bname = core::str::from_utf8(&branch_buf[..blen]).unwrap_or("main");
+            out_str("branch=");
+            out_str(bname);
+            out_str(" dirty=");
+            out_u64(dirty);
+            out_str("\n");
+        }
+        Err(_) => out_str("unavailable\n"),
+    }
+
+    // 2. /safe
+    out_pad_str("/safe", 11);
+    out_pad_str("lore-safe", 11);
+    out_pad_str("rw(lease)", 11);
+    out_str("per-package timeboxed CAP_SAFE_ACCESS\n");
+
+    // 3. /tmp
+    out_pad_str("/tmp", 11);
+    out_pad_str("ramfs", 11);
+    out_pad_str("rw", 11);
+    out_str("ephemeral per-app ramfs\n");
+
+    // 4. /disk
+    out_pad_str("/disk", 11);
+    out_pad_str("fat32", 11);
+    out_pad_str("rw", 11);
+    match disk_kib {
+        Some(kib) => {
+            out_u64(kib);
+            out_str(" KiB\n");
+        }
+        None => out_str("unavailable\n"),
+    }
+
+    // 5. /bin
+    out_pad_str("/bin", 11);
+    out_pad_str("sysimg", 11);
+    out_pad_str("ro", 11);
+    out_u64(BIN_APPS.len() as u64);
+    out_str(" system PIEs (");
+    out_u64(bin_kib.unwrap_or(0) as u64);
+    out_str(" KiB)\n");
+
+    // 6. /pkg
+    out_pad_str("/pkg", 11);
+    out_pad_str("pkgfs", 11);
+    out_pad_str("ro", 11);
+    out_u64(pkg_count as u64);
+    out_str(" active packages\n");
+
+    // 7. /trash
+    out_pad_str("/trash", 11);
+    out_pad_str("lore-ro", 11);
+    out_pad_str("ro", 11);
+    out_u64(trash_count as u64);
+    out_str(" archived workspaces\n");
+
+    // 8. /shadow
+    out_pad_str("/shadow", 11);
+    out_pad_str("lore-ro", 11);
+    out_pad_str("ro", 11);
+    out_u64(shadow_count as u64);
+    out_str(" shadow views\n");
+
+    0
+}
+
+pub fn which() -> u32 {
+    let Some(first) = arg_str(0) else {
+        putstr("which: usage: which <command...>\n");
+        return 1;
+    };
+    if is_help_opt(first) && arg_str(1).is_none() {
+        out_str(WHICH_HELP);
+        return 0;
+    }
+
+    let img = sos_services::system_image::boot_image();
+    let mut vfs: Option<Client> = None;
+    let mut status = 0u32;
+
+    for idx in 0.. {
+        let Some(raw) = sos_app::arg(idx) else {
+            break;
+        };
+        let Ok(name) = core::str::from_utf8(raw) else {
+            putstr("which: invalid utf-8: not found\n");
+            status = 1;
+            continue;
+        };
+        if name.is_empty() {
+            putstr("which: : not found\n");
+            status = 1;
+            continue;
+        }
+        // 1. Shell builtin (shared single source of truth via apps::cmd::BUILTINS)
+        if classify(name.as_bytes()) != ShellCmd::Path {
+            out_str(name);
+            out_str(": shell builtin\n");
+            continue;
+        }
+        // 2. System PIE in /bin (supports both `ls` and `/bin/ls`)
+        let bin_name = name.strip_prefix("/bin/").unwrap_or(name);
+        if !bin_name.contains('/') && img.is_some_and(|im| im.find(bin_name).is_some()) {
+            out_str("/bin/");
+            out_str(bin_name);
+            out_str("  (system PIE)\n");
+            continue;
+        }
+        // 3. Explicit /pkg/... path
+        if name.starts_with("/pkg/") {
+            let client = vfs.get_or_insert_with(Client::new);
+            if client.stat(name.as_bytes()).is_ok_and(|st| st.kind == 1) {
+                out_str(name);
+                out_str("  (package)\n");
+                continue;
+            }
+        } else if !name.starts_with('/') {
+            // 4. Lookup /pkg/<name> (official or qualified <source>/<pkg> / @<realm>/...)
+            const PREFIX: &[u8] = b"/pkg/";
+            let nb = name.as_bytes();
+            if PREFIX.len() + nb.len() <= SHELL_PATH_MAX {
+                let mut full = [0u8; SHELL_PATH_MAX];
+                full[..PREFIX.len()].copy_from_slice(PREFIX);
+                full[PREFIX.len()..PREFIX.len() + nb.len()].copy_from_slice(nb);
+                let path = &full[..PREFIX.len() + nb.len()];
+                let client = vfs.get_or_insert_with(Client::new);
+                if client.stat(path).is_ok_and(|st| st.kind == 1) {
+                    out_bytes(path);
+                    out_str(if name.contains('/') {
+                        "  (qualified package)\n"
+                    } else {
+                        "  (official package)\n"
+                    });
+                    continue;
+                }
+            }
+        }
+        putstr("which: ");
+        putstr(name);
+        putstr(": not found\n");
+        status = 1;
+    }
+
+    status
+}
+
+pub fn free() -> u32 {
+    match (arg_str(0), arg_str(1)) {
+        (None, None) => {}
+        (Some(s), None) if is_help_opt(s) => {
+            out_str(FREE_HELP);
+            return 0;
+        }
+        _ => {
+            putstr("free: usage: free [-h|--help]\n");
+            return 1;
+        }
+    }
+
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_MEM_INFO;
+    if syscall::ipc_send(MM_PID, msg) != Error::Success {
+        putstr("free: mm: service unavailable\n");
+        return 1;
+    }
+    let reply = client::wait_reply(MM_PID, CMD_MEM_INFO);
+    let Ok(info) = decode_mem_info_reply(&reply.payload) else {
+        putstr("free: mm: telemetry error\n");
+        return 1;
+    };
+    let sum = FreeSummary::from_mem_info(&info);
+    let self_ws = syscall::my_ws_id() as usize;
+    let (qerr, qbytes) = pm_ws_op(WS_OP_QUOTA, self_ws, 0);
+    let quota_mib = if qerr == Error::Success {
+        (qbytes >> 20) as u64
+    } else {
+        32
+    };
+
+    out_str("POOL          TOTAL      USED       FREE       UNIT\n");
+
+    out_pad_str("blocks (2M)", 14);
+    out_pad_u64_unit(sum.block_total_mib, " MiB", 11);
+    out_pad_u64_unit(sum.block_used_mib, " MiB", 11);
+    out_pad_u64_unit(sum.block_free_mib, " MiB", 11);
+    out_u64(sum.block_used as u64);
+    out_str("/");
+    out_u64(sum.block_total as u64);
+    out_str(" blocks\n");
+
+    out_pad_str("pages  (4K)", 14);
+    out_pad_u64_unit(sum.page_total_kib, " KiB", 11);
+    out_pad_u64_unit(sum.page_used_kib, " KiB", 11);
+    out_pad_u64_unit(sum.page_free_kib, " KiB", 11);
+    out_u64(sum.page_used as u64);
+    out_str("/");
+    out_u64(sum.page_total as u64);
+    out_str(" pages\n");
+
+    out_pad_str("ws quota", 14);
+    out_pad_u64_unit(quota_mib, " MiB", 11);
+    out_str("(workspace ws");
+    out_u64(self_ws as u64);
+    out_str(")\n");
+
+    0
+}
+
+pub fn uptime() -> u32 {
+    match (arg_str(0), arg_str(1)) {
+        (None, None) => {}
+        (Some(s), None) if is_help_opt(s) => {
+            out_str(UPTIME_HELP);
+            return 0;
+        }
+        _ => {
+            putstr("uptime: usage: uptime [-h|--help]\n");
+            return 1;
+        }
+    }
+
+    let hms = format_uptime_hms(sos_app::monotonic_ticks());
+    let mut total_ws = 0usize;
+    let mut interactive_ws = 0usize;
+    let (lerr, ldata) = syscall::workspace(WS_OP_LIST as usize, 0, 0);
+    if lerr == Error::Success {
+        let bitmap = (ldata >> 8) & 0xff;
+        for id in 0..8usize {
+            if bitmap & (1 << id) != 0 {
+                total_ws += 1;
+                if let Ok(st) = ws_status_raw(id) {
+                    if st.interactive {
+                        interactive_ws += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut procs = 0usize;
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_PS;
+    if syscall::ipc_send(PM_PID, msg) == Error::Success {
+        let reply = client::wait_reply(PM_PID, CMD_PS);
+        if client::vu32(&reply, 4) == 0 {
+            procs = client::vu64(&reply, 8) as usize;
+        }
+    }
+
+    out_str("up ");
+    out_bytes(&hms);
+    out_str(", ");
+    out_u64(total_ws as u64);
+    out_str(" workspaces (");
+    out_u64(interactive_ws as u64);
+    out_str(" interactive), ");
+    out_u64(procs as u64);
+    out_str(" procs\n");
+    0
+}
+
+pub fn uname() -> u32 {
+    let mut argv = [""; ARGC_MAX];
+    let mut argc = 0usize;
+    for raw in (0..).map_while(sos_app::arg) {
+        if argc >= ARGC_MAX {
+            putstr("uname: too many arguments\n");
+            return 1;
+        }
+        let Ok(s) = core::str::from_utf8(raw) else {
+            putstr("uname: invalid utf-8 argument\n");
+            return 1;
+        };
+        argv[argc] = s;
+        argc += 1;
+    }
+
+    match parse_uname_args(&argv[..argc]) {
+        Ok(UnameCmd::Help) => {
+            out_str(UNAME_HELP);
+            0
+        }
+        Ok(UnameCmd::Print(mask)) => {
+            let mut out = [0u8; 64];
+            let n = format_uname(mask, &mut out);
+            out_bytes(&out[..n]);
+            0
+        }
+        Err(bad) => {
+            putstr("uname: ");
+            putstr(bad);
+            putstr(": invalid option\n");
+            1
+        }
+    }
 }

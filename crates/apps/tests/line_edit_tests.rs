@@ -258,3 +258,103 @@ fn ctrl_shortcuts_decode_and_edit_operations() {
     assert_eq!(filter_commands(b"hist", &mut cand), 1);
     assert_eq!(cand[0], b"history");
 }
+
+#[test]
+fn ux2_subcommand_pkg_and_path_tab_completion() {
+    use apps::line_edit::{
+        filter_subcommands, merge_unique_candidates, parse_ls_candidates, subcommand_owner,
+        subcommands_for,
+    };
+
+    // Token 0 vs Token 1 vs Token 2 detection.
+    assert_eq!(subcommand_owner(b"ws", 0), None);
+    assert_eq!(subcommand_owner(b"ws sw", 3), Some(&b"ws"[..]));
+    assert_eq!(subcommand_owner(b"  lore tr", 7), Some(&b"lore"[..]));
+    assert_eq!(subcommand_owner(b"ws switch 1", 10), None);
+
+    // Subcommand completion for all 8 registered commands.
+    let mut out: [&[u8]; 16] = [&[]; 16];
+    assert_eq!(filter_subcommands(b"ws", b"sw", &mut out), 1);
+    assert_eq!(out[0], b"switch");
+    assert_eq!(filter_subcommands(b"ws", b"ren", &mut out), 1);
+    assert_eq!(out[0], b"rename");
+    assert_eq!(filter_subcommands(b"lore", b"tr", &mut out), 1);
+    assert_eq!(out[0], b"trash");
+    assert_eq!(filter_subcommands(b"caps", b"tem", &mut out), 1);
+    assert_eq!(out[0], b"template");
+    assert_eq!(filter_subcommands(b"pkg", b"ex", &mut out), 1);
+    assert_eq!(out[0], b"export");
+    assert_eq!(filter_subcommands(b"ps", b"st", &mut out), 1);
+    assert_eq!(out[0], b"stats");
+    assert_eq!(filter_subcommands(b"top", b"--b", &mut out), 1);
+    assert_eq!(out[0], b"--batch");
+    assert_eq!(filter_subcommands(b"dmesg", b"--c", &mut out), 1);
+    assert_eq!(out[0], b"--clear");
+    assert_eq!(filter_subcommands(b"uname", b"-a", &mut out), 1);
+    assert_eq!(out[0], b"-a");
+    assert!(subcommands_for(b"echo").is_empty());
+
+    // Token 0 command completion includes new UX-2 binaries + `unalias` + deduplicated `/pkg` files.
+    for cmd in [
+        b"df".as_slice(),
+        b"which",
+        b"free",
+        b"uptime",
+        b"uname",
+        b"more",
+        b"edit",
+        b"unalias",
+    ] {
+        let mut hit: [&[u8]; 4] = [&[]; 4];
+        let n = filter_commands(cmd, &mut hit);
+        assert!(hit[..n].contains(&cmd), "missing command completion for {cmd:?}");
+    }
+
+    let pkg_ls = b"sum\ncount\ncommunity/\n@2/\n";
+    let mut pbuf = [[0u8; 48]; 8];
+    let mut plen = [0usize; 8];
+    let mut unique_dir = false;
+    // Bare Token 0 skips directory entries in /pkg (like community/ and @2/).
+    let pk = parse_ls_candidates(pkg_ls, b"", false, &mut pbuf, &mut plen, &mut unique_dir);
+    assert_eq!(pk, 2);
+    assert!(!unique_dir);
+    assert_eq!(&pbuf[0][..plen[0]], b"sum");
+    assert_eq!(&pbuf[1][..plen[1]], b"count");
+
+    let mut merged: [&[u8]; 8] = [&[]; 8];
+    merged[0] = b"sleep";
+    merged[1] = b"sum"; // pre-existing duplicate should not be added twice
+    let total = merge_unique_candidates(
+        &mut merged,
+        2,
+        &[&pbuf[0][..plen[0]], &pbuf[1][..plen[1]]],
+    );
+    assert_eq!(total, 3);
+    assert_eq!(&merged[..total], &[b"sleep".as_slice(), b"sum", b"count"]);
+
+    // Path completion includes directories and marks unique directory match with unique_dir = true.
+    let pk_dir = parse_ls_candidates(pkg_ls, b"com", true, &mut pbuf, &mut plen, &mut unique_dir);
+    assert_eq!(pk_dir, 1);
+    assert!(unique_dir);
+    assert_eq!(&pbuf[0][..plen[0]], b"community");
+
+    // Replacing only the filename segment preserves `/pkg/` directory prefix.
+    let mut line = [0u8; 32];
+    line[..10].copy_from_slice(b"ls /pkg/co");
+    let mut len = 10usize;
+    let mut cur = 10usize;
+    let (start, end) = token_span(&line, len, cur);
+    let (dir_part, _name) = split_path_token(&line[start..end]);
+    assert_eq!(dir_part, b"/pkg/");
+    let dir_len = dir_part.len();
+    assert!(replace_token(
+        &mut line,
+        &mut len,
+        &mut cur,
+        start + dir_len,
+        end,
+        b"community/",
+    ));
+    assert_eq!(&line[..len], b"ls /pkg/community/");
+    assert_eq!(cur, len);
+}

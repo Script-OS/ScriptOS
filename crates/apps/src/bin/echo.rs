@@ -1,29 +1,33 @@
-//! 原样显示调用方传入的参数边界，序号从 1 开始。
+//! 标准 `echo [-n] [text...]`：将参数以单空格分隔写入标准输出，默认附带换行（`-n` 抑制尾换行）。
 #![cfg_attr(target_os = "none", no_std)]
 #![cfg_attr(target_os = "none", no_main)]
 
 use apps::cmd::is_help_opt_bytes;
-use core::fmt::Write;
-use sos_app::{arg, Stdout};
+use sos_app::{arg, write};
 
 sos_app::entry!(main);
 
 fn main() {
     if let (Some(first), None) = (arg(0), arg(1)) {
         if is_help_opt_bytes(first) {
-            sos_app::write(
+            write(
                 b"echo - Print arguments to standard output\n\n\
-Usage: echo [text...]\n\n\
+Usage: echo [-n] [text...]\n\
+  -n  Do not output the trailing newline\n\n\
 Example: echo \"hello world\"\n",
             );
             return;
         }
     }
-    let args = (0..).map_while(arg);
-    let _ = write!(Stdout, "echo: argc={}", args.clone().count());
-    for (index, bytes) in args.enumerate() {
-        let value = core::str::from_utf8(bytes).unwrap_or("<bad>");
-        let _ = write!(Stdout, " argv[{}]={value}", index + 1);
+    let no_newline = arg(0) == Some(b"-n".as_slice());
+    let start = usize::from(no_newline);
+    for (idx, bytes) in (start..).map_while(arg).enumerate() {
+        if idx > 0 {
+            write(b" ");
+        }
+        write(bytes);
     }
-    sos_app::write(b"\n");
+    if !no_newline {
+        write(b"\n");
+    }
 }

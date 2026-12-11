@@ -2,7 +2,7 @@
 # ScriptOS 构建、启动与端到端验证脚本。
 #
 # 用法：
-#   ./run.sh              构建全部组件并进入交互式 Shell（[A]sos:/>）
+#   ./run.sh              构建全部组件并进入交互式 Shell（[ws0] / >）
 #   ./run.sh interactive  同上（默认模式）
 #   ./run.sh build        仅交叉编译并组装镜像，不启动 QEMU
 #   ./run.sh test         启动 QEMU 并自动注入完整端到端验收命令流
@@ -69,7 +69,8 @@ echo "[1/3] 编译 HiveBase / sos-kernel / sos-services / apps / fatimg..."
     cd "$ROOT_DIR"
     for name in echo pwd sleep wc cat head tail grep sort uniq cut tr \
         clear touch mkdir blake3sum cp dd mv write test cmp rm ls find \
-        netstat snapshot rollback lore ps caps ws blktest run shell ui; do
+        netstat snapshot rollback lore ps caps ws blktest run shell top dmesg \
+        df which free uptime uname more edit; do
         RUSTFLAGS="-C relocation-model=pic -C panic=abort -C opt-level=s" \
             cargo rustc -q --config 'profile.release.lto="fat"' -p apps --features sos-app --bin "$name" --release --target riscv64gc-unknown-none-elf -- \
                 -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=--strip-all
@@ -224,7 +225,15 @@ def verify_commands(directory):
         "bin/blktest",
         "bin/run",
         "bin/shell",
-        "bin/ui",
+        "bin/top",
+        "bin/dmesg",
+        "bin/df",
+        "bin/which",
+        "bin/free",
+        "bin/uptime",
+        "bin/uname",
+        "bin/more",
+        "bin/edit",
     ):
         image = (directory / Path(path).name).read_bytes()
         if image[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", image, 16) != (3, 243):
@@ -289,7 +298,7 @@ run /disk/status.wasm fault >> /tmp/status || export CASES=$CASES-run-wasm-trap
 run /disk/status.wasm ok >> /tmp/status && export CASES=$CASES-run-wasm-ok
 /disk/broken.elf > /tmp/status || export CASES=$CASES-bad-elf
 run /disk/missing.elf || export CASES=$CASES-missing
-cmp /tmp/status /disk/status.txt
+cmp /tmp/status /disk/status.txt && echo status-cmp-ok
 rm /tmp/status
 printenv CASES
 unset CASES
@@ -300,10 +309,10 @@ SOS
     cp "$REL_DIR/examples/context" "$FAT_ROOT/context.elf"
     cp "$ROOT_DIR/target/wasm32v1-none/release/examples/context.wasm" "$FAT_ROOT/context.wasm"
     cp "$FAT_ROOT/context.wasm" "$FAT_ROOT/pwd"
-    printf '%s\n' 'echo: argc=0' 'echo: argc=1 argv[1]=direct one two' \
-        'echo: argc=0' 'echo: argc=3 argv[1]=split argv[2]=one argv[3]=two' \
-        'echo: argc=1 argv[1]=a b c d e f g h i j k l m n o p q r' \
-        'echo: argc=15 argv[1]=a argv[2]=b argv[3]=c argv[4]=d argv[5]=e argv[6]=f argv[7]=g argv[8]=h argv[9]=i argv[10]=j argv[11]=k argv[12]=l argv[13]=m argv[14]=n argv[15]=o' > "$FAT_ROOT/echo.txt"
+    printf '%s\n' '' 'direct one two' \
+        '' 'split one two' \
+        'a b c d e f g h i j k l m n o p q r' \
+        'a b c d e f g h i j k l m n o' > "$FAT_ROOT/echo.txt"
     cat > "$FAT_ROOT/echo.sos" <<'SOS'
 echo > /tmp/echo-out
 /bin/echo direct one two >> /tmp/echo-out
@@ -317,7 +326,7 @@ touch /tmp/arg-side | wc -c > || export ARGTEST=$ARGTEST-redir
 test -f /tmp/arg-side || export ARGTEST=$ARGTEST-clean
 printenv ARGTEST
 unset ARGTEST
-cmp /tmp/echo-out /disk/echo.txt
+cmp /tmp/echo-out /disk/echo.txt && echo echo-cmp-ok
 rm /tmp/echo-out
 echo shell words
 run echo named words
@@ -332,7 +341,7 @@ wc empty.bin
 wc -l broken.elf
 wc -- -edge
 wc -c -- -edge > /tmp/wc-report
-grep bytes /tmp/wc-report
+grep 4 /tmp/wc-report
 rm /tmp/wc-report
 wc -c < empty.bin | wc -c
 export CASES=start
@@ -345,7 +354,7 @@ printenv CASES
 unset CASES
 cd /
 SOS
-    printf '%s\n' 'pwd -> /tmp' 'sleep 001 -> ok' > "$FAT_ROOT/utils.txt"
+    printf '%s\n' '/tmp' > "$FAT_ROOT/utils.txt"
     cat > "$FAT_ROOT/utils.sos" <<'SOS'
 cd /tmp
 pwd > /tmp/utils
@@ -353,9 +362,9 @@ pwd > /tmp/utils
 pwd | wc -c
 sleep 0
 /bin/sleep 001 >> /tmp/utils
-cmp /tmp/utils /disk/utils.txt
-sleep 0 1 && echo usage-handled
-/bin/sleep nope && echo invalid-handled
+cmp /tmp/utils /disk/utils.txt && echo utils-cmp-ok
+sleep 0 1 || echo usage-handled
+/bin/sleep nope || echo invalid-handled
 export PATH=/disk:/bin
 pwd shadow-one shadow-two
 export PATH=/bin
@@ -412,7 +421,7 @@ call reg look lost || export PKGTEST=$PKGTEST-unbound
 test -f /pkg/absent || export PKGTEST=$PKGTEST-hidden
 run /pkg/absent || export PKGTEST=$PKGTEST-inactive
 echo changed > /pkg/count || export PKGTEST=$PKGTEST-ro
-cmp /pkg/count /pkg/limited
+cmp /pkg/count /pkg/limited && echo pkg-cmp-ok
 export PATH=/pkg:/bin
 count -c /disk/frame.bin > /tmp/pkg-out
 cat /tmp/pkg-out
@@ -475,16 +484,16 @@ pkg apply invalid-dep.graph || export GRAPH=$GRAPH-dep
 pkg apply key-clash.graph || export GRAPH=$GRAPH-clash
 call reg look part || export GRAPH=$GRAPH-clean
 pkg list > /tmp/graph-list
-cmp /tmp/graph-list /disk/boot-list.txt
-cmp /pkg/sum /disk/checksum.wasm
+cmp /tmp/graph-list /disk/boot-list.txt && echo boot-list-ok
+cmp /pkg/sum /disk/checksum.wasm && echo wasm-sum-ok
 call reg look sum
 call reg look lim
 pkg apply native.graph && export GRAPH=$GRAPH-update
 pkg apply native.graph && export GRAPH=$GRAPH-repeat
 pkg list > /tmp/graph-list
-cmp /tmp/graph-list /disk/native-list.txt
+cmp /tmp/graph-list /disk/native-list.txt && echo native-list-ok
 pkg list | wc -l
-cmp /pkg/sum /disk/checksum.elf
+cmp /pkg/sum /disk/checksum.elf && echo elf-sum-ok
 run /pkg/sum < frame.bin
 pkg apply empty.bin && export GRAPH=$GRAPH-empty
 test -f /pkg/sum || export GRAPH=$GRAPH-hidden
@@ -581,6 +590,7 @@ caps grant-pkg-safe nonexistent 5000 || echo ws0-cap-none-denied
 pkg apply /disk/tenant-a.graph && echo ws0-apply-a-ok
 pkg apply /disk/unqualified-alt.graph || echo unqualified-alt-denied
 pkg apply /disk/qualified-alt.graph && echo qualified-alt-ok
+which community/alt-only
 ls /pkg
 ls /pkg/community
 test -f /pkg/alt-only || echo thirdparty-no-shadow
@@ -603,14 +613,14 @@ ls /pkg
 ls /pkg/@2
 ls /pkg/@3
 ls /pkg/@3/community
-cmp /pkg/sum /disk/checksum.elf
-cmp /pkg/@2/sum /disk/checksum.wasm
-cmp /pkg/@3/community/sum /disk/checksum.elf
+cmp /pkg/sum /disk/checksum.elf && echo p2p4-cmp1-ok
+cmp /pkg/@2/sum /disk/checksum.wasm && echo p2p4-cmp2-ok
+cmp /pkg/@3/community/sum /disk/checksum.elf && echo p2p4-cmp3-ok
 /pkg/sum < /disk/frame.bin
 /pkg/@2/sum < /disk/frame.bin
 /pkg/@3/community/sum < /disk/frame.bin
 pkg export /tmp/env.graph
-cmp /tmp/env.graph /disk/multi-realm.graph
+cmp /tmp/env.graph /disk/multi-realm.graph && echo p2p4-env-ok
 pkg apply /disk/native.graph
 test -f /pkg/@2/sum || echo realm2-gone
 pkg apply /tmp/env.graph
@@ -648,7 +658,7 @@ pkg apply /disk/$graph
 lore status
 lore log main
 lore log keep
-run /bin/pwd first-$ws
+run /bin/pwd first-$ws ignored
 ls /disk/bin
 write /disk/slot.txt $side-exchange
 write /data/draft.txt $side-draft
@@ -663,52 +673,52 @@ SOS
 lore status
 lore log main
 lore log keep
-run /bin/pwd restored-$ws-$active
+run /bin/pwd restored-$ws-$active v2
 cat /data/reboot.txt
 cat /disk/slot.txt
-ls /pkg
-test -f /data/draft.txt
-test -f /tmp/volatile.txt
+ls /pkg | wc -l
+test -f /data/draft.txt || echo draft-gone
+test -f /tmp/volatile.txt || echo tmp-gone
 cat /safe/token
 lore checkout $other
-run /bin/pwd switched-$ws-$other
+run /bin/pwd switched-$ws-$other v2
 cat /data/reboot.txt
 lore checkout $active
 SOS
     done
     cat >> "$FAT_ROOT/read-a.sos" <<'SOS'
-cmp /pkg/sum /disk/checksum.elf
+cmp /pkg/sum /disk/checksum.elf && echo ra-cmp1
 run /pkg/sum < /disk/frame.bin
-cmp /pkg/@2/sum /disk/checksum.wasm
+cmp /pkg/@2/sum /disk/checksum.wasm && echo ra-cmp2
 run /pkg/@2/sum < /disk/frame.bin
-cmp /pkg/@3/community/sum /disk/checksum.elf
+cmp /pkg/@3/community/sum /disk/checksum.elf && echo ra-cmp3
 run /pkg/@3/community/sum < /disk/frame.bin
 SOS
     cat >> "$FAT_ROOT/read-b.sos" <<'SOS'
-test -f /pkg/sum
-test -f /pkg/count
+test -f /pkg/sum || echo rb-nosum
+test -f /pkg/count || echo rb-nocount
 pkg apply /disk/native.graph
-cmp /pkg/sum /disk/checksum.elf
+cmp /pkg/sum /disk/checksum.elf && echo rb-cmp-ok
 SOS
     cat > "$FAT_ROOT/fileop.sos" <<'SOS'
 caps grant-safe 8000
 /disk/fileop.elf copy /disk/demo.wasm /safe/fs.bin
 run /disk/fileop.wasm copy /safe/fs.bin /tmp/fs-copy
 /disk/fileop.wasm list /safe
-cmp /tmp/fs-copy /disk/demo.wasm
+cmp /tmp/fs-copy /disk/demo.wasm && echo fop-cmp1-ok
 caps revoke-safe
 mkdir /tmp/fs-dir
 /disk/fileop.wasm copy /disk/broken.elf /tmp/fs-copy
 run /disk/fileop.elf copy /tmp/fs-copy /tmp/fs-dir/short
-cmp /tmp/fs-dir/short /disk/broken.elf
+cmp /tmp/fs-dir/short /disk/broken.elf && echo fop-cmp2-ok
 /disk/fileop.elf copy /disk/empty.bin /tmp/fs-empty
-cmp /tmp/fs-empty /disk/empty.bin
+cmp /tmp/fs-empty /disk/empty.bin && echo fop-cmp3-ok
 /disk/fileop.elf list /tmp
 /disk/fileop.elf copy /disk/missing.bin /tmp/fs-copy
 run /disk/fileop.wasm copy /disk/input.bin /tmp/fs-copy
 /disk/fileop.wasm copy /safe/fs.bin /tmp/fs-copy
 run /disk/fileop.elf copy /disk/broken.elf /safe/fs.bin
-cmp /tmp/fs-copy /disk/broken.elf
+cmp /tmp/fs-copy /disk/broken.elf && echo fop-cmp4-ok
 caps grant-safe 1000
 run /disk/fileop.wasm lease /safe/fs.bin
 SOS
@@ -739,12 +749,12 @@ tail -c 99 -- -edge >> /tmp/readers
 head empty.bin >> /tmp/readers
 head wc.sos >> /tmp/readers
 tail wc.sos >> /tmp/readers
-cmp /tmp/readers /disk/selected.bin
+cmp /tmp/readers /disk/selected.bin && echo readers-cmp-ok
 cat input.bin | /disk/checksum.elf
 rm /tmp/.pipe
 export READTEST=start
 cat missing.bin > /tmp/readers || export READTEST=$READTEST-missing
-cmp /tmp/readers /disk/empty.bin
+cmp /tmp/readers /disk/empty.bin && echo readers-empty-ok
 head -n 1 window.bin || export READTEST=$READTEST-large
 head -c 0 frame.bin || export READTEST=$READTEST-head
 tail -n 0 frame.bin || export READTEST=$READTEST-tail
@@ -761,15 +771,15 @@ SOS
     printf '%s\n' 'AlphA 10' 'BetA 20' 'gAmmA 30' > "$FAT_ROOT/tr-expect.txt"
     cat > "$FAT_ROOT/textops.sos" <<'SOS'
 grep beta /disk/textops.txt > /tmp/grep-out && echo grep-hit
-cmp /tmp/grep-out /disk/grep-expect.txt
+cmp /tmp/grep-out /disk/grep-expect.txt && echo grep-cmp-ok
 grep missing /disk/textops.txt || echo grep-miss
 grep x /safe/key.txt || echo grep-denied
 sort /disk/textops.txt | uniq > /tmp/su-out
-cmp /tmp/su-out /disk/su-expect.txt
+cmp /tmp/su-out /disk/su-expect.txt && echo su-cmp-ok
 cut -f 2 /tmp/su-out > /tmp/cut-out
-cmp /tmp/cut-out /disk/cut-expect.txt
+cmp /tmp/cut-out /disk/cut-expect.txt && echo cut-cmp-ok
 tr ab AB /tmp/su-out > /tmp/tr-out
-cmp /tmp/tr-out /disk/tr-expect.txt
+cmp /tmp/tr-out /disk/tr-expect.txt && echo tr-cmp-ok
 tr a xy /disk/empty.bin || echo tr-mismatch
 run /disk/repeat.elf 3 xy | /pkg/count -c
 echo hello | /pkg/count -c
@@ -796,7 +806,7 @@ mv /tmp/fu/b /tmp/fu/c
 test -f /tmp/fu/b || echo mv-src-gone
 mv /tmp/fu/c /tmp/fu/c && test -f /tmp/fu/c && echo mv-self-ok
 dd if=/tmp/fu/c of=/tmp/fu/d
-cmp /tmp/fu/a /tmp/fu/d
+cmp /tmp/fu/a /tmp/fu/d && echo dd-cmp-ok
 dd if=/safe/key.txt of=/tmp/fu/x || echo dd-cap-ok
 blake3sum /tmp/fu/a
 blake3sum /tmp/fu/empty
@@ -838,9 +848,9 @@ run /disk/context.wasm /disk/input.bin < /disk/empty.bin
 wc -c < /disk/input.bin
 /disk/pie_demo.elf stdin-must-not-start < /disk/missing.bin > /tmp/in-native || echo stdin-rejected
 run /disk/pie_demo.elf stdin-must-not-start < /safe/key.txt > /tmp/in-wasm || echo stdin-denied
-cmp /tmp/in-native /tmp/in-wasm
+cmp /tmp/in-native /tmp/in-wasm && echo stdin-cmp1-ok
 cat /tmp/in-native
-cmp /tmp/in-positional /tmp/in-empty
+cmp /tmp/in-positional /tmp/in-empty && echo stdin-cmp2-ok
 cat /tmp/in-empty
 SOS
     printf '\177ELF' > "$FAT_ROOT/broken.elf"
@@ -857,9 +867,9 @@ run /disk/repeat.wasm 0 abc > /tmp/wempty
 /disk/sdk.wasm | wc -c
 run /disk/repeat.elf 3 xy | wc -c
 /disk/broken.elf > /tmp/joined || echo bad-image-kept
-cmp /tmp/joined /disk/joined.txt
-cmp /tmp/elong /disk/prefix16k.txt
-cmp /tmp/wlong /disk/prefix16k.txt
+cmp /tmp/joined /disk/joined.txt && echo cap-joined-ok
+cmp /tmp/elong /disk/prefix16k.txt && echo cap-elong-ok
+cmp /tmp/wlong /disk/prefix16k.txt && echo cap-wlong-ok
 rm /tmp/elong
 rm /tmp/wlong
 wc -c /tmp/eempty
@@ -1059,6 +1069,7 @@ lore checkout main
 lore trash delete ws-full
 lore trash delete ws-seed
 ls /trash
+ls /trash | wc -l
 lore trash list
 cat /trash/ws-full/data/seed/cfg.txt
 write /trash/ws-full/data/denied.txt nope || echo trash-ro-ok
@@ -1076,10 +1087,12 @@ lore trash delete ws-ephemeral
 lore trash purge ws-ephemeral
 test -d /trash/ws-ephemeral || echo purge-gone-ok
 ls /trash
+ls /trash | wc -l
 lore checkout main
 SOS
     cat > "$FAT_ROOT/trash-reboot.sos" <<'SOS'
 ls /trash
+ls /trash | wc -l
 lore trash list
 cat /trash/ws-seed/data/seed/cfg.txt
 cat /trash/ws-seed/data/handed.txt
@@ -1137,10 +1150,11 @@ lore sync class /data/cache/draft.tmp
 lore sync class /data/sync/doc.txt
 lore sync list
 ls /shadow
+ls /shadow | wc -l
 cat /shadow/peer-b/data/sync/peer.txt
 cat /shadow/peer-b/data/sync/doc.txt
 cat /shadow/ws1/data/from-ws1.txt
-test -f /shadow/ws1/data/cache/local-ws1.tmp
+test -f /shadow/ws1/data/cache/local-ws1.tmp || echo ws1-local-excluded
 write /shadow/peer-b/data/deny2.txt x || echo reboot-shadow-ro-ok
 lore checkout shadow/peer-b || echo reboot-shadow-checkout-denied
 SOS
@@ -1155,11 +1169,11 @@ ws daemon 1 on
 ws switch 0
 lore sync serve-ws 0 main
 SOS
-    cat > "$FAT_ROOT/ui-wasi.sos" <<'SOS'
-ui snapshot
-ui snapshot | wc -l
-ui render
-ui watch 2
+    cat > "$FAT_ROOT/top-wasi.sos" <<'SOS'
+top -b
+top -b | wc -l
+top -n 2 -d 150 && echo top-n2-ok
+top --invalid-flag || echo top-bad-flag-ok
 run /disk/wasi_demo.wasm greet world
 run /disk/repeat.elf 3 ab | run /disk/wasi_demo.wasm stdin
 run /disk/wasi_demo.wasm write tmp/wasi-out.txt wasi-payload
@@ -1170,6 +1184,7 @@ run /disk/wasi_demo.wasm write trash/ws-seed/data/x deny || echo wasi-erofs-bloc
 run /disk/wasi_demo.wasm exit 7 || echo wasi-exit-7
 rm /tmp/wasi-out.txt
 SOS
+    awk 'BEGIN { for (i = 1; i <= 30; i++) printf "line %02d payload\n", i }' > "$FAT_ROOT/long30.txt"
 fi
 MEDIA_DIR=target
 if [ "$MODE" = test ]; then
@@ -1260,6 +1275,7 @@ trap 'exit 1' INT TERM HUP
 send_cmd() {
     python3 - "$1" "$LOG" "${2:-0.4}" "${3:-}" <<'PY'
 import os, re, sys, time
+ANSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
 cmd_line, log_path, post_wait = sys.argv[1], sys.argv[2], float(sys.argv[3])
 switch_prompt = sys.argv[4].encode()
 before_sz = os.path.getsize(log_path) if os.path.exists(log_path) else 0
@@ -1269,13 +1285,16 @@ for i in range(0, len(s), 5):
     sys.stdout.flush()
     time.sleep(0.07)
 if cmd_line != "exit":
-    prompt = re.escape(switch_prompt) if switch_prompt else rb"\[[A-H]\]sos:/[^>\r\n]*>"
+    if switch_prompt:
+        prompt = re.escape(switch_prompt) + rb"(?:\[\d+\] )?> "
+    else:
+        prompt = rb"\[[A-Za-z0-9_-]{1,16}\] /[^>\r\n]*> "
     deadline = time.time() + (30.0 if switch_prompt else 6.0)
     while time.time() < deadline:
         if os.path.exists(log_path):
             with open(log_path, "rb") as f:
                 f.seek(before_sz)
-                tail = f.read()
+                tail = ANSI_RE.sub(b"", f.read())
             if re.search(prompt, tail):
                 break
         time.sleep(0.05)
@@ -1290,8 +1309,8 @@ PY
 send_ctrl_c() {
     python3 - "$1" "$2" "$LOG" <<'PY'
 import os, re, sys, time
+ANSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
 mode, cmd_text, log_path = sys.argv[1], sys.argv[2], sys.argv[3]
-before_sz = os.path.getsize(log_path) if os.path.exists(log_path) else 0
 s = cmd_text + ("\n" if mode == "child" else "")
 for i in range(0, len(s), 5):
     sys.stdout.write(s[i:i+5])
@@ -1302,35 +1321,126 @@ before_intr = os.path.getsize(log_path) if os.path.exists(log_path) else 0
 t0 = time.time()
 sys.stdout.write("\x03")
 sys.stdout.flush()
-prompt = re.escape(b"[A]sos:/> ")
+prompt = rb"\[ws0\] / \[130\] > "
 deadline = t0 + 3.0
 while time.time() < deadline:
     if os.path.exists(log_path):
         with open(log_path, "rb") as f:
             f.seek(before_intr)
-            tail = f.read()
+            tail = ANSI_RE.sub(b"", f.read())
         if re.search(prompt, tail):
             dt = time.time() - t0
             print(f"[Ctrl-C:{mode}] interrupted and returned prompt in {dt:.2f}s", file=sys.stderr)
             break
     time.sleep(0.05)
 else:
-    raise SystemExit(f"Ctrl-C ({mode}) failed to return [A]sos:/> within 3.0s for {cmd_text!r}")
+    raise SystemExit(f"Ctrl-C ({mode}) failed to return [ws0] / [130] > within 3.0s for {cmd_text!r}")
 time.sleep(0.15)
 PY
 }
 
-# 启动无帧数上限的交互式 `ui watch`，依次注入 s（切至 sys 排序）、r（强制重绘）、q（退出）并验证返回提示符。
-send_ui_watch() {
+# 启动交互式 `top -d 200`，依次注入 s（pid -> sys）、s（sys -> ipc）、r（强制刷新重绘）、q（退出）并验证恢复主屏与提示符。
+send_top_interactive() {
     python3 - "$LOG" <<'PY'
 import os, re, sys, time
+ANSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
 log_path = sys.argv[1]
 before_sz = os.path.getsize(log_path) if os.path.exists(log_path) else 0
-s = "ui watch\n"
+s = "top -d 200\n"
 for i in range(0, len(s), 5):
     sys.stdout.write(s[i:i+5])
     sys.stdout.flush()
     time.sleep(0.06)
+
+def wait_for(pattern, start_off, timeout, desc, strip=False):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.exists(log_path):
+            with open(log_path, "rb") as f:
+                f.seek(start_off)
+                tail = f.read()
+            if strip:
+                tail = ANSI_RE.sub(b"", tail)
+            if re.search(pattern, tail, re.S):
+                return os.path.getsize(log_path)
+        time.sleep(0.05)
+    raise SystemExit(f"top interactive timed out waiting for {desc}")
+
+# Wait for alternate screen enter + initial frame footer
+off = wait_for(rb"\x1b\[\?1049h\x1b\[\?25l.*q:quit", before_sz, 8.0, "initial live top frame")
+# Send 's' -> cycle sort pid -> sys
+sys.stdout.write("s")
+sys.stdout.flush()
+off = wait_for(rb"\[sort: sys\]", off, 5.0, "[sort: sys] after first 's'")
+# Send 's' -> cycle sort sys -> ipc
+sys.stdout.write("s")
+sys.stdout.flush()
+off = wait_for(rb"ipc", off, 5.0, "ipc sort update after second 's'")
+# Send 'r' -> force immediate full refresh showing full Processes [sort: ipc] + [refreshed]
+sys.stdout.write("r")
+sys.stdout.flush()
+off = wait_for(rb"Processes \[sort: ipc\].*\[refreshed\]", off, 5.0, "Processes [sort: ipc] & [refreshed] after 'r'")
+# Send 'q' -> quit cleanly, restore alt screen + cursor, return [ws0] / >
+sys.stdout.write("q")
+sys.stdout.flush()
+wait_for(rb"\x1b\[\?25h\x1b\[\?1049l\x1b\[0m\x1b\[36m\[ws0\]\x1b\[0m \x1b\[1;34m/\x1b\[0m \x1b\[32m>\x1b\[0m ", off, 5.0, "terminal restore & [ws0] / > prompt after 'q'")
+time.sleep(0.15)
+PY
+}
+
+# 在全屏 `top -d 500` 运行中等待 0.3s 后发送 Ctrl-C (0x03)，验证立即中断、终端主屏/光标恢复与提示符完好。
+send_top_ctrl_c() {
+    python3 - "$LOG" <<'PY'
+import os, re, sys, time
+log_path = sys.argv[1]
+before_sz = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+s = "top -d 500\n"
+for i in range(0, len(s), 5):
+    sys.stdout.write(s[i:i+5])
+    sys.stdout.flush()
+    time.sleep(0.06)
+
+deadline = time.time() + 8.0
+while time.time() < deadline:
+    if os.path.exists(log_path):
+        with open(log_path, "rb") as f:
+            f.seek(before_sz)
+            tail = f.read()
+        if re.search(rb"\x1b\[\?1049h\x1b\[\?25l.*q:quit", tail, re.S):
+            break
+    time.sleep(0.05)
+else:
+    raise SystemExit("top Ctrl-C test timed out waiting for initial live top frame")
+
+time.sleep(0.30)
+before_intr = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+t0 = time.time()
+sys.stdout.write("\x03")
+sys.stdout.flush()
+pat = rb"\^C\r?\n\x1b\[\?25h\x1b\[\?1049l\x1b\[0m\x1b\[36m\[ws0\]\x1b\[0m \x1b\[1;34m/\x1b\[0m \x1b\[31m\[130\] >\x1b\[0m "
+deadline = t0 + 3.0
+while time.time() < deadline:
+    if os.path.exists(log_path):
+        with open(log_path, "rb") as f:
+            f.seek(before_intr)
+            tail = f.read()
+        if re.search(pat, tail):
+            dt = time.time() - t0
+            print(f"[Ctrl-C:top] interrupted and restored alt-screen/cursor in {dt:.2f}s", file=sys.stderr)
+            break
+    time.sleep(0.05)
+else:
+    raise SystemExit("Ctrl-C on live top failed to emit terminal restore + [ws0] / [130] > within 3.0s")
+time.sleep(0.15)
+PY
+}
+
+# Batch UX-3: HiveBase 全局 Ctrl-] (0x1D) 热键测试：Ctrl-] l 摘要、Ctrl-] 1 切 ws1、Ctrl-] 0 切回 ws0。
+send_hotkey_ctrl_rbrack() {
+    python3 - "$LOG" <<'PY'
+import os, re, sys, time
+ANSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
+log_path = sys.argv[1]
 
 def wait_for(pattern, start_off, timeout, desc):
     deadline = time.time() + timeout
@@ -1338,46 +1448,169 @@ def wait_for(pattern, start_off, timeout, desc):
         if os.path.exists(log_path):
             with open(log_path, "rb") as f:
                 f.seek(start_off)
-                tail = f.read()
-            if re.search(pattern, tail):
+                tail = ANSI_RE.sub(b"", f.read())
+            if re.search(pattern, tail, re.S):
                 return os.path.getsize(log_path)
         time.sleep(0.05)
-    raise SystemExit(f"ui watch timed out waiting for {desc}")
+    raise SystemExit(f"Ctrl-] hotkey timed out waiting for {desc}")
 
-# Wait for initial frame
-off = wait_for(rb"keys: \[q\] quit", before_sz, 8.0, "initial watch frame")
-# Send 's' -> cycle sort pid -> sys
-sys.stdout.write("s")
+# 1. Ctrl-] + l -> prints [workspaces] live summary
+off = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+sys.stdout.write("\x1dl")
 sys.stdout.flush()
-off = wait_for(rb"\[sort: sys\]", off, 5.0, "[sort: sys] after 's'")
-# Send 'r' -> force full redraw
-sys.stdout.write("r")
+off = wait_for(rb"\[workspaces\] \*0:ws0\(FG\)", off, 5.0, "[workspaces] *0:ws0(FG)")
+time.sleep(0.10)
+
+# 2. Ctrl-] + 1 -> immediately switches foreground to ws 1
+sys.stdout.write("\x1d1")
 sys.stdout.flush()
-off = wait_for(rb"\[redrawn\]", off, 5.0, "[redrawn] after 'r'")
-# Send 'q' -> quit cleanly back to [A]sos:/>
+off = wait_for(rb"\[ws1\] /[^>\r\n]*> ", off, 8.0, "[ws1] prompt after Ctrl-] 1")
+time.sleep(0.15)
+
+# 3. Ctrl-] + 0 -> immediately switches foreground back to ws 0
+sys.stdout.write("\x1d0")
+sys.stdout.flush()
+wait_for(rb"\[ws0\] /[^>\r\n]*> ", off, 8.0, "[ws0] prompt after Ctrl-] 0")
+time.sleep(0.15)
+PY
+}
+
+# Batch UX-3: 交互式 /bin/more 分页器测试（Space 翻页到尾 + q 立即退出）。
+send_more_interactive() {
+    python3 - "$LOG" <<'PY'
+import os, re, sys, time
+ANSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
+log_path = sys.argv[1]
+
+def send_slow(s):
+    for i in range(0, len(s), 5):
+        sys.stdout.write(s[i:i+5])
+        sys.stdout.flush()
+        time.sleep(0.06)
+
+def wait_for(pattern, start_off, timeout, desc):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.exists(log_path):
+            with open(log_path, "rb") as f:
+                f.seek(start_off)
+                tail = ANSI_RE.sub(b"", f.read())
+            if re.search(pattern, tail, re.S):
+                return os.path.getsize(log_path)
+        time.sleep(0.05)
+    raise SystemExit(f"more interactive timed out waiting for {desc}")
+
+# 1. more /tmp/long30.txt -> wait for --More-- -> Space -> reaches line 30 and returns to [ws0]
+off = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+send_slow("more /tmp/long30.txt\n")
+off = wait_for(rb"--More--\(\d+%\)", off, 6.0, "--More-- prompt on long30.txt")
+sys.stdout.write(" ")
+sys.stdout.flush()
+off = wait_for(rb"line 30 payload.*\[ws0\] /[^>\r\n]*> ", off, 6.0, "line 30 + [ws0] after Space")
+time.sleep(0.15)
+
+# 2. more /tmp/long30.txt -> wait for --More-- -> q -> quits cleanly to [ws0]
+send_slow("more /tmp/long30.txt\n")
+off = wait_for(rb"--More--\(\d+%\)", off, 6.0, "--More-- prompt before quit")
 sys.stdout.write("q")
 sys.stdout.flush()
-wait_for(rb"\[A\]sos:/> ", off, 5.0, "[A]sos:/> prompt after 'q'")
+wait_for(rb"\[ws0\] /[^>\r\n]*> ", off, 6.0, "[ws0] prompt after 'q'")
+time.sleep(0.15)
+PY
+}
+
+# Batch UX-3: 交互式 /bin/edit 全屏编辑器测试（编辑保存 + 只读文件 EROFS 保护）。
+send_edit_interactive() {
+    python3 - "$LOG" <<'PY'
+import os, re, sys, time
+ANSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
+log_path = sys.argv[1]
+
+def send_slow(s):
+    for i in range(0, len(s), 4):
+        sys.stdout.write(s[i:i+4])
+        sys.stdout.flush()
+        time.sleep(0.06)
+
+def wait_for(pattern, start_off, timeout, desc, strip=False):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.exists(log_path):
+            with open(log_path, "rb") as f:
+                f.seek(start_off)
+                tail = f.read()
+            if strip:
+                tail = ANSI_RE.sub(b"", tail)
+            if re.search(pattern, tail, re.S):
+                return os.path.getsize(log_path)
+        time.sleep(0.05)
+    raise SystemExit(f"edit interactive timed out waiting for {desc}")
+
+# 1. Create /tmp/edited.txt, type "hello editor\rline two", Ctrl-S save, Ctrl-Q quit
+off = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+send_slow("edit /tmp/edited.txt\n")
+off = wait_for(rb"\x1b\[\?1049h.*edit: /tmp/edited\.txt", off, 8.0, "edit alt-screen header")
+send_slow("hello editor\rline two")
+time.sleep(0.25)
+sys.stdout.write("\x13")
+sys.stdout.flush()
+off = wait_for(rb"Saved 21 bytes", off, 6.0, "Saved 21 bytes after Ctrl-S", strip=True)
+sys.stdout.write("\x11")
+sys.stdout.flush()
+off = wait_for(rb"\x1b\[\?25h\x1b\[\?1049l\x1b\[0m.*\[ws0\]", off, 6.0, "alt-screen exit + [ws0] after Ctrl-Q")
+time.sleep(0.15)
+
+# 2. Read-only protection on /trash/ws-seed/data/seed/cfg.txt: Ctrl-S -> read-only file system -> Ctrl-Q
+send_slow("edit /trash/ws-seed/data/seed/cfg.txt\n")
+off = wait_for(rb"\x1b\[\?1049h.*seed-v1", off, 8.0, "edit read-only seed-v1 load")
+sys.stdout.write("\x13")
+sys.stdout.flush()
+off = wait_for(rb"read-only file system", off, 6.0, "read-only file system feedback after Ctrl-S", strip=True)
+sys.stdout.write("\x11")
+sys.stdout.flush()
+wait_for(rb"\x1b\[\?25h\x1b\[\?1049l\x1b\[0m.*\[ws0\]", off, 6.0, "clean exit from read-only edit")
 time.sleep(0.15)
 PY
 }
 
 inject_regression() {
+    # Batch UX-1: fresh boot dmesg + clean echo/-n + multi-column colored ls + red exit badge
+    send_cmd "echo ux1-begin" 0.1 "[ws0] / "
+    send_cmd "dmesg" 0.2 "[ws0] / "
+    send_cmd "dmesg -c" 0.2 "[ws0] / "
+    send_cmd "dmesg" 0.1 "[ws0] / "
+    send_cmd "dmesg --help" 0.1 "[ws0] / "
+    send_cmd "echo -n abc | wc -c" 0.1 "[ws0] / "
+    send_cmd 'echo "hello world" > /tmp/echo-cfg.txt' 0.1 "[ws0] / "
+    send_cmd "cat /tmp/echo-cfg.txt" 0.1 "[ws0] / "
+    send_cmd "wc -c /tmp/echo-cfg.txt" 0.1 "[ws0] / "
+    send_cmd "rm /tmp/echo-cfg.txt" 0.1 "[ws0] / "
+    send_cmd "ls /" 0.1 "[ws0] / "
+    send_cmd "ls /bin" 0.1 "[ws0] / "
+    send_cmd "ls /bin | wc -l" 0.1 "[ws0] / "
+    send_cmd "ls /bin > /tmp/ls-pipe.txt" 0.1 "[ws0] / "
+    send_cmd "wc -l /tmp/ls-pipe.txt" 0.1 "[ws0] / "
+    send_cmd "wc -c /tmp/ls-pipe.txt" 0.1 "[ws0] / "
+    send_cmd "rm /tmp/ls-pipe.txt" 0.1 "[ws0] / "
+    send_cmd "ls -1 /bin | wc -l" 0.1 "[ws0] / "
+    send_cmd "test 1 = 2" 0.1 "[ws0] / "
+    send_cmd "echo ux1-badge-recovered" 0.1 "[ws0] / "
+    send_cmd "echo ux1-end" 0.1 "[ws0] / "
     send_cmd "echo sos-ready" 0.1
     send_cmd 'echo boot-a-$INIT' 0.1
     send_cmd 'export INIT=changed' 0.1
-    send_cmd "cd data/" 0.1 "[A]sos:/data> "
-    send_cmd "pwd" 0.1 "[A]sos:/data> "
-    send_cmd "cd .." 0.1 "[A]sos:/> "
-    send_cmd "pwd" 0.1 "[A]sos:/> "
-    send_cmd "ls data/" 0.1 "[A]sos:/> "
-    send_cmd "test -d data/" 0.1 "[A]sos:/> "
+    send_cmd "cd data/" 0.1 "[ws0] /data "
+    send_cmd "pwd" 0.1 "[ws0] /data "
+    send_cmd "cd .." 0.1 "[ws0] / "
+    send_cmd "pwd" 0.1 "[ws0] / "
+    send_cmd "ls data/" 0.1 "[ws0] / "
+    send_cmd "test -d data/ && echo test-data-dir-ok" 0.1 "[ws0] / "
     send_cmd "ps" 0.1
     send_cmd "ps ipc" 0.1
     send_cmd "call blk size 0" 0.1
     send_cmd "call reg look vfs" 0.1
     send_cmd "alias blocks blk size" 0.1
-    send_cmd "/disk/calls.sos" 0.1 "[A]sos:/> "
+    send_cmd "/disk/calls.sos" 0.1 "[ws0] / "
     send_cmd "blocks vfs" 0.1
     send_cmd "write /bin/echo tamper" 0.1
     send_cmd "write /data/draft.txt uncommitted" 0.1
@@ -1411,22 +1644,22 @@ inject_regression() {
     send_cmd "run /disk/demo.wasm" 0.1
     send_cmd "/disk/sdk.elf && echo sdk-elf-returned" 0.1
     send_cmd "/disk/sdk.wasm && echo sdk-wasm-returned" 0.1
-    send_cmd "/disk/context.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/utils.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/echo.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/wc.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/packages.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/graphs.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/spaces-a.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/readers.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/textops.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/fileutils.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/status.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/capture.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/stdin.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/fileop.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/caps-s2.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/runtime-24a.sos" 0.1 "[A]sos:/> "
+    send_cmd "/disk/context.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/utils.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/echo.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/wc.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/packages.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/graphs.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/spaces-a.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/readers.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/textops.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/fileutils.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/status.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/capture.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/stdin.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/fileop.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/caps-s2.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/runtime-24a.sos" 0.1 "[ws0] / "
     send_cmd "write /tmp/echo invalid-image" 0.1
     send_cmd "export PATH=/tmp:/disk:/bin" 0.1
     send_cmd "cat plain-arg" 0.1
@@ -1436,200 +1669,265 @@ inject_regression() {
     send_cmd "/disk/pie_demo.elf abs-pie" 0.1
     send_cmd "cd /disk" 0.1
     send_cmd "./demo.wasm" 0.1
-    send_cmd '/disk/flow.sos || echo script-failed' 0.1 "[A]sos:/> "
+    send_cmd '/disk/flow.sos || echo script-failed' 0.1 "[ws0] / "
     send_cmd 'echo session-$CHILD' 0.1
     send_cmd "cd /" 0.1
     send_cmd "export PATH=/bin" 0.1
     send_cmd "netstat" 0.1
     send_cmd "run net" 0.1
     send_cmd "run crash" 0.1
-    send_cmd "ws list" 0.1 "[A]sos:/> "
+    send_cmd "ws list" 0.1 "[ws0] / "
     send_cmd "ws create --compute" 0.2
-    send_cmd "ws switch 2 || echo switch-compute-denied" 0.1 "[A]sos:/> "
+    send_cmd "ws switch 2 || echo switch-compute-denied" 0.1 "[ws0] / "
     send_cmd "ws status 2" 0.1
     send_cmd "ws send 2 ping4" 0.4
     send_cmd "ws recv" 0.1
     send_cmd "ws grow 2 2" 0.1
     send_cmd "ws shrink 2 1" 0.1
     send_cmd "ws destroy 2" 0.1
-    send_cmd "ws create" 0.2 "[A]sos:/> "
-    send_cmd "ws send 1 wsA-to-wsB" 0.1 "[A]sos:/> "
-    send_cmd "ws switch 1" 0.1 "[B]sos:/tmp> "
-    send_cmd "ws recv" 0.1 "[B]sos:/tmp> "
-    send_cmd "ws switch 0" 0.1 "[A]sos:/> "
-    send_cmd "/disk/frame-a.sos" 0.1 "[A]sos:/> "
-    send_cmd "caps grant-pkg-safe vault 30000" 0.1 "[A]sos:/> "
-    send_cmd "ws switch 1" 0.1 "[B]sos:/tmp> "
-    send_cmd "/disk/frame-b.sos" 0.1 "[B]sos:/tmp> "
-    send_cmd 'cmp /pkg/sum /disk/checksum.wasm' 0.1 "[B]sos:/tmp> "
-    send_cmd '/pkg/sum' 0.1 "[B]sos:/tmp> "
-    send_cmd 'run /pkg/count -c /disk/frame.bin' 0.1 "[B]sos:/tmp> "
-    send_cmd "/disk/spaces-b.sos" 0.1 "[B]sos:/tmp> "
-    send_cmd "/disk/pkg-ws1.sos" 0.1 "[B]sos:/tmp> "
+    send_cmd "ws create" 0.2 "[ws0] / "
+    send_cmd "ws send 1 wsA-to-wsB" 0.1 "[ws0] / "
+    send_cmd "ws switch 1" 0.1 "[ws1] /tmp "
+    send_cmd "ws recv" 0.1 "[ws1] /tmp "
+    send_cmd "ws switch 0" 0.1 "[ws0] / "
+    send_cmd "/disk/frame-a.sos" 0.1 "[ws0] / "
+    send_cmd "caps grant-pkg-safe vault 30000" 0.1 "[ws0] / "
+    send_cmd "ws switch 1" 0.1 "[ws1] /tmp "
+    send_cmd "/disk/frame-b.sos" 0.1 "[ws1] /tmp "
+    send_cmd 'cmp /pkg/sum /disk/checksum.wasm && echo b-wasm-ok' 0.1 "[ws1] /tmp "
+    send_cmd '/pkg/sum' 0.1 "[ws1] /tmp "
+    send_cmd 'run /pkg/count -c /disk/frame.bin' 0.1 "[ws1] /tmp "
+    send_cmd "/disk/spaces-b.sos" 0.1 "[ws1] /tmp "
+    send_cmd "/disk/pkg-ws1.sos" 0.1 "[ws1] /tmp "
     # Pre-seed ws 1 main branch for Round 2B-2 live cross-VM sync before save-b snapshots main/keep
-    send_cmd "mkdir /data/cache" 0.1 "[B]sos:/tmp> "
-    send_cmd "write /data/from-ws1.txt live-ws1-to-ws0" 0.1 "[B]sos:/tmp> "
-    send_cmd "write /data/cache/local-ws1.tmp never-sync" 0.1 "[B]sos:/tmp> "
-    send_cmd "lore sync mark /data/cache local-only" 0.1 "[B]sos:/tmp> "
-    send_cmd "lore commit" 0.1 "[B]sos:/tmp> "
-    send_cmd "/disk/save-b.sos" 0.1 "[B]sos:/tmp> "
+    send_cmd "mkdir /data/cache" 0.1 "[ws1] /tmp "
+    send_cmd "write /data/from-ws1.txt live-ws1-to-ws0" 0.1 "[ws1] /tmp "
+    send_cmd "write /data/cache/local-ws1.tmp never-sync" 0.1 "[ws1] /tmp "
+    send_cmd "lore sync mark /data/cache local-only" 0.1 "[ws1] /tmp "
+    send_cmd "lore commit" 0.1 "[ws1] /tmp "
+    send_cmd "/disk/save-b.sos" 0.1 "[ws1] /tmp "
     send_cmd 'echo boot-b-$INIT' 0.1
-    send_cmd "ws switch 0" 0.1 "[A]sos:/> "
-    send_cmd "cmp /pkg/sum /disk/checksum.elf" 0.1 "[A]sos:/> "
-    send_cmd "/disk/spaces-back.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/frame-back.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/pkg-p2p4.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/ws-lifecycle.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/sync-d2d3.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/ui-wasi.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/save-a.sos" 0.1 "[A]sos:/> "
+    send_cmd "ws switch 0" 0.1 "[ws0] / "
+    send_cmd "cmp /pkg/sum /disk/checksum.elf && echo a-elf-ok" 0.1 "[ws0] / "
+    send_cmd "/disk/spaces-back.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/frame-back.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/pkg-p2p4.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/ws-lifecycle.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/sync-d2d3.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/top-wasi.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/save-a.sos" 0.1 "[ws0] / "
     send_cmd 'echo resumed-a-$INIT' 0.1
     # Phase 2.1a W4: Background Non-Daemon Freeze / Thaw / Daemon 端到端验收
-    send_cmd "echo w4-begin" 0.1 "[A]sos:/> "
-    send_cmd "ws freeze 0 || echo freeze-fg-denied" 0.1 "[A]sos:/> "
-    send_cmd "ws status 1" 0.1 "[A]sos:/> "
-    send_cmd "ws list" 0.1 "[A]sos:/> "
-    send_cmd "ws chan 0" 0.1 "[A]sos:/> "
-    send_cmd "ws chan 1" 0.1 "[A]sos:/> "
-    send_cmd "sleep 5" 0.1 "[A]sos:/> "
-    send_cmd "echo w4-check" 0.1 "[A]sos:/> "
-    send_cmd "ls /tmp" 0.1 "[A]sos:/> "
-    send_cmd "ws chan 0" 0.1 "[A]sos:/> "
-    send_cmd "ws chan 1" 0.1 "[A]sos:/> "
-    send_cmd "ws switch 1" 0.1 "[B]sos:/tmp> "
-    send_cmd "ws status 1" 0.1 "[B]sos:/tmp> "
-    send_cmd "ws status 0" 0.1 "[B]sos:/tmp> "
-    send_cmd "ws daemon 1 on" 0.1 "[B]sos:/tmp> "
-    send_cmd "ws switch 0" 0.1 "[A]sos:/> "
-    send_cmd "ws status 1" 0.1 "[A]sos:/> "
-    send_cmd "ws daemon 1 off" 0.1 "[A]sos:/> "
-    send_cmd "ws freeze 1" 0.1 "[A]sos:/> "
-    send_cmd "ws status 1" 0.1 "[A]sos:/> "
-    send_cmd "ws create --compute" 0.2 "[A]sos:/> "
-    send_cmd "ws send 2 ping4" 0.3 "[A]sos:/> "
-    send_cmd "ws recv" 0.1 "[A]sos:/> "
-    send_cmd "ws freeze 2" 0.1 "[A]sos:/> "
-    send_cmd "ws status 2" 0.1 "[A]sos:/> "
-    send_cmd "ws chan 2" 0.1 "[A]sos:/> "
-    send_cmd "ws send 2 held5" 0.1 "[A]sos:/> "
-    send_cmd "sleep 5" 0.1 "[A]sos:/> "
-    send_cmd "ws recv" 0.1 "[A]sos:/> "
-    send_cmd "ws chan 2" 0.1 "[A]sos:/> "
-    send_cmd "ws thaw 2" 0.2 "[A]sos:/> "
-    send_cmd "ws status 2" 0.1 "[A]sos:/> "
-    send_cmd "ws recv" 0.1 "[A]sos:/> "
-    send_cmd "ws send 2 thaw1" 0.3 "[A]sos:/> "
-    send_cmd "ws recv" 0.1 "[A]sos:/> "
-    send_cmd "ws destroy 2" 0.1 "[A]sos:/> "
-    send_cmd "echo w4-end" 0.1 "[A]sos:/> "
+    send_cmd "echo w4-begin" 0.1 "[ws0] / "
+    send_cmd "ws freeze 0 || echo freeze-fg-denied" 0.1 "[ws0] / "
+    send_cmd "ws status 1" 0.1 "[ws0] / "
+    send_cmd "ws list" 0.1 "[ws0] / "
+    send_cmd "ws chan 0" 0.1 "[ws0] / "
+    send_cmd "ws chan 1" 0.1 "[ws0] / "
+    send_cmd "sleep 5" 0.1 "[ws0] / "
+    send_cmd "echo w4-check" 0.1 "[ws0] / "
+    send_cmd "ls /tmp" 0.1 "[ws0] / "
+    send_cmd "ws chan 0" 0.1 "[ws0] / "
+    send_cmd "ws chan 1" 0.1 "[ws0] / "
+    send_cmd "ws switch 1" 0.1 "[ws1] /tmp "
+    send_cmd "ws status 1" 0.1 "[ws1] /tmp "
+    send_cmd "ws status 0" 0.1 "[ws1] /tmp "
+    send_cmd "ws daemon 1 on" 0.1 "[ws1] /tmp "
+    send_cmd "ws switch 0" 0.1 "[ws0] / "
+    send_cmd "ws status 1" 0.1 "[ws0] / "
+    send_cmd "ws daemon 1 off" 0.1 "[ws0] / "
+    send_cmd "ws freeze 1" 0.1 "[ws0] / "
+    send_cmd "ws status 1" 0.1 "[ws0] / "
+    send_cmd "ws create --compute" 0.2 "[ws0] / "
+    send_cmd "ws send 2 ping4" 0.3 "[ws0] / "
+    send_cmd "ws recv" 0.1 "[ws0] / "
+    send_cmd "ws freeze 2" 0.1 "[ws0] / "
+    send_cmd "ws status 2" 0.1 "[ws0] / "
+    send_cmd "ws chan 2" 0.1 "[ws0] / "
+    send_cmd "ws send 2 held5" 0.1 "[ws0] / "
+    send_cmd "sleep 5" 0.1 "[ws0] / "
+    send_cmd "ws recv" 0.1 "[ws0] / "
+    send_cmd "ws chan 2" 0.1 "[ws0] / "
+    send_cmd "ws thaw 2" 0.2 "[ws0] / "
+    send_cmd "ws status 2" 0.1 "[ws0] / "
+    send_cmd "ws recv" 0.1 "[ws0] / "
+    send_cmd "ws send 2 thaw1" 0.3 "[ws0] / "
+    send_cmd "ws recv" 0.1 "[ws0] / "
+    send_cmd "ws destroy 2" 0.1 "[ws0] / "
+    send_cmd "echo w4-end" 0.1 "[ws0] / "
     # First-class interactive ws 2 + daemon prompt redraw + unified 80-col CLI help E2E
-    send_cmd "echo ws-cli-begin" 0.1 "[A]sos:/> "
-    send_cmd "help" 0.1 "[A]sos:/> "
-    send_cmd "ws --help && lore --help && caps --help && ui --help && ps --help && pkg --help && run --help && echo all-helps-ok" 0.2 "[A]sos:/> "
-    send_cmd "ws create" 0.3 "[A]sos:/> "
-    send_cmd "ws list" 0.1 "[A]sos:/> "
-    send_cmd "ws switch 2" 0.2 "[C]sos:/> "
-    send_cmd "ls" 0.1 "[C]sos:/> "
-    send_cmd "ls /disk || echo ws2-no-disk-ok" 0.1 "[C]sos:/> "
-    send_cmd "write /data/ws2.txt hello-from-ws2" 0.1 "[C]sos:/> "
-    send_cmd "cat /data/ws2.txt" 0.1 "[C]sos:/> "
-    send_cmd "lore commit" 0.2 "[C]sos:/> "
-    send_cmd "blktest" 0.2 "[C]sos:/> "
-    send_cmd "ws switch 0" 0.2 "[A]sos:/> "
-    send_cmd "ws status 2" 0.1 "[A]sos:/> "
-    send_cmd "ws daemon 0 on" 0.1 "[A]sos:/> "
-    send_cmd "ws switch 1" 0.2 "[B]sos:/tmp> "
-    send_cmd "ws status 0" 0.1 "[B]sos:/tmp> "
-    send_cmd "ws switch 0" 0.2 "[A]sos:/> "
-    send_cmd "echo daemon-redraw-ok" 0.1 "[A]sos:/> "
-    send_cmd "ws daemon 0 off" 0.1 "[A]sos:/> "
-    send_cmd "ws destroy 2" 0.2 "[A]sos:/> "
-    send_cmd "ws status 2 || echo ws2-reclaimed-ok" 0.1 "[A]sos:/> "
-    send_cmd "echo ws-cli-end" 0.1 "[A]sos:/> "
+    send_cmd "echo ws-cli-begin" 0.1 "[ws0] / "
+    send_cmd "help" 0.1 "[ws0] / "
+    send_cmd "ws --help && lore --help && caps --help && top --help && ps --help && pkg --help && run --help && dmesg --help && echo all-helps-ok" 0.2 "[ws0] / "
+    send_cmd "ws create" 0.3 "[ws0] / "
+    send_cmd "ws list" 0.1 "[ws0] / "
+    send_cmd "ws switch 2" 0.2 "[ws2] / "
+    send_cmd "ls" 0.1 "[ws2] / "
+    send_cmd "ls /disk || echo ws2-no-disk-ok" 0.1 "[ws2] / "
+    send_cmd "df" 0.1 "[ws2] / "
+    send_cmd "write /data/ws2.txt hello-from-ws2" 0.1 "[ws2] / "
+    send_cmd "cat /data/ws2.txt" 0.1 "[ws2] / "
+    send_cmd "lore commit" 0.2 "[ws2] / "
+    send_cmd "blktest" 0.2 "[ws2] / "
+    send_cmd "ws switch 0" 0.2 "[ws0] / "
+    send_cmd "ws status 2" 0.1 "[ws0] / "
+    send_cmd "ws daemon 0 on" 0.1 "[ws0] / "
+    send_cmd "ws switch 1" 0.2 "[ws1] /tmp "
+    send_cmd "ws status 0" 0.1 "[ws1] /tmp "
+    send_cmd "ws switch 0" 0.2 "[ws0] / "
+    send_cmd "echo daemon-redraw-ok" 0.1 "[ws0] / "
+    send_cmd "ws daemon 0 off" 0.1 "[ws0] / "
+    send_cmd "ws destroy 2" 0.2 "[ws0] / "
+    send_cmd "ws status 2 || echo ws2-reclaimed-ok" 0.1 "[ws0] / "
+    send_cmd "echo ws-cli-end" 0.1 "[ws0] / "
     # Round 1 High-Impact Interactive UX Polish E2E:
     # 16 KiB stdout pipe, quoted args, unified -h/--help, per-ws VCon + ws logs, global Ctrl-C
-    send_cmd "echo ux-r1-begin" 0.1 "[A]sos:/> "
-    send_cmd "ls -l /bin | wc -l" 0.1 "[A]sos:/> "
-    send_cmd "ui snapshot | wc -l" 0.1 "[A]sos:/> "
-    send_cmd 'write /tmp/quoted.txt "hello   world"' 0.1 "[A]sos:/> "
-    send_cmd 'grep "hello   world" /tmp/quoted.txt' 0.1 "[A]sos:/> "
-    send_cmd 'echo "hello   world"' 0.1 "[A]sos:/> "
-    send_cmd "echo 'a | b'" 0.1 "[A]sos:/> "
-    send_cmd 'test -z "" && echo empty-quote-ok' 0.1 "[A]sos:/> "
-    send_cmd 'echo "unclosed' 0.1 "[A]sos:/> "
-    send_cmd "rm /tmp/quoted.txt" 0.1 "[A]sos:/> "
-    send_cmd "ls --help && grep --help && wc --help && cat --help && echo --help && pwd --help && echo file-helps-ok" 0.2 "[A]sos:/> "
-    send_cmd "ws daemon 1 on" 0.1 "[A]sos:/> "
-    send_cmd "ws switch 1" 0.2 "[B]sos:/tmp> "
-    send_cmd "ws switch 0 && echo bg-from-ws1" 0.2 "[A]sos:/> "
-    send_cmd "sleep 1" 0.1 "[A]sos:/> "
-    send_cmd "echo fg-clean-marker" 0.1 "[A]sos:/> "
-    send_cmd "ws logs 1" 0.1 "[A]sos:/> "
-    send_cmd "ws logs 1 --clear" 0.1 "[A]sos:/> "
-    send_cmd "ws logs 1" 0.1 "[A]sos:/> "
-    send_cmd "ws switch 1" 0.2 "[B]sos:/tmp> "
-    send_cmd "ws switch 0 && echo bg-flush-ws1" 0.2 "[A]sos:/> "
-    send_cmd "sleep 1" 0.1 "[A]sos:/> "
-    send_cmd "ws switch 1" 0.2 "[B]sos:/tmp> "
-    send_cmd "ws switch 0" 0.2 "[A]sos:/> "
-    send_cmd "ws daemon 1 off" 0.1 "[A]sos:/> "
-    send_cmd "ws freeze 1" 0.1 "[A]sos:/> "
+    send_cmd "echo ux-r1-begin" 0.1 "[ws0] / "
+    send_cmd "ls -l /bin | wc -l" 0.1 "[ws0] / "
+    send_cmd "top -b | wc -l" 0.1 "[ws0] / "
+    send_cmd 'write /tmp/quoted.txt "hello   world"' 0.1 "[ws0] / "
+    send_cmd "wc -c /tmp/quoted.txt" 0.1 "[ws0] / "
+    send_cmd 'grep "hello   world" /tmp/quoted.txt' 0.1 "[ws0] / "
+    send_cmd 'echo "hello   world"' 0.1 "[ws0] / "
+    send_cmd "echo 'a | b'" 0.1 "[ws0] / "
+    send_cmd 'test -z "" && echo empty-quote-ok' 0.1 "[ws0] / "
+    send_cmd 'echo "unclosed' 0.1 "[ws0] / "
+    send_cmd "rm /tmp/quoted.txt" 0.1 "[ws0] / "
+    send_cmd "ls --help && grep --help && wc --help && cat --help && echo --help && pwd --help && echo file-helps-ok" 0.2 "[ws0] / "
+    send_cmd "ws daemon 1 on" 0.1 "[ws0] / "
+    send_cmd "ws switch 1" 0.2 "[ws1] /tmp "
+    send_cmd "ws switch 0 && echo bg-from-ws1" 0.2 "[ws0] / "
+    send_cmd "sleep 1" 0.1 "[ws0] / "
+    send_cmd "echo fg-clean-marker" 0.1 "[ws0] / "
+    send_cmd "ws logs 1" 0.1 "[ws0] / "
+    send_cmd "ws logs 1 --clear" 0.1 "[ws0] / "
+    send_cmd "ws logs 1" 0.1 "[ws0] / "
+    send_cmd "ws switch 1" 0.2 "[ws1] /tmp "
+    send_cmd "ws switch 0 && echo bg-flush-ws1" 0.2 "[ws0] / "
+    send_cmd "sleep 1" 0.1 "[ws0] / "
+    send_cmd "ws switch 1" 0.2 "[ws1] /tmp "
+    send_cmd "ws switch 0" 0.2 "[ws0] / "
+    send_cmd "ws daemon 1 off" 0.1 "[ws0] / "
+    send_cmd "ws freeze 1" 0.1 "[ws0] / "
     send_ctrl_c prompt "echo prompt-abort-nope"
     send_ctrl_c child "sleep 30"
-    send_cmd "ps" 0.1 "[A]sos:/> "
-    send_cmd "echo after-ctrl-c-ok" 0.1 "[A]sos:/> "
-    send_cmd "echo ux-r1-end" 0.1 "[A]sos:/> "
-    # Round 2A: Shell Essentials ($?/$VAR, history, 4-stage pipeline, >>, ;) & Interactive ui watch
-    send_cmd "echo r2a-begin" 0.1 "[A]sos:/> "
-    send_cmd 'export TAG=scriptos ; echo "$TAG" $?' 0.1 "[A]sos:/> "
-    send_cmd "echo '\$TAG \$?'" 0.1 "[A]sos:/> "
-    send_cmd "history" 0.1 "[A]sos:/> "
-    send_cmd "history -c" 0.1 "[A]sos:/> "
-    send_cmd "cat /disk/textops.txt | grep a | sort | uniq" 0.1 "[A]sos:/> "
-    send_cmd "echo first > /tmp/append.txt ; echo second >> /tmp/append.txt ; wc -l /tmp/append.txt" 0.1 "[A]sos:/> "
-    send_cmd "test -f /tmp/no-such-file ; echo after-semi \$?" 0.1 "[A]sos:/> "
-    send_ui_watch
-    send_cmd "echo ui-watch-exit \$?" 0.1 "[A]sos:/> "
-    send_cmd "rm /tmp/append.txt ; unset TAG" 0.1 "[A]sos:/> "
-    send_cmd "echo r2a-end" 0.1 "[A]sos:/> "
+    send_cmd "ps" 0.1 "[ws0] / "
+    send_cmd "echo after-ctrl-c-ok" 0.1 "[ws0] / "
+    send_cmd "echo ux-r1-end" 0.1 "[ws0] / "
+    # Round 2A: Shell Essentials ($?/$VAR, history, 4-stage pipeline, >>, ;) & Interactive /bin/top
+    send_cmd "echo r2a-begin" 0.1 "[ws0] / "
+    send_cmd 'export TAG=scriptos ; echo "$TAG" $?' 0.1 "[ws0] / "
+    send_cmd "echo '\$TAG \$?'" 0.1 "[ws0] / "
+    send_cmd "history" 0.1 "[ws0] / "
+    send_cmd "history -c" 0.1 "[ws0] / "
+    send_cmd "cat /disk/textops.txt | grep a | sort | uniq" 0.1 "[ws0] / "
+    send_cmd "echo first > /tmp/append.txt ; echo second >> /tmp/append.txt ; wc -l /tmp/append.txt" 0.1 "[ws0] / "
+    send_cmd "test -f /tmp/no-such-file ; echo after-semi \$?" 0.1 "[ws0] / "
+    send_top_interactive
+    send_cmd "echo top-exit \$?" 0.1 "[ws0] / "
+    send_top_ctrl_c
+    send_cmd "echo top-ctrlc-exit \$?" 0.1 "[ws0] / "
+    send_cmd "ps" 0.1 "[ws0] / "
+    send_cmd "rm /tmp/append.txt ; unset TAG" 0.1 "[ws0] / "
+    send_cmd "echo r2a-end" 0.1 "[ws0] / "
     # Round 2B-2: Live Two-VM ws 1 -> ws 0 32B Mailbox Incremental CAS Sync
-    send_cmd "echo r2b2-begin" 0.1 "[A]sos:/> "
-    send_cmd "ws switch 1" 0.2 "[B]sos:/tmp> "
-    send_cmd "cp /disk/serve-ws1.sos /tmp/serve.sos" 0.1 "[B]sos:/tmp> "
-    send_cmd "/tmp/serve.sos" 0.2 "[A]sos:/> "
-    send_cmd "lore sync pull-ws 1 shadow/ws1" 0.2 "[A]sos:/> "
-    send_cmd "cat /shadow/ws1/data/from-ws1.txt" 0.1 "[A]sos:/> "
-    send_cmd "test -f /shadow/ws1/data/cache/local-ws1.tmp" 0.1 "[A]sos:/> "
-    send_cmd "write /shadow/ws1/data/deny.txt no || echo ws1-shadow-ro" 0.2 "[A]sos:/> "
-    send_cmd "ws logs 1" 0.1 "[A]sos:/> "
-    send_cmd "ws daemon 1 off" 0.1 "[A]sos:/> "
-    send_cmd "ws freeze 1" 0.1 "[A]sos:/> "
-    send_cmd "echo r2b2-end" 0.1 "[A]sos:/> "
+    send_cmd "echo r2b2-begin" 0.1 "[ws0] / "
+    send_cmd "ws switch 1" 0.2 "[ws1] /tmp "
+    send_cmd "cp /disk/serve-ws1.sos /tmp/serve.sos" 0.1 "[ws1] /tmp "
+    send_cmd "/tmp/serve.sos" 0.2 "[ws0] / "
+    send_cmd "lore sync pull-ws 1 shadow/ws1" 0.2 "[ws0] / "
+    send_cmd "cat /shadow/ws1/data/from-ws1.txt" 0.1 "[ws0] / "
+    send_cmd "test -f /shadow/ws1/data/cache/local-ws1.tmp || echo ws1-local-excluded" 0.1 "[ws0] / "
+    send_cmd "write /shadow/ws1/data/deny.txt no || echo ws1-shadow-ro" 0.2 "[ws0] / "
+    send_cmd "ws logs 1" 0.1 "[ws0] / "
+    send_cmd "ws daemon 1 off" 0.1 "[ws0] / "
+    send_cmd "ws freeze 1" 0.1 "[ws0] / "
+    send_cmd "echo r2b2-end" 0.1 "[ws0] / "
     # Round 2B-1 (pre-reboot): S2 Policy & Custom CAP Template Cold-Reboot Persistence
-    send_cmd "echo r2b1-begin" 0.1 "[A]sos:/> "
-    send_cmd "cp /disk/persist-t.cap /tmp/persist-t.cap" 0.1 "[A]sos:/> "
-    send_cmd "caps template load /tmp/persist-t.cap" 0.1 "[A]sos:/> "
-    send_cmd "caps system set-max-safe-ttl 25000" 0.1 "[A]sos:/> "
-    send_cmd "caps system set-experimental on" 0.1 "[A]sos:/> "
-    send_cmd "echo r2b1-end" 0.1 "[A]sos:/> "
+    send_cmd "echo r2b1-begin" 0.1 "[ws0] / "
+    send_cmd "cp /disk/persist-t.cap /tmp/persist-t.cap" 0.1 "[ws0] / "
+    send_cmd "caps template load /tmp/persist-t.cap" 0.1 "[ws0] / "
+    send_cmd "caps system set-max-safe-ttl 25000" 0.1 "[ws0] / "
+    send_cmd "caps system set-experimental on" 0.1 "[ws0] / "
+    send_cmd "echo r2b1-end" 0.1 "[ws0] / "
+    # Batch UX-2: df / which / free / uptime / uname, cd / cd -, alias / unalias & /disk/.history persistence
+    send_cmd "echo ux2-begin" 0.1 "[ws0] / "
+    send_cmd "df" 0.1 "[ws0] / "
+    send_cmd "df | grep /pkg" 0.1 "[ws0] / "
+    send_cmd "df --help" 0.1 "[ws0] / "
+    send_cmd 'which cd ls sum @3/community/sum /pkg/@2/sum nope || echo which-exit-$?' 0.1 "[ws0] / "
+    send_cmd "which cd ls sum @3/community/sum && echo which-ok" 0.1 "[ws0] / "
+    send_cmd "which --help" 0.1 "[ws0] / "
+    send_cmd "free" 0.1 "[ws0] / "
+    send_cmd "free | wc -l" 0.1 "[ws0] / "
+    send_cmd "free --help" 0.1 "[ws0] / "
+    send_cmd "uptime" 0.1 "[ws0] / "
+    send_cmd "uptime | wc -l" 0.1 "[ws0] / "
+    send_cmd "uptime --help" 0.1 "[ws0] / "
+    send_cmd "uname" 0.1 "[ws0] / "
+    send_cmd "uname -s" 0.1 "[ws0] / "
+    send_cmd "uname -r" 0.1 "[ws0] / "
+    send_cmd "uname -m" 0.1 "[ws0] / "
+    send_cmd "uname -a" 0.1 "[ws0] / "
+    send_cmd "uname -z || echo uname-bad-flag" 0.1 "[ws0] / "
+    send_cmd "uname --help" 0.1 "[ws0] / "
+    send_cmd "cd" 0.1 "[ws0] /data "
+    send_cmd "pwd" 0.1 "[ws0] /data "
+    send_cmd "cd /tmp" 0.1 "[ws0] /tmp "
+    send_cmd "cd -" 0.1 "[ws0] /data "
+    send_cmd "pwd" 0.1 "[ws0] /data "
+    send_cmd "cd /" 0.1 "[ws0] / "
+    send_cmd "alias" 0.1 "[ws0] / "
+    send_cmd "alias bsize blk size" 0.1 "[ws0] / "
+    send_cmd "alias" 0.1 "[ws0] / "
+    send_cmd "bsize 0" 0.1 "[ws0] / "
+    send_cmd "unalias bsize" 0.1 "[ws0] / "
+    send_cmd "unalias nope || echo unalias-miss-ok" 0.1 "[ws0] / "
+    send_cmd "unalias -a" 0.1 "[ws0] / "
+    send_cmd "alias" 0.1 "[ws0] / "
+    send_cmd "echo hist-persist-marker" 0.1 "[ws0] / "
+    send_cmd "history -w" 0.1 "[ws0] / "
+    send_cmd "echo ux2-end" 0.1 "[ws0] / "
+    # Batch UX-3: Workspace naming, Ctrl-] global hotkeys, /bin/more pager & /bin/edit full-screen editor
+    send_cmd "echo ux3-begin" 0.1 "[ws0] / "
+    send_cmd "ws create dev" 0.3 "[ws0] / "
+    send_cmd "ws list" 0.1 "[ws0] / "
+    send_cmd "ws switch dev" 0.2 "[dev] / "
+    send_cmd "ws rename dev lab" 0.1 "[lab] / "
+    send_cmd "ws switch 0" 0.2 "[ws0] / "
+    send_cmd "ws destroy lab" 0.2 "[ws0] / "
+    send_hotkey_ctrl_rbrack
+    send_cmd "more --help" 0.1 "[ws0] / "
+    send_cmd "ls /bin | more | wc -l" 0.1 "[ws0] / "
+    send_cmd "cp /disk/long30.txt /tmp/long30.txt" 0.1 "[ws0] / "
+    send_more_interactive
+    send_cmd "rm /tmp/long30.txt" 0.1 "[ws0] / "
+    send_cmd "edit --help" 0.1 "[ws0] / "
+    send_edit_interactive
+    send_cmd "cat /tmp/edited.txt" 0.1 "[ws0] / "
+    send_cmd "rm /tmp/edited.txt" 0.1 "[ws0] / "
+    send_cmd "echo ux3-end" 0.1 "[ws0] / "
     send_cmd "exit" 0.2
 }
 
 inject_recovery() {
-    send_cmd "/disk/read-a.sos" 0.1 "[A]sos:/> "
-    send_cmd "ws send 1 wake" 0.1 "[A]sos:/> "
-    send_cmd "ws switch 1" 0.1 "[B]sos:/tmp> "
-    send_cmd "/disk/read-b.sos" 0.1 "[B]sos:/tmp> "
-    send_cmd "ws switch 0" 0.1 "[A]sos:/> "
-    send_cmd "cat /disk/slot.txt" 0.1 "[A]sos:/> "
-    send_cmd "cat /data/reboot.txt" 0.1 "[A]sos:/> "
-    send_cmd "/disk/trash-reboot.sos" 0.1 "[A]sos:/> "
-    send_cmd "/disk/sync-reboot.sos" 0.1 "[A]sos:/> "
-    send_cmd "echo r2b1-reboot-begin" 0.1 "[A]sos:/> "
-    send_cmd "caps system status" 0.1 "[A]sos:/> "
-    send_cmd "caps template list" 0.1 "[A]sos:/> "
-    send_cmd "call blk xdbg 1" 0.1 "[A]sos:/> "
-    send_cmd "echo r2b1-reboot-end" 0.1 "[A]sos:/> "
+    send_cmd "/disk/read-a.sos" 0.1 "[ws0] / "
+    send_cmd "ws send 1 wake" 0.1 "[ws0] / "
+    send_cmd "ws switch 1" 0.1 "[ws1] /tmp "
+    send_cmd "/disk/read-b.sos" 0.1 "[ws1] /tmp "
+    send_cmd "ws switch 0" 0.1 "[ws0] / "
+    send_cmd "cat /disk/slot.txt" 0.1 "[ws0] / "
+    send_cmd "cat /data/reboot.txt" 0.1 "[ws0] / "
+    send_cmd "/disk/trash-reboot.sos" 0.1 "[ws0] / "
+    send_cmd "/disk/sync-reboot.sos" 0.1 "[ws0] / "
+    send_cmd "echo r2b1-reboot-begin" 0.1 "[ws0] / "
+    send_cmd "caps system status" 0.1 "[ws0] / "
+    send_cmd "caps template list" 0.1 "[ws0] / "
+    send_cmd "call blk xdbg 1" 0.1 "[ws0] / "
+    send_cmd "echo r2b1-reboot-end" 0.1 "[ws0] / "
+    send_cmd "echo ux2-reboot-begin" 0.1 "[ws0] / "
+    send_cmd "history" 0.1 "[ws0] / "
+    send_cmd "echo ux2-reboot-end" 0.1 "[ws0] / "
     send_cmd "exit" 0.1
 }
 
@@ -1645,7 +1943,7 @@ os.kill(int(sys.argv[1]), signal.SIGTERM)
 PYTIME
     WATCHDOG_PID=$!
     (
-        until grep -qF '[A]sos:/>' "$LOG"; do
+        until grep -qE '\[ws0\].*>' "$LOG"; do
             kill -0 "$QEMU_PID" 2>/dev/null || exit 1
             sleep 0.25
         done
@@ -1676,12 +1974,15 @@ assert_log() {
     fi
 }
 
-# 按前台命令截取输出区间，避免输入回显或另一条命令的输出误通过。
+# 按前台命令截取输出区间（先剥离 ANSI 颜色码），避免输入回显或另一条命令的输出误通过。
 assert_command_output() {
     if ! awk -v cmd="$1" -v expected="$2" -v mode="${3:-}" '
         BEGIN { active = (cmd == "") }
-        { sub(/\r$/, "") }
-        sub(/^.*\[[A-H]\]sos:\/[^>]*> /, "") { active = ($0 == cmd); next }
+        {
+            gsub(/\r/, "")
+            gsub(/\033\[[0-9;?]*[A-Za-z]/, "")
+        }
+        sub(/^.*\[ws[0-7]\] \/[^>]*> /, "") { active = ($0 == cmd); next }
         active && (mode == "exact" ? $0 == expected : index($0, expected)) { found = 1 }
         END { exit (mode == "absent" ? found : !found) }
     ' "$LOG"; then
@@ -1697,59 +1998,184 @@ if grep -qE "PANIC|unwrap failed" "$LOG"; then
     exit 1
 fi
 
-assert_log "[ScriptOS boot] HS mode CONFIRMED" "HS Hypervisor 启动"
-assert_log "[A]sos:/>" "Workspace A Shell 就绪"
-assert_command_output "" "wc /disk/missing.bin -> ENOENT (structured, not silent)" exact
+assert_log "[ScriptOS boot] HS mode CONFIRMED" "HS Hypervisor 启动 (via dmesg)"
+assert_log "[ws0]" "Workspace 0 Shell 就绪"
+assert_command_output "" "ScriptOS v0.2 (riscv64, HiveBase, 512 MiB)" exact
+assert_command_output "" "Workspace ws0 ready — type 'help' for commands, 'dmesg' for boot log." exact
+assert_command_output "" "wc: /disk/missing.bin: no such file or directory" exact
 assert_command_output "" "shell: init.sos returned 1" exact
+# Batch UX-1: 静默纯净启动横幅、16 KiB dmesg 环 + dmesg -c、标准 echo/-n、80 列彩色多列 ls + 管道纯文本降级、红/绿状态码提示符与零旧噪声验收
+python3 - "$LOG" <<'PYUX1'
+from pathlib import Path
+import re
+import sys
+
+raw = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+ansi_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+plain = ansi_re.sub("", raw)
+
+# 0. Across the ENTIRE log, ZERO legacy test-harness noise may appear!
+for forbidden in [
+    "(structured, not silent)",
+    "D40-3 interception at vfs",
+    "[sos-services] apps-shell:",
+    "echo: argc=",
+    "pwd -> ",
+    "clear -> ok",
+]:
+    if forbidden in plain:
+        sys.exit(f"UX-1 验收失败: 终端日志仍出现旧测试夹具噪声 {forbidden!r}")
+
+# 1. Quiet clean boot banner BEFORE first prompt (no raw [hivebase] / [sos-kernel] / [ScriptOS boot] spam at boot)
+banner_pos = plain.find("ScriptOS v0.2 (riscv64, HiveBase, 512 MiB)\n")
+if banner_pos < 0:
+    sys.exit("UX-1 验收失败: 缺少干净 2 行启动欢迎横幅")
+pre_banner = plain[:banner_pos]
+for noisy in ("[ScriptOS boot]", "[hivebase]", "[sos-kernel] ready", "[service-vfs]"):
+    if noisy in pre_banner:
+        sys.exit(f"UX-1 验收失败: 启动横幅之前不应向 UART 输出 {noisy!r}")
+
+# 2. Extract ux1-begin .. ux1-end section (both raw ANSI and plain stripped)
+m_raw = re.search(r"ux1-begin\n(.*?)ux1-end\n", raw, re.S)
+m_plain = re.search(r"^ux1-begin\n(.*?)^ux1-end\n", plain, re.M | re.S)
+if not m_raw or not m_plain:
+    sys.exit("UX-1 验收失败: 日志中缺少 ux1-begin..ux1-end 区间")
+sec_raw = m_raw.group(1)
+sec_plain = m_plain.group(1)
+
+# 2a. dmesg captures boot/kernel/service logs, dmesg -c dumps and clears, second dmesg is empty
+m_dmesg1 = re.search(r"\[ws0\] / > dmesg\n(.*?)\[ws0\] / > dmesg -c\n", sec_plain, re.S)
+m_dmesg_c = re.search(r"\[ws0\] / > dmesg -c\n(.*?)\[ws0\] / > dmesg\n", sec_plain, re.S)
+m_dmesg2 = re.search(r"\[ws0\] / > dmesg -c\n.*?\[ws0\] / > dmesg\n(.*?)\[ws0\] / > dmesg --help\n", sec_plain, re.S)
+if not (m_dmesg1 and m_dmesg_c and m_dmesg2):
+    sys.exit(f"UX-1 验收失败: 缺少 dmesg / dmesg -c 区间\n{sec_plain}")
+for required in [
+    "[ScriptOS boot] HS mode CONFIRMED",
+    "[hivebase] ram:",
+    "[hivebase] frames:",
+    "[hivebase] smp:",
+    "[sos-kernel] ready: 3 bootstrap services",
+    "[service-pm] ready",
+    "[service-vfs] ready",
+]:
+    if required not in m_dmesg1.group(1):
+        sys.exit(f"UX-1 验收失败: dmesg 缺少 {required!r}\n{m_dmesg1.group(1)}")
+    if required not in m_dmesg_c.group(1):
+        sys.exit(f"UX-1 验收失败: dmesg -c 缺少 {required!r}\n{m_dmesg_c.group(1)}")
+if "[hivebase] ram:" in m_dmesg2.group(1) or "[sos-kernel] ready" in m_dmesg2.group(1):
+    sys.exit(f"UX-1 验收失败: dmesg -c 未清空环形缓冲\n{m_dmesg2.group(1)}")
+if "dmesg - Print or clear the workspace boot and kernel log" not in sec_plain:
+    sys.exit("UX-1 验收失败: dmesg --help 输出缺失")
+
+# 2b. Clean echo -n and quoted redirect
+for pat, desc in [
+    (r"\[ws0\] / > echo -n abc \| wc -c\n3\n", "echo -n abc | wc -c == 3"),
+    (r"\[ws0\] / > cat /tmp/echo-cfg\.txt\nhello world\n", "echo redirect + cat exact hello world"),
+    (r"\[ws0\] / > wc -c /tmp/echo-cfg\.txt\n12\n", "echo \"hello world\" is exact 12 bytes"),
+    (r"\[ws0\] / > ls /bin \| wc -l\n44\n", "ls /bin | wc -l == 44"),
+    (r"\[ws0\] / > wc -l /tmp/ls-pipe\.txt\n44\n", "ls /bin > file has 44 plain lines"),
+    (r"\[ws0\] / > ls -1 /bin \| wc -l\n44\n", "ls -1 /bin | wc -l == 44"),
+]:
+    if not re.search(pat, sec_plain, re.M):
+        sys.exit(f"UX-1 验收失败 [{desc}]: 未匹配 {pat!r}\n{sec_plain}")
+
+# 2c. Interactive ls / (cyan trash/ & shadow/, bold blue data/) and ls /bin (green + multi-column ~6 rows)
+m_ls_root = re.search(r"ls /\n(.*?)\x1b\[36m\[ws0\]", sec_raw, re.S)
+if not m_ls_root:
+    sys.exit("UX-1 验收失败: 缺少 ls / 输出区间")
+ls_root_raw = m_ls_root.group(1)
+if "\x1b[36mtrash/\x1b[0m" not in ls_root_raw or "\x1b[36mshadow/\x1b[0m" not in ls_root_raw:
+    sys.exit(f"UX-1 验收失败: ls / 中 trash/ 与 shadow/ 应为青色\n{ls_root_raw!r}")
+if "\x1b[1;34mbin/\x1b[0m" not in ls_root_raw or "\x1b[1;34mdata/\x1b[0m" not in ls_root_raw:
+    sys.exit(f"UX-1 验收失败: ls / 中普通目录应为粗体蓝色\n{ls_root_raw!r}")
+
+m_ls_bin = re.search(r"ls /bin\n(.*?)\x1b\[36m\[ws0\]", sec_raw, re.S)
+if not m_ls_bin:
+    sys.exit("UX-1 验收失败: 缺少 ls /bin 输出区间")
+ls_bin_raw = m_ls_bin.group(1)
+ls_bin_plain = ansi_re.sub("", ls_bin_raw).strip()
+ls_bin_rows = [line for line in ls_bin_plain.splitlines() if line.strip()]
+if "\x1b[32mdmesg\x1b[0m" not in ls_bin_raw or "\x1b[32mecho\x1b[0m" not in ls_bin_raw:
+    sys.exit(f"UX-1 验收失败: ls /bin 命令应为绿色且包含 dmesg\n{ls_bin_raw!r}")
+if not (4 <= len(ls_bin_rows) <= 8):
+    sys.exit(f"UX-1 验收失败: ls /bin 应渲染为 4..8 行多列布局，实际 {len(ls_bin_rows)} 行\n{ls_bin_plain}")
+for r in ls_bin_rows:
+    if len(r) > 80:
+        sys.exit(f"UX-1 验收失败: ls /bin 行宽超过 80 列 ({len(r)}): {r!r}")
+
+# 2d. Verify piped/redirected ls /bin produced ZERO ANSI escape codes (exact byte count of 44 plain names + newlines)
+bin_names = [
+    "echo", "ls", "cat", "mkdir", "rm", "write", "ps", "snapshot", "rollback", "caps",
+    "blktest", "run", "ws", "shell", "wc", "touch", "pwd", "clear", "sleep", "cmp",
+    "blake3sum", "find", "cp", "mv", "head", "tail", "grep", "test", "lore", "netstat",
+    "sort", "uniq", "dd", "tr", "cut", "top", "dmesg",
+    "df", "which", "free", "uptime", "uname", "more", "edit",
+]
+expected_ls_bin_bytes = sum(len(n) + 1 for n in bin_names)
+if not re.search(rf"\[ws0\] / > wc -c /tmp/ls-pipe\.txt\n{expected_ls_bin_bytes}\n", sec_plain, re.M):
+    sys.exit(
+        f"UX-1 验收失败: 捕获的 ls /bin 字节数应精确等于 {expected_ls_bin_bytes} (零 ANSI 转义)\n{sec_plain}"
+    )
+
+m_badge = re.search(
+    r"test 1 = 2\n\x1b\[36m\[ws0\]\x1b\[0m \x1b\[1;34m/\x1b\[0m \x1b\[31m\[1\] >\x1b\[0m echo ux1-badge-recovered\nux1-badge-recovered\n\x1b\[36m\[ws0\]\x1b\[0m \x1b\[1;34m/\x1b\[0m \x1b\[32m>\x1b\[0m ",
+    sec_raw,
+)
+if not m_badge:
+    sys.exit(f"UX-1 验收失败: 失败命令后应显示红色 [1] > 徽章，成功后恢复绿色 >\n{sec_raw}")
+
+print(
+    f"[UX-1] quiet boot banner, dmesg+clear, echo -n, 80-col colored ls /bin "
+    f"({len(ls_bin_rows)} rows, 44 plain piped), [ws0] red/green prompt verified"
+)
+PYUX1
 # B 首次收到消息后启动。后台日志可能插在 A 提示符和 switch 命令之间。
 if ! awk '
-    { sub(/\r$/, "") }
+    { sub(/\r$/, ""); gsub(/\033\[[0-9;?]*[A-Za-z]/, "") }
     /ws send 1 wsA-to-wsB$/ { cold = 1 }
     cold && $0 == "status fail" { ran = 1 }
     $0 == "shell: init.sos returned 37" { total++; if (cold && ran) init++ }
-    /\[B\]sos:/ { cold = 0 }
+    /\[ws1\] / { cold = 0 }
     END { exit !(init == 1 && total == 1) }
 ' "$LOG"; then
     echo "验收失败: B 首次提示符前的 init.sos 应返回 37，切回时应保留会话" >&2
     exit 1
 fi
-assert_command_output 'echo boot-a-$INIT' 'echo: argc=1 argv[1]=boot-a-alpha'
-assert_log "sos-ready" "命令执行与输出"
-assert_command_output "cd data/" "EINVAL" absent
-assert_command_output "pwd" "pwd -> /data" exact
-assert_command_output "cd .." "EINVAL" absent
-assert_command_output "pwd" "pwd -> /" exact
-assert_command_output "ls data/" "ls -> "
-assert_command_output "ls data/" "EINVAL" absent
-assert_command_output "test -d data/" "test -d /data -> 0" exact
-assert_command_output "test -d data/" "EINVAL" absent
+assert_command_output 'echo boot-a-$INIT' 'boot-a-alpha' exact
+assert_command_output "echo sos-ready" "sos-ready" exact
+assert_command_output "cd data/" "invalid path" absent
+assert_command_output "pwd" "/data" exact
+assert_command_output "cd .." "invalid path" absent
+assert_command_output "pwd" "/" exact
+assert_command_output "ls data/" "invalid path" absent
+assert_command_output "test -d data/ && echo test-data-dir-ok" "test-data-dir-ok" exact
+assert_command_output "test -d data/ && echo test-data-dir-ok" "invalid path" absent
 assert_command_output "ps" "  pid 9	ps	running" exact
 assert_command_output "ps" "ps -> 10 entries (list printed by service-pm)" exact
 assert_log "ipc-reg schemas: 6 services" "类型化服务指令契约注册表"
 assert_command_output "call blk size 0" "65536 512" exact
 assert_command_output "call reg look vfs" "6 0" exact
 assert_command_output "/disk/calls.sos" "65536 512" exact
-assert_command_output "/disk/calls.sos" "wc /tmp/.pipe -> 10 bytes" exact
-assert_command_output "/disk/calls.sos" "wc /tmp/call-good -> 10 bytes" exact
-assert_command_output "/disk/calls.sos" "wc /tmp/call-error -> 0 bytes" exact
-assert_command_output "/disk/calls.sos" "size disk 2 = InvalidArg (unknown disk_id)"
+assert_command_output "/disk/calls.sos" "10" exact
+assert_command_output "/disk/calls.sos" "0" exact
+assert_command_output "/disk/calls.sos" "call: error 2" exact
 for result in alias-called bad-number invalid-disk unknown-op no-text-layout; do
-    assert_command_output "/disk/calls.sos" "echo: argc=1 argv[1]=$result" exact
+    assert_command_output "/disk/calls.sos" "$result" exact
 done
 assert_command_output "blocks vfs" "6 0" exact
-assert_command_output "write /bin/echo tamper" "write /bin/echo -> EROFS (structured, not silent)" exact
+assert_command_output "write /bin/echo tamper" "write: /bin/echo: read-only file system" exact
 assert_log "lore discard -> ok" "WorkspaceOverlay O(1) 增量丢弃"
 assert_command_output "snapshot s1" "snapshot s1 -> ok (branch created, tip seq "
 assert_log "merged-via-lww" "WorkspaceOverlay .lww 分支确定性合并"
 assert_command_output "rollback s1" "rollback s1 -> ok (branch switched)" exact
 assert_command_output "rollback main" "rollback main -> ok (branch switched)" exact
-assert_log "safe-granted-ok" "/safe 高敏空间时限租约授权读写"
+assert_command_output "cat /safe/key.txt" "safe-granted-ok" exact
 assert_log "caps: handle-ipc verified (attenuated grant=ok, non-grant=CapDenied, pid-reuse ABA" "防 ABA 能力句柄与单调权限收窄"
 assert_log "caps: kernel-isolation verified (proc/map/watch/mint-grant/ws-mutate=CapDenied)" "微内核根能力权限边界隔离"
-assert_command_output "caps probe-mmio || echo mmio-fault-ok" "echo: argc=1 argv[1]=mmio-fault-ok" exact
+assert_command_output "caps probe-mmio || echo mmio-fault-ok" "mmio-fault-ok" exact
 assert_command_output "caps probe-mmio || echo mmio-fault-ok" "stval=0x0000000010000000"
 assert_command_output "caps probe-mmio || echo mmio-fault-ok" "caps: ERROR mmio readable" absent
-assert_command_output "caps probe-ramdisk || echo ramdisk-fault-ok" "echo: argc=1 argv[1]=ramdisk-fault-ok" exact
+assert_command_output "caps probe-ramdisk || echo ramdisk-fault-ok" "ramdisk-fault-ok" exact
 assert_command_output "caps probe-ramdisk || echo ramdisk-fault-ok" "stval=0x000000008a000000"
 assert_command_output "caps probe-ramdisk || echo ramdisk-fault-ok" "caps: ERROR ramdisk readable" absent
 assert_log "caps 8 -> {STORE_READ, IPC_USE, FS_READ, FS_WRITE}" "Capability 权限查询"
@@ -1763,7 +2189,7 @@ assert_command_output "run /disk/demo.wasm" "WASM42"
 for carrier in elf wasm; do
     command_line="/disk/sdk.$carrier && echo sdk-$carrier-returned"
     assert_command_output "$command_line" "hello from sos-app" exact
-    assert_command_output "$command_line" "echo: argc=1 argv[1]=sdk-$carrier-returned" exact
+    assert_command_output "$command_line" "sdk-$carrier-returned" exact
 done
 for line in 'args=[direct-elf][second] env=[direct]' 'args=[direct-wasm][second] env=[direct]' \
     'args=[run-elf][tail] env=[wrapped]' 'args=[run-wasm][tail] env=[wrapped]' \
@@ -1774,113 +2200,109 @@ done
 for route in direct-elf direct-wasm wrapped-elf wrapped-wasm; do
     assert_command_output "/disk/context.sos" "$route resumed with monotonic ticks" exact
 done
-for result in 'pwd -> /tmp' 'wc /tmp/.pipe -> 12 bytes' 'sleep 0 -> ok' \
-    'cmp /tmp/utils /disk/utils.txt -> identical' 'sleep: usage: sleep <secs>' \
-    'sleep: invalid seconds (structured, not silent)' 'echo: argc=1 argv[1]=usage-handled' \
-    'echo: argc=1 argv[1]=invalid-handled' 'args=[shadow-one][shadow-two] env=[<none>]'; do
+for result in '/tmp' '5' 'utils-cmp-ok' 'sleep: usage: sleep <secs>' \
+    'sleep: invalid seconds' 'usage-handled' \
+    'invalid-handled' 'args=[shadow-one][shadow-two] env=[<none>]'; do
     assert_command_output "/disk/utils.sos" "$result" exact
 done
-assert_command_output "/disk/utils.sos" "sleep 001 -> ok" absent
-for result in 'test -f /tmp/arg-side -> 1' 'start-limit-redir-clean' \
-    'cmp /tmp/echo-out /disk/echo.txt -> identical' 'echo: argc=1 argv[1]=shell words' \
-    'echo: argc=2 argv[1]=named argv[2]=words' 'wc /tmp/.pipe -> 40 bytes'; do
+for result in 'start-limit-redir-clean' \
+    'echo-cmp-ok' 'shell words' \
+    'named words' '11'; do
     assert_command_output "/disk/echo.sos" "$result" exact
 done
-for captured in 'echo: argc=0' 'argv[1]=direct one two' 'argv[1]=split' 'argv[1]=pipe'; do
+for captured in 'direct one two' 'split one two' 'pipe words'; do
     assert_command_output "/disk/echo.sos" "$captured" absent
 done
-for result in 'wc /disk/input.bin -> 48640 bytes' 'wc /disk/input.bin -> 190 lines' \
-    'wc /disk/empty.bin -> 0 lines' 'wc /disk/broken.elf -> 0 lines' \
-    'wc /disk/-edge -> 1 lines' 'wc /disk/-edge -> 4 bytes' 'grep bytes /tmp/wc-report -> 1 matches' \
-    'wc /tmp/.pipe -> 30 bytes' 'wc: unknown option -z (structured, not silent)' \
-    'wc: usage: wc [-c|-l] <path> (structured, not silent)' 'wc: usage: wc [-c|-l] <path>' \
-    'wc /disk/missing.bin -> ENOENT (structured, not silent)' \
-    'wc /safe/key.txt -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)' \
+for result in '48640' '190' \
+    '0 0 /disk/empty.bin' '0' \
+    '1 4 /disk/-edge' '4' \
+    '2' 'wc: unknown option -z' \
+    'wc: usage: wc [-l|-c] [path]' \
+    'wc: /disk/missing.bin: no such file or directory' \
+    'wc: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' \
     'start-option-conflict-usage-missing-denied'; do
     assert_command_output "/disk/wc.sos" "$result" exact
 done
-for result in 'sum' 'count' 'limited' 'ls -> 3 entries' '7 1' 'cmp /pkg/count /pkg/limited -> identical' \
-    'wc /disk/frame.bin -> 32 bytes' '00000020 05e5ce65' \
-    'wc /disk/frame.bin -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)' \
-    'wc /safe/key.txt -> 15 bytes' 'wc /safe/key.txt -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)' \
+for result in '7 1' 'pkg-cmp-ok' \
+    '32' '00000020 05e5ce65' \
+    'wc: /disk/frame.bin: permission denied (CAP_FS_READ)' \
+    '15' 'wc: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' \
+    'shell: /pkg/count: read-only file system' \
     'start-unbound-hidden-inactive-ro-caps-run-safe'; do
     assert_command_output "/disk/packages.sos" "$result" exact
 done
-assert_command_output "/disk/packages.sos" "/pkg/count = EROFS"
-assert_command_output "/disk/packages.sos" "[sos-services] service-vfs: stat /pkg/absent -> ENOENT (structured, not silent)" exact
+assert_command_output "/disk/packages.sos" "sum"
+assert_command_output "/disk/packages.sos" "count"
+assert_command_output "/disk/packages.sos" "limited"
 assert_command_output "/pkg/sum" "00000000 811c9dc5" exact
-assert_command_output "run /pkg/count -c /disk/frame.bin" "wc /disk/frame.bin -> 32 bytes" exact
-for result in 'pkg: ENOENT' 'pkg: version or dependency missing' \
+assert_command_output "run /pkg/count -c /disk/frame.bin" "32" exact
+for result in 'pkg: no such file or directory' 'pkg: version or dependency missing' \
     'pkg: invalid graph' 'pkg: registration or access denied' \
-    'cmp /tmp/graph-list /disk/boot-list.txt -> identical' \
-    'cmp /tmp/graph-list /disk/native-list.txt -> identical' 'cmp /pkg/sum /disk/checksum.wasm -> identical' \
-    'cmp /pkg/sum /disk/checksum.elf -> identical' 'wc /tmp/.pipe -> 14 lines' '00000020 05e5ce65' '7 1' '6 0' \
+    'boot-list-ok' 'native-list-ok' 'wasm-sum-ok' 'elf-sum-ok' '14' '00000020 05e5ce65' '7 1' '6 0' \
     'start-file-version-name-dep-clash-clean-update-repeat-empty-hidden-nocnt-nosum-gone-back'; do
     assert_command_output "/disk/graphs.sos" "$result" exact
 done
-for result in 'echo: argc=1 argv[1]=zero-lease-denied' 'echo: argc=1 argv[1]=unknown-package' \
-    'set /safe/vault/key error 7' 'echo: argc=1 argv[1]=general-lease-denied' \
+for result in 'zero-lease-denied' 'unknown-package' \
+    'set /safe/vault/key error 7' 'general-lease-denied' \
     'set /safe/vault/key = alpha' 'get /safe/vault/key = alpha' 'list /safe/vault = key' \
     'set /data/spaces = shared' 'get /data/spaces = shared' \
     'set /tmp/vault/live = one' 'get /tmp/vault/live error 1' \
     'ordinary-tmp' 'ordinary-safe' \
-    'set /tmp/vault/fault = native' 'echo: argc=1 argv[1]=native-fault' 'get /tmp/vault/fault error 1' \
+    'set /tmp/vault/fault = native' 'native-fault' 'get /tmp/vault/fault error 1' \
     'set /safe/peer/key = own' 'list /safe/vault error 7' 'list /safe error 7' \
-    'get /safe/vault/key error 7' 'echo: argc=1 argv[1]=peer-read-denied' \
-    'echo: argc=1 argv[1]=peer-write-denied' 'get /safe/peer/key error 7' 'echo: argc=1 argv[1]=vault-read-denied' \
-    'set /tmp/vault/other error 7' 'echo: argc=1 argv[1]=peer-tmp-denied' \
-    'set /tmp/peer/fault = wasm' 'echo: argc=1 argv[1]=wasm-fault' 'get /tmp/peer/fault error 1' \
+    'get /safe/vault/key error 7' 'peer-read-denied' \
+    'peer-write-denied' 'get /safe/peer/key error 7' 'vault-read-denied' \
+    'set /tmp/vault/other error 7' 'peer-tmp-denied' \
+    'set /tmp/peer/fault = wasm' 'wasm-fault' 'get /tmp/peer/fault error 1' \
     'set /safe/vault/ttl = initial' 'expiry /safe/vault/ttl error 7' \
-    'echo: argc=1 argv[1]=revision-kept' 'echo: argc=1 argv[1]=revoked-denied'; do
+    'revision-kept' 'revoked-denied'; do
     assert_command_output "/disk/spaces-a.sos" "$result" exact
 done
 assert_command_output "/disk/spaces-a.sos" "terminated unexpectedly (cause=Fault)"
 assert_command_output "/disk/spaces-a.sos" "service-exec: interpreter error: Trap"
-for result in 'get /safe/vault/key error 7' 'echo: argc=1 argv[1]=b-lease-missing' \
+for result in 'get /safe/vault/key error 7' 'b-lease-missing' \
     'get /safe/vault/key error 1' 'set /safe/vault/key = beta' 'get /data/spaces error 1'; do
     assert_command_output "/disk/spaces-b.sos" "$result" exact
 done
 assert_command_output "/disk/spaces-back.sos" "get /safe/vault/key = alpha" exact
-assert_command_output "cmp /pkg/sum /disk/checksum.wasm" "cmp /pkg/sum /disk/checksum.wasm -> identical" exact
-assert_command_output "cmp /pkg/sum /disk/checksum.elf" "cmp /pkg/sum /disk/checksum.elf -> identical" exact
+assert_command_output "cmp /pkg/sum /disk/checksum.wasm && echo b-wasm-ok" "b-wasm-ok" exact
+assert_command_output "cmp /pkg/sum /disk/checksum.elf && echo a-elf-ok" "a-elf-ok" exact
 for result in \
-    'echo: argc=1 argv[1]=pkg-cache-fault-ok' \
+    'pkg-cache-fault-ok' \
     'vault-a 1.0 elf available [private]' \
-    'grep vault-a /tmp/ws0-list -> 1 matches' \
-    'grep vault-b /tmp/ws0-list -> 0 matches' \
-    'echo: argc=1 argv[1]=ws0-hides-vault-b' \
+    'ws0-hides-vault-b' \
     'pkg: version or dependency missing' \
-    'echo: argc=1 argv[1]=ws0-apply-b-denied' \
-    'echo: argc=1 argv[1]=ws0-apply-none-denied' \
+    'ws0-apply-b-denied' \
+    'ws0-apply-none-denied' \
     'caps: package lease vault-b -> NotFound' \
-    'echo: argc=1 argv[1]=ws0-cap-b-denied' \
+    'ws0-cap-b-denied' \
     'caps: package lease nonexistent -> NotFound' \
-    'echo: argc=1 argv[1]=ws0-cap-none-denied' \
-    'echo: argc=1 argv[1]=ws0-apply-a-ok' \
-    'echo: argc=1 argv[1]=unqualified-alt-denied' \
-    'echo: argc=1 argv[1]=qualified-alt-ok' \
-    'community/' \
-    'alt-only' \
-    'echo: argc=1 argv[1]=thirdparty-no-shadow' \
+    'ws0-cap-none-denied' \
+    'ws0-apply-a-ok' \
+    'unqualified-alt-denied' \
+    'qualified-alt-ok' \
+    '/pkg/community/alt-only  (qualified package)' \
+    'thirdparty-no-shadow' \
     'set /safe/vault/secret = official-only' \
     'get /safe/vault/secret error 7' \
-    'echo: argc=1 argv[1]=cross-source-safe-denied' \
+    'cross-source-safe-denied' \
     'get /safe/community/vault/secret error 7' \
-    'echo: argc=1 argv[1]=community-unleased-denied' \
+    'community-unleased-denied' \
     'set /safe/community/vault/secret = community-own' \
     'get /safe/vault/secret = official-only' \
     'sum 1.0 wasm active @2' \
     'community/sum 2.0 elf active @3' \
-    '@2/' \
-    '@3/' \
-    'cmp /pkg/sum /disk/checksum.elf -> identical' \
-    'cmp /pkg/@2/sum /disk/checksum.wasm -> identical' \
-    'cmp /pkg/@3/community/sum /disk/checksum.elf -> identical' \
+    'p2p4-cmp1-ok' \
+    'p2p4-cmp2-ok' \
+    'p2p4-cmp3-ok' \
     '00000020 05e5ce65' \
     'pkg export /tmp/env.graph -> ok (50 bytes)' \
-    'cmp /tmp/env.graph /disk/multi-realm.graph -> identical' \
-    'echo: argc=1 argv[1]=realm2-gone'; do
+    'p2p4-env-ok' \
+    'realm2-gone'; do
     assert_command_output "/disk/pkg-p2p4.sos" "$result" exact
+done
+for entry in 'community/' 'alt-only' '@2/' '@3/'; do
+    assert_command_output "/disk/pkg-p2p4.sos" "$entry"
 done
 assert_command_output "/disk/pkg-p2p4.sos" "scause=13"
 assert_command_output "/disk/pkg-p2p4.sos" "stval=0x0000000089600000"
@@ -1888,16 +2310,14 @@ assert_command_output "/disk/pkg-p2p4.sos" "caps: ERROR pkg-cache readable" abse
 assert_command_output "/disk/pkg-p2p4.sos" "vault-b 1.0" absent
 for result in \
     'vault-b 1.0 elf available [private]' \
-    'grep vault-b /tmp/ws1-list -> 1 matches' \
-    'grep vault-a /tmp/ws1-list -> 0 matches' \
-    'echo: argc=1 argv[1]=ws1-hides-vault-a' \
+    'ws1-hides-vault-a' \
     'pkg: version or dependency missing' \
-    'echo: argc=1 argv[1]=ws1-apply-a-denied' \
+    'ws1-apply-a-denied' \
     'caps: package lease vault-a -> NotFound' \
-    'echo: argc=1 argv[1]=ws1-cap-a-denied' \
+    'ws1-cap-a-denied' \
     'caps: package lease nonexistent -> NotFound' \
-    'echo: argc=1 argv[1]=ws1-cap-none-denied' \
-    'echo: argc=1 argv[1]=ws1-apply-b-ok'; do
+    'ws1-cap-none-denied' \
+    'ws1-apply-b-ok'; do
     assert_command_output "/disk/pkg-ws1.sos" "$result" exact
 done
 assert_command_output "/disk/pkg-ws1.sos" "vault-a 1.0" absent
@@ -1908,47 +2328,37 @@ for result in \
     'lore init full-copy tpl -> ws-full ok (files=3, new_blobs=' \
     'lore init seed-copy tpl -> ws-seed ok (files=1, new_blobs=' \
     'seed-v1' \
-    'cat /data/seed/cfg.txt -> 7 bytes' \
     'extra-data' \
-    'cat /data/extra.txt -> 10 bytes' \
-    'test -f /data/extra.txt -> 1' \
-    'echo: argc=1 argv[1]=seed-filtered-ok' \
+    'seed-filtered-ok' \
     'lore fork ws-child -> ok (captured=1, seq=' \
     'lore status -> branch=ws-shared dirty=1 ' \
     'fork-payload' \
-    'cat /data/from-parent.txt -> 12 bytes' \
     'lore handoff ws-child:/data/child-note.txt -> /data/handed.txt ok (8 bytes, zero-copy=1)' \
     'child-v1' \
-    'cat /data/handed.txt -> 8 bytes' \
     'lore merge ws-child -> ok (conflicts=0, dirty=2)' \
-    'cat /data/child-note.txt -> 8 bytes' \
     'lore branches -> 7 branches' \
     'lore trash ws-full -> ok (archived to /trash/ws-full)' \
     'lore trash ws-seed -> ok (archived to /trash/ws-seed)' \
     'ws-full/' \
     'ws-seed/' \
-    'ls -> 2 entries' \
     'lore trash list -> 2 trashed' \
-    'cat /trash/ws-full/data/seed/cfg.txt -> 7 bytes' \
-    'write /trash/ws-full/data/denied.txt -> EROFS (structured, not silent)' \
-    'echo: argc=1 argv[1]=trash-ro-ok' \
-    'mkdir /trash/ws-full/data/nope -> EROFS (structured, not silent)' \
-    'echo: argc=1 argv[1]=trash-mkdir-ro-ok' \
+    'write: /trash/ws-full/data/denied.txt: read-only file system' \
+    'trash-ro-ok' \
+    'mkdir: /trash/ws-full/data/nope: read-only file system' \
+    'trash-mkdir-ro-ok' \
     'lore checkout trash/ws-full -> EINVAL' \
-    'echo: argc=1 argv[1]=trash-checkout-denied' \
+    'trash-checkout-denied' \
     'lore trash main -> InvalidArg' \
-    'echo: argc=1 argv[1]=trash-main-denied' \
+    'trash-main-denied' \
     'lore trash restore ws-full -> ws-restored ok' \
-    'test -d /trash/ws-full -> 1' \
-    'echo: argc=1 argv[1]=trash-restored-gone' \
+    'trash-restored-gone' \
     'full-edited' \
-    'cat /data/extra.txt -> 11 bytes' \
     'lore trash purge ws-ephemeral -> ok' \
-    'test -d /trash/ws-ephemeral -> 1' \
-    'echo: argc=1 argv[1]=purge-gone-ok' \
-    'ls -> 1 entries'; do
+    'purge-gone-ok'; do
     assert_command_output "/disk/ws-lifecycle.sos" "$result"
 done
+assert_command_output "/disk/ws-lifecycle.sos" "2" exact
+assert_command_output "/disk/ws-lifecycle.sos" "1" exact
 # Phase 2.3 (D2 + D3) 同步标记、离线归档、增量 CAS Delta 同步与只读 /shadow 端到端验收
 for result in \
     'lore sync mark /data/cache -> local-only ok' \
@@ -1963,29 +2373,23 @@ for result in \
     'bytes, excluded=1)' \
     'lore archive import /disk/ws-a.sosa -> restored-arc ok (new=0, dedup=' \
     'sync-v1' \
-    'cat /data/sync/doc.txt -> 7 bytes' \
-    'test -f /data/cache/draft.tmp -> 1' \
-    'echo: argc=1 argv[1]=local-only-excluded-ok' \
+    'local-only-excluded-ok' \
     'lore archive import /tmp/bad.sosa -> bad-arc Store' \
-    'echo: argc=1 argv[1]=bad-archive-rejected' \
+    'bad-archive-rejected' \
     'lore sync export-delta peer-b (base main) -> /disk/peer-b.delta ok (' \
     'lore sync import-delta /disk/peer-b.delta -> shadow/peer-b ok (new=0, dedup=' \
     'shadow/' \
     'peer-b/' \
     'from-peer' \
-    'cat /shadow/peer-b/data/sync/peer.txt -> 9 bytes' \
-    'cat /shadow/peer-b/data/sync/doc.txt -> 7 bytes' \
-    'test -f /shadow/peer-b/data/cache/draft.tmp -> 1' \
-    'echo: argc=1 argv[1]=shadow-local-only-excluded-ok' \
-    'write /shadow/peer-b/data/deny.txt -> EROFS (structured, not silent)' \
-    'echo: argc=1 argv[1]=shadow-ro-ok' \
-    'mkdir /shadow/peer-b/data/nope -> EROFS (structured, not silent)' \
-    'echo: argc=1 argv[1]=shadow-mkdir-ro-ok' \
+    'shadow-local-only-excluded-ok' \
+    'write: /shadow/peer-b/data/deny.txt: read-only file system' \
+    'shadow-ro-ok' \
+    'mkdir: /shadow/peer-b/data/nope: read-only file system' \
+    'shadow-mkdir-ro-ok' \
     'lore checkout shadow/peer-b -> EINVAL' \
-    'echo: argc=1 argv[1]=shadow-checkout-denied' \
+    'shadow-checkout-denied' \
     'lore merge peer-b -> ok (conflicts=0, dirty=2)' \
-    'peer-lww-v2' \
-    'cat /data/sync/state.lww -> 11 bytes'; do
+    'peer-lww-v2'; do
     assert_command_output "/disk/sync-d2d3.sos" "$result"
 done
 python3 - "$LOG" <<'PYD2D3'
@@ -1993,11 +2397,11 @@ from pathlib import Path
 import re
 import sys
 
-log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
-parts = re.split(r"\[A\]sos:/[^>\n]*> /disk/sync-d2d3\.sos\n", log, maxsplit=1)
+log = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", Path(sys.argv[1]).read_text(errors="replace").replace("\r", ""))
+parts = re.split(r"\[ws0\] /[^>\n]*> /disk/sync-d2d3\.sos\n", log, maxsplit=1)
 if len(parts) != 2:
     sys.exit("D2/D3 验收失败: 日志中缺少 /disk/sync-d2d3.sos 区间")
-sec = re.split(r"\[[AB]\]sos:/[^>\n]*> ", parts[1], maxsplit=1)[0]
+sec = re.split(r"\[ws[01]\] /[^>\n]*> ", parts[1], maxsplit=1)[0]
 
 m_arc = re.search(r"^lore archive export main -> /disk/ws-a\.sosa ok \((\d+) bytes, excluded=(\d+)\)$", sec, re.M)
 m_imp = re.search(r"^lore archive import /disk/ws-a\.sosa -> restored-arc ok \(new=(\d+), dedup=(\d+)\)$", sec, re.M)
@@ -2024,146 +2428,132 @@ print(
     f"delta={dlt_bytes}B < full={full_bytes}B (objects={dlt_objs})"
 )
 PYD2D3
-# Phase 2.4b (A5 ANSI/VT100 Display Monitor + A4 Opt-In WASI Preview 1 Adapter) 端到端验收
+# Phase 2.4b (A5 Linux-Style /bin/top Monitor + A4 Opt-In WASI Preview 1 Adapter) 端到端验收
 for result in \
-    'ScriptOS Workspace & Telemetry Monitor' \
+    'ScriptOS top - Live System & Workspace Monitor' \
     'Workspaces (HS/VS)' \
-    'Processes (S3 Telemetry)' \
+    'Processes [sort: pid]' \
     'ws0' \
     'service-pm' \
     'shell' \
-    'ui snapshot -> ok (80x24,' \
-    'wc /tmp/.pipe -> 24 lines' \
-    'ui render -> ok (80x24,' \
-    'ui watch -> ok (2 frames,' \
+    '24' \
+    'top-n2-ok' \
+    'top-bad-flag-ok' \
     'wasi: hello world (clock>0)' \
     'wasi-stdin: ababab' \
     'wasi-write: ok' \
     'wasi-payload' \
     'wasi-cat: err=2' \
-    'echo: argc=1 argv[1]=wasi-traversal-blocked' \
-    'echo: argc=1 argv[1]=wasi-cap-blocked' \
+    'wasi-traversal-blocked' \
+    'wasi-cap-blocked' \
     'wasi-write: err=69' \
-    'echo: argc=1 argv[1]=wasi-erofs-blocked' \
-    'echo: argc=1 argv[1]=wasi-exit-7'; do
-    assert_command_output "/disk/ui-wasi.sos" "$result"
+    'wasi-erofs-blocked' \
+    'wasi-exit-7'; do
+    assert_command_output "/disk/top-wasi.sos" "$result"
 done
-assert_command_output "/disk/ui-wasi.sos" "service-exec: interpreter error" absent
-python3 - "$LOG" <<'PYUIWASI'
+assert_command_output "/disk/top-wasi.sos" "service-exec: interpreter error" absent
+python3 - "$LOG" <<'PYTOPWASI'
 from pathlib import Path
 import re
 import sys
 
-log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
-parts = re.split(r"\[A\]sos:/[^>\n]*> /disk/ui-wasi\.sos\n", log, maxsplit=1)
-if len(parts) != 2:
-    sys.exit("A5/A4 验收失败: 日志中缺少 /disk/ui-wasi.sos 区间")
-sec = re.split(r"\[[AB]\]sos:/[^>\n]*> ", parts[1], maxsplit=1)[0]
+raw = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+ansi_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# Match raw prompt carrying /disk/top-wasi.sos while preserving raw ANSI in body
+m_start = re.search(r"\[ws0\]\x1b\[0m \x1b\[1;34m/\x1b\[0m \x1b\[3[12]m(?:\[\d+\] )?>\x1b\[0m /disk/top-wasi\.sos\n", raw)
+if not m_start:
+    sys.exit("A5/A4 验收失败: 日志中缺少 /disk/top-wasi.sos 区间")
+rest = raw[m_start.end():]
+m_end = re.search(r"\x1b\[36m\[ws[01]\]\x1b\[0m ", rest)
+sec = rest[:m_end.start()] if m_end else rest
 
-m_snap = re.search(r"^ui snapshot -> ok \(80x24, (\d+) bytes\)$", sec, re.M)
-m_rend = re.search(r"^ui render -> ok \(80x24, (\d+) bytes\)$", sec, re.M)
-m_watch = re.search(r"^ui watch -> ok \(2 frames, (\d+) dirty cells, (\d+) diff bytes\)$", sec, re.M)
-if not all((m_snap, m_rend, m_watch)):
-    sys.exit(f"A5 验收失败: 缺少 /bin/ui 输出锚点\n{sec}")
-snap_bytes = int(m_snap[1])
-rend_bytes = int(m_rend[1])
-dirty_cells, diff_bytes = int(m_watch[1]), int(m_watch[2])
-if snap_bytes == 0 or rend_bytes == 0:
-    sys.exit(f"A5 验收失败: 无效帧字节数 snap={snap_bytes} rend={rend_bytes}")
-if dirty_cells == 0 or diff_bytes == 0 or diff_bytes >= rend_bytes:
-    sys.exit(
-        f"A5 验收失败: 脏格差分更新异常 dirty={dirty_cells} diff={diff_bytes}B full={rend_bytes}B"
-    )
+for pat, desc in [
+    (r"up \d{2}:\d{2}:\d{2} \| ws0 \(\d+ ws\) \| \d+ procs \| 1\.0s \| ttl=\d+(?:s|ms) exp=(?:off|on)", "top -b 顶部实时状态栏"),
+    (r"WS\s+TYPE\s+STATE\s+HART\s+SLICES\s+\+SLICE\s+ACTIVITY", "top -b Workspaces 列头"),
+    (r"ws0\s+inter\s+FG\s+h0\s+\d+\s+\+\d+", "top -b ws0 状态行"),
+    (r"PID\s+NAME\s+SYS\s+\+SYS\s+IPC\(T/R\)\s+PAGES\s+STK\s+CAP\(C/D\)\s+MEM", "top -b Processes 列头"),
+    (r"^24$", "top -b | wc -l 精确 24 行"),
+    (r"\x1b\[\?25h\x1b\[\?1049l\x1b\[0mtop-n2-ok$", "top -n 2 -d 150 退出码为 0"),
+]:
+    if not re.search(pat, sec, re.M):
+        sys.exit(f"A5 验收失败 [{desc}]: 未匹配 {pat!r}\n{sec}")
+
+m_live = re.search(r"\x1b\[\?1049h\x1b\[\?25l(.*?)\x1b\[\?25h\x1b\[\?1049l\x1b\[0m", sec, re.S)
+if not m_live:
+    sys.exit(f"A5 验收失败: top -n 2 -d 150 缺少备用屏幕进入/退出控制序列\n{sec}")
+live_body = m_live.group(1)
+if "\n" in live_body:
+    sys.exit("A5 验收失败: 全屏 live top 帧内出现换行符（会导致 80x24 终端滚屏）")
+frame_end = live_body.find("h:help\x1b[0m")
+if frame_end < 0:
+    sys.exit("A5 验收失败: top -n 2 -d 150 首帧缺少底栏锚点")
+frame0_len = frame_end + len("h:help\x1b[0m")
+diff_part = live_body[frame0_len:]
+if not re.search(r"\x1b\[\d+;[2-9]\d*H|\x1b\[\d+;1\d+H", diff_part):
+    sys.exit(f"A5 验收失败: top -n 2 -d 150 第 2 帧缺少脏格差分光标定位更新\n{diff_part!r}")
+if len(diff_part) >= frame0_len:
+    sys.exit(f"A5 验收失败: 脏格差分输出({len(diff_part)}B)应小于首帧全量({frame0_len}B)")
 print(
-    f"[A5/A4] ui snapshot={snap_bytes}B (24 lines piped), render={rend_bytes}B, "
-    f"watch(2f) dirty={dirty_cells} cells ({diff_bytes}B < {rend_bytes}B); WASI Preview 1 verified"
+    f"[A5/A4] top -b (24 lines piped), top -n 2 -d 150 (alt-screen 0-newline, "
+    f"frame0={frame0_len}B, frame1_diff={len(diff_part)}B); WASI Preview 1 verified"
 )
-PYUIWASI
+PYTOPWASI
 preview=$(head -c 1024 "$FAT_ROOT/prefix.txt")
 assert_command_output "/disk/readers.sos" "$preview" exact
-for result in 'cat /disk/prefix.txt -> 2048 bytes' 'a' 'bctail /disk/-edge -> 2 bytes' 'cat /disk/frame.bin -> 32 bytes' \
-    'head /disk/window.bin -> 32 bytes' 'tail /disk/window.bin -> 4 bytes' 'head /disk/empty.bin -> 0 bytes' \
-    'cmp /tmp/readers /disk/selected.bin -> identical' 'cat /disk/input.bin -> 48640 bytes' \
-    '[shell] warning: pipe output truncated at 16376 bytes' '00003ff8 013a4ccd' \
-    'cat /disk/missing.bin -> ENOENT (structured, not silent)' 'cmp /tmp/readers /disk/empty.bin -> identical' \
-    'head /disk/window.bin -> ENAMETOOLONG (structured, not silent)' 'head: usage: head [-n N|-c N] <path>' \
-    'tail: usage: tail [-n N|-c N] <path>' 'tail /safe/key.txt -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)' \
+for result in 'a' 'bc' \
+    'readers-cmp-ok' '[shell] warning: pipe output truncated at 16376 bytes' '00003ff8 013a4ccd' \
+    'cat: /disk/missing.bin: no such file or directory' 'readers-empty-ok' \
+    'head: /disk/window.bin: name too long' 'head: usage: head [-n N|-c N] <path>' \
+    'tail: usage: tail [-n N|-c N] <path>' 'tail: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' \
     'start-missing-large-head-tail-denied'; do
     assert_command_output "/disk/readers.sos" "$result" exact
 done
-for result in 'grep beta /disk/textops.txt -> 2 matches' 'echo: argc=1 argv[1]=grep-hit' \
-    'cmp /tmp/grep-out /disk/grep-expect.txt -> identical' \
-    'grep missing /disk/textops.txt -> 0 matches' 'echo: argc=1 argv[1]=grep-miss' \
-    'grep x /safe/key.txt -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)' \
-    'echo: argc=1 argv[1]=grep-denied' \
-    'sort /disk/textops.txt -> 4 lines' 'uniq /tmp/.pipe -> 3 lines' \
-    'cmp /tmp/su-out /disk/su-expect.txt -> identical' \
-    'cut /tmp/su-out -> 3 lines' 'cmp /tmp/cut-out /disk/cut-expect.txt -> identical' \
-    'tr ab AB /tmp/su-out -> 26 bytes' 'cmp /tmp/tr-out /disk/tr-expect.txt -> identical' \
-    'tr: from/to length mismatch (structured, not silent)' 'echo: argc=1 argv[1]=tr-mismatch' \
-    'wc <stdin> -> 6 bytes' 'wc <stdin> -> 27 bytes' 'wc <stdin> -> 0 bytes' \
-    'wc: usage: wc [-c|-l] <path>' 'echo: argc=1 argv[1]=count-usage' \
-    'cat <stdin> -> 0 bytes' 'head <stdin> -> 9 bytes' 'grep alpha <stdin> -> 1 matches'; do
+for result in 'grep-hit' 'grep-cmp-ok' 'grep-miss' \
+    'grep: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' 'grep-denied' \
+    'su-cmp-ok' 'cut-cmp-ok' 'tr-cmp-ok' \
+    'tr: from/to length mismatch' 'tr-mismatch' \
+    '6' '0' 'wc: usage: wc [-l|-c] [path]' 'count-usage' 'alpha 10'; do
     assert_command_output "/disk/textops.sos" "$result" exact
 done
-assert_command_output "/disk/fileutils.sos" "clear -> ok"
-assert_command_output "/disk/fileutils.sos" "f 11 a @"
-for result in 'mkdir /tmp/fu -> ok' \
-    'mkdir /tmp/fu -> EEXIST (structured, not silent)' 'echo: argc=1 argv[1]=mkdir-exists' \
-    'touch /tmp/fu/empty -> ok' 'write /tmp/fu/a -> ok (11 bytes)' \
-    'cp /tmp/fu/a /tmp/fu/b -> ok' \
-    'cmp /tmp/fu/a /tmp/fu/b -> identical' 'echo: argc=1 argv[1]=cmp-same-ok' \
-    'cmp /tmp/fu/a /tmp/fu/empty -> differ at byte 0' 'echo: argc=1 argv[1]=cmp-diff-ok' \
-    'mv /tmp/fu/b /tmp/fu/c -> ok' 'test -f /tmp/fu/b -> 1' 'echo: argc=1 argv[1]=mv-src-gone' \
-    'mv /tmp/fu/c /tmp/fu/c -> ok' 'test -f /tmp/fu/c -> 0' 'echo: argc=1 argv[1]=mv-self-ok' \
-    'dd if=/tmp/fu/c of=/tmp/fu/d -> 11 bytes' 'cmp /tmp/fu/a /tmp/fu/d -> identical' \
-    'dd if=/safe/key.txt of=/tmp/fu/x -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)' \
-    'echo: argc=1 argv[1]=dd-cap-ok' \
-    'blake3sum /tmp/fu/a -> d74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24' \
-    'blake3sum /tmp/fu/empty -> af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262' \
-    'blake3sum /tmp/.pipe -> d74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24' \
-    'blake3sum <stdin> -> d74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24' \
-    'blake3sum <stdin> -> af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262' \
-    'blake3sum /safe/key.txt -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)' \
-    'echo: argc=1 argv[1]=b3-cap-ok' \
-    'ls -> 4 entries' 'wc /tmp/.pipe -> 4 lines' 'ls -l /tmp/fu -> 4 entries' \
-    'mkdir /tmp/fu/sub -> ok' 'write /tmp/fu/sub/x.txt -> ok (2 bytes)' \
-    'find: /tmp/fu/sub/x.txt' 'find /tmp/fu -> 1 matches' 'wc /tmp/.pipe -> 1 lines' \
-    'find /tmp/fu/sub -> 1 matches' \
-    'find /tmp/fu/missing -> ENOENT (structured, not silent)' 'echo: argc=1 argv[1]=find-err-ok' \
-    'test -d /tmp/fu -> 0' 'echo: argc=1 argv[1]=test-dir-ok' \
-    'test -f /tmp/fu/a -> 0' 'echo: argc=1 argv[1]=test-file-ok' \
-    'test -f /tmp/fu/nope -> 1' 'echo: argc=1 argv[1]=test-nofile-ok' \
-    'test foo = foo -> 0' 'echo: argc=1 argv[1]=test-eq-ok' \
-    'test foo != bar -> 0' 'echo: argc=1 argv[1]=test-ne-ok' \
-    'test -n hi -> 0' 'echo: argc=1 argv[1]=test-n-ok' \
-    'test -z hi -> 1' 'echo: argc=1 argv[1]=test-z-ok' \
-    'rm /tmp/fu -> EISDIR (structured, not silent)' 'echo: argc=1 argv[1]=rm-isdir-ok' \
-    'rm -r /tmp/fu -> ok' 'test -d /tmp/fu -> 1' 'echo: argc=1 argv[1]=rm-gone-ok'; do
+assert_command_output "/disk/fileutils.sos" "f 11"
+assert_command_output "/disk/fileutils.sos" "clear -> ok" absent
+for result in \
+    'mkdir: /tmp/fu: file exists' 'mkdir-exists' \
+    'cmp-same-ok' \
+    'cmp: /tmp/fu/a /tmp/fu/empty differ: byte 0' 'cmp-diff-ok' \
+    'mv-src-gone' 'mv-self-ok' \
+    '11 bytes copied' 'dd-cmp-ok' \
+    'dd: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' 'dd-cap-ok' \
+    'd74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24  /tmp/fu/a' \
+    'af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262  /tmp/fu/empty' \
+    'd74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24  /tmp/.pipe' \
+    'd74981efa70a0c880b8d8c1985d075dbcbf679b99a5f9914e5aaf96b831a9e24  <stdin>' \
+    'af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262  <stdin>' \
+    'blake3sum: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' 'b3-cap-ok' \
+    '4' '/tmp/fu/sub/x.txt' '1' \
+    'find: /tmp/fu/missing: no such file or directory' 'find-err-ok' \
+    'test-dir-ok' 'test-file-ok' 'test-nofile-ok' \
+    'test-eq-ok' 'test-ne-ok' 'test-n-ok' 'test-z-ok' \
+    'rm: /tmp/fu: is a directory' 'rm-isdir-ok' 'rm-gone-ok'; do
     assert_command_output "/disk/fileutils.sos" "$result" exact
 done
-assert_command_output "/disk/fileutils.sos" "find /tmp/fu/missing -> 0 matches" absent
+assert_command_output "/disk/fileutils.sos" "find: /tmp/fu/sub/x.txt" absent
 assert_command_output "/disk/status.sos" "start-elf-fail-elf-trap-elf-ok-run-elf-fail-run-elf-trap-run-elf-ok-wasm-fail-wasm-trap-wasm-ok-run-wasm-fail-run-wasm-trap-run-wasm-ok-bad-elf-missing" exact
-assert_command_output "/disk/status.sos" "cmp /tmp/status /disk/status.txt -> identical" exact
+assert_command_output "/disk/status.sos" "status-cmp-ok" exact
 assert_command_output "/disk/status.sos" "terminated unexpectedly (cause=Fault)"
 assert_command_output "/disk/status.sos" "service-exec: interpreter error: Trap"
 for payload in 'status ok' 'status fail' 'status fault'; do
     assert_command_output "/disk/status.sos" "$payload" absent
 done
-assert_command_output "run echo sealed after shadow" "echo: argc=3 argv[1]=sealed argv[2]=after argv[3]=shadow" exact
+assert_command_output "run echo sealed after shadow" "sealed after shadow" exact
 assert_command_output "cat plain-arg" "pie-elf: relocated ok base=0x40100000 arg=plain-arg"
-assert_command_output "echo shadow-fallback" "cannot execute /tmp/echo"
-if grep -qF "echo: argc=1 argv[1]=shadow-fallback" "$LOG"; then
-    echo "验收失败: 无效的同名文件回落到了 /bin/echo" >&2
-    exit 1
-fi
-assert_command_output "/bin/echo after-failure" "echo: argc=1 argv[1]=after-failure"
+assert_command_output "echo shadow-fallback" "shell: cannot execute /tmp/echo"
+assert_command_output "echo shadow-fallback" "shadow-fallback" absent
+assert_command_output "/bin/echo after-failure" "after-failure" exact
 assert_command_output "/disk/pie_demo.elf abs-pie" "pie-elf: relocated ok base=0x40100000 arg=abs-pie"
-for result in 'wc /tmp/.pipe -> 19 bytes' 'wc /tmp/.pipe -> 6 bytes' \
+for result in '19' '6' \
     '[shell] warning: pipe output truncated at 16376 bytes' \
-    'echo: argc=1 argv[1]=bad-image-kept' 'cmp /tmp/joined /disk/joined.txt -> identical' \
-    'cmp /tmp/elong /disk/prefix16k.txt -> identical' 'cmp /tmp/wlong /disk/prefix16k.txt -> identical' \
-    'wc /tmp/eempty -> 0 bytes' 'wc /tmp/wempty -> 0 bytes'; do
+    'bad-image-kept' 'cap-joined-ok' 'cap-elong-ok' 'cap-wlong-ok' '0'; do
     assert_command_output "/disk/capture.sos" "$result" exact
 done
 for payload in 'hello from sos-app' 'WASM42' 'abcabcabc' 'wasm: executed'; do
@@ -2171,16 +2561,15 @@ for payload in 'hello from sos-app' 'WASM42' 'abcabcabc' 'wasm: executed'; do
 done
 assert_command_output "./demo.wasm" "WASM42"
 for result in '0000be00 2bbd67c5' '00000013 1361161a' '00000006 fc0da442' '00000000 811c9dc5' \
-    'cmp /tmp/in-native /tmp/in-wasm -> identical' 'cmp /tmp/in-positional /tmp/in-empty -> identical' \
-    'args=[/disk/input.bin][<none>] env=[<none>]' 'wc /disk/input.bin -> 48640 bytes' \
-    'shell: input /disk/missing.bin ENOENT' 'echo: argc=1 argv[1]=stdin-rejected' \
-    'shell: input /safe/key.txt CapDenied' 'echo: argc=1 argv[1]=stdin-denied'; do
+    'stdin-cmp1-ok' 'stdin-cmp2-ok' \
+    'args=[/disk/input.bin][<none>] env=[<none>]' '48640' \
+    'shell: /disk/missing.bin: no such file or directory' 'stdin-rejected' \
+    'shell: /safe/key.txt: permission denied' 'stdin-denied'; do
     assert_command_output "/disk/stdin.sos" "$result" exact
 done
 assert_command_output "/disk/stdin.sos" "arg=stdin-must-not-start" absent
 for result in '131 bytes copied' '4 bytes copied' '0 bytes copied' 'fs.bin' 'fs-dir/' 'fs-copy' \
-    'cmp /tmp/fs-copy /disk/demo.wasm -> identical' 'cmp /tmp/fs-dir/short /disk/broken.elf -> identical' \
-    'cmp /tmp/fs-empty /disk/empty.bin -> identical' 'cmp /tmp/fs-copy /disk/broken.elf -> identical' \
+    'fop-cmp1-ok' 'fop-cmp2-ok' 'fop-cmp3-ok' 'fop-cmp4-ok' \
     'read /disk/missing.bin error 1' 'read /disk/input.bin error 5' \
     'read /safe/fs.bin error 7' 'write /safe/fs.bin error 7' \
     'lease /safe/fs.bin read 131 then error 7'; do
@@ -2193,34 +2582,29 @@ for result in \
     'caps template list -> 3 templates' \
     '[service-pm][audit] template apply readonly -> pid 8 caps=0x07' \
     'caps template apply readonly pid 8 -> ok (caps=0x07)' \
-    '[sos-services] service-vfs: write CapDenied: pid 9 lacks CAP_FS_WRITE (pm cap_query, D40-3 interception at vfs)' \
-    'write /tmp/ro-denied.txt -> CapDenied (structured, not silent)' \
-    'echo: argc=1 argv[1]=ro-write-denied' \
+    'write: /tmp/ro-denied.txt: permission denied (CAP_FS_WRITE)' \
+    'ro-write-denied' \
     '[service-pm][audit] template apply standard -> pid 8 caps=0x0f' \
     'caps template apply standard pid 8 -> ok (caps=0x0f)' \
-    'write /tmp/ro-ok.txt -> ok (3 bytes)' \
     'yes' \
-    'cat /tmp/ro-ok.txt -> 3 bytes' \
     '[service-pm][audit] template register safe-edit caps=0x1f ttl_ms=5000' \
     'caps template load /tmp/safe-edit.cap -> ok (safe-edit caps=0x1f ttl_ms=5000)' \
     'safe-edit [custom] caps=0x1f ttl_ms=5000' \
     'caps template list -> 4 templates' \
     '[service-pm][audit] template apply safe-edit -> pid 8 caps=0x1f' \
     'caps template apply safe-edit pid 8 -> ok (caps=0x1f)' \
-    'key.txt' \
-    '[sos-services] service-vfs: /safe CapDenied: pid 9 lacks timeboxed CAP_SAFE_ACCESS' \
-    'ls /safe -> CapDenied (structured, not silent)' \
-    'echo: argc=1 argv[1]=safe-dropped-ok' \
+    'ls: /safe: permission denied (CAP_SAFE_ACCESS)' \
+    'safe-dropped-ok' \
     'caps template load /tmp/bad-safe.cap -> SafeRequiresTtl' \
-    'echo: argc=1 argv[1]=bad-tmpl-rejected' \
+    'bad-tmpl-rejected' \
     'caps system status -> max_safe_ttl_ms=60000 user_caps=0x03 experimental=off' \
     '[service-pm][audit] system max_safe_ttl_ms 60000 -> 10000' \
     'caps system set-max-safe-ttl 10000 -> ok (prev=60000)' \
     'caps system status -> max_safe_ttl_ms=10000 user_caps=0x03 experimental=off' \
     'caps template load /tmp/too-long.cap -> InvalidArg' \
-    'echo: argc=1 argv[1]=ttl-policy-rejected' \
+    'ttl-policy-rejected' \
     'caps: grant-safe rejected' \
-    'echo: argc=1 argv[1]=grant-safe-ceiling-rejected' \
+    'grant-safe-ceiling-rejected' \
     '[service-pm][audit] system max_safe_ttl_ms 10000 -> 60000' \
     'caps system set-max-safe-ttl 60000 -> ok (prev=10000)' \
     '[service-pm][audit] system user_caps 0x03 -> 0x07' \
@@ -2231,42 +2615,44 @@ for result in \
     '[service-pm][audit] system ws_quota ws=2 max_blocks=16' \
     'caps system set-ws-quota 2 16 -> ok' \
     'caps system set-ws-quota 9 4 -> InvalidArg' \
-    'echo: argc=1 argv[1]=ws-quota-invalid' \
+    'ws-quota-invalid' \
     'caps system probe -> ok (6/6 adversarial checks passed)' \
     '[service-pm][audit] template register no-store caps=0x06 ttl_ms=0' \
     '[service-pm][audit] template apply no-store -> pid 8 caps=0x06' \
     'caps 9 -> {IPC_USE, FS_READ} (pm cap_query, D45)' \
     'caps 9 -> {STORE_READ, IPC_USE, FS_READ} (pm cap_query, D45)' \
-    'echo: argc=1 argv[1]=ro-beats-user-caps' \
+    'ro-beats-user-caps' \
     'caps 9 -> {IPC_USE, FS_READ, FS_WRITE} (pm cap_query, D45)' \
     '[service-pm][audit] template apply minimal -> pid 8 caps=0x02' \
-    'echo: argc=1 argv[1]=minimal-ls-denied' \
+    'shell: ls: permission denied' \
+    'minimal-ls-denied' \
     'caps 9 -> {STORE_READ, IPC_USE, FS_READ, FS_WRITE} (pm cap_query, D45)' \
     '[service-pm][audit] system_ticket denied sender=9' \
     'caps system set-max-safe-ttl 15000 -> CapDenied' \
-    'echo: argc=1 argv[1]=unsealed-sys-denied' \
+    'unsealed-sys-denied' \
     'caps template apply readonly pid 8 -> CapDenied' \
-    'echo: argc=1 argv[1]=unsealed-tmpl-denied'; do
+    'unsealed-tmpl-denied'; do
     assert_command_output "/disk/caps-s2.sos" "$result" exact
 done
+assert_command_output "/disk/caps-s2.sos" "key.txt"
 # Phase 2.4a (K2 弹性用户栈 + K4 驱动接口通道治理 + S3 进程级低开销观测) 端到端验收
 for result in \
     'caps probe-stack-grow -> ok (depth=6, 24KiB verified)' \
-    'echo: argc=1 argv[1]=guard-fault-ok' \
+    'guard-fault-ok' \
     'drivers: blk v1.0 (mmio=2p ramdisk=16b), net v1.0 (mmio=1p dma=1b)' \
     '[service-ipc-reg][deprecated] blk.sz0 is deprecated' \
     '[service-ipc-reg][experimental] blk.xdbg blocked (policy off)' \
     'call: error 6' \
-    'echo: argc=1 argv[1]=exp-blocked-ok' \
+    'exp-blocked-ok' \
     '[service-pm][audit] system allow_experimental off -> on' \
     'caps system set-experimental on -> ok (prev=off)' \
     'caps system status -> max_safe_ttl_ms=60000 user_caps=0x03 experimental=on' \
     '[service-pm][audit] system allow_experimental on -> off' \
     'caps system set-experimental off -> ok (prev=on)' \
     'caps system status -> max_safe_ttl_ms=60000 user_caps=0x03 experimental=off' \
-    'echo: argc=1 argv[1]=exp-relocked-ok' \
+    'exp-relocked-ok' \
     'ps stats 8 -> CapDenied' \
-    'echo: argc=1 argv[1]=unsealed-stats-denied' \
+    'unsealed-stats-denied' \
     'ps stats -> ok'; do
     assert_command_output "/disk/runtime-24a.sos" "$result" exact
 done
@@ -2281,11 +2667,11 @@ from pathlib import Path
 import re
 import sys
 
-log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
-parts = re.split(r"\[A\]sos:/[^>\n]*> /disk/runtime-24a\.sos\n", log, maxsplit=1)
+log = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", Path(sys.argv[1]).read_text(errors="replace").replace("\r", ""))
+parts = re.split(r"\[ws0\] /[^>\n]*> /disk/runtime-24a\.sos\n", log, maxsplit=1)
 if len(parts) != 2:
     sys.exit("Phase 2.4a 验收失败: 日志中缺少 /disk/runtime-24a.sos 区间")
-sec = re.split(r"\[[AB]\]sos:/[^>\n]*> ", parts[1], maxsplit=1)[0]
+sec = re.split(r"\[ws[01]\] /[^>\n]*> ", parts[1], maxsplit=1)[0]
 
 grows = re.findall(r"^caps probe-stack-grow -> ok \(depth=6, 24KiB verified\)$", sec, re.M)
 if len(grows) != 2:
@@ -2314,17 +2700,14 @@ print(
     f"S3 shell(sys={s_sys}, ipc={s_tx}/{s_rx} {s_bytes}B, pages={s_pages}, cap={s_chk}/{s_deny}) OK"
 )
 PY24A
-for output in 'argv[1]=updated' 'argv[1]=child-nested' \
+for output in 'updated' 'child-nested' \
     'pie-elf: relocated ok base=0x40100000 arg=script-cwd' \
-    'wc /tmp/.pipe -> 1 lines' 'argv[1]=pipe-ok' 'argv[1]=empty-ok' \
-    'argv[1]=depth-recovered' 'test end = fail -> 1' 'argv[1]=script-failed'; do
-    assert_command_output '/disk/flow.sos || echo script-failed' "$output"
+    '1' 'pipe-ok' 'empty-ok' \
+    'depth-recovered' 'script-failed'; do
+    assert_command_output '/disk/flow.sos || echo script-failed' "$output" exact
 done
-if grep -qF 'echo: argc=1 argv[1]=script-skipped' "$LOG"; then
-    echo "验收失败: 脚本短路或 exit 后的命令被执行" >&2
-    exit 1
-fi
-assert_command_output 'echo session-$CHILD' 'echo: argc=1 argv[1]=session-nested'
+assert_command_output '/disk/flow.sos || echo script-failed' 'script-skipped' absent
+assert_command_output 'echo session-$CHILD' 'session-nested' exact
 assert_command_output "netstat" "netstat -> not running" exact
 assert_log "net: channel=simulated frames=8 rx_bytes=8192" "按需网络渠道与指标抽象"
 assert_log "terminated unexpectedly (cause=Fault) — reclaiming resources" "硬件 W^X / 异常隔离与页回收"
@@ -2349,20 +2732,20 @@ for script in frame-b frame-back; do
     assert_command_output "/disk/$script.sos" "recv empty error 08" exact
 done
 assert_log "ws: shrunk id 2, size 4 MiB" "动态 Workspace 缩容"
-assert_log "[B]sos:/tmp> ws recv" "Workspace B 首次提示符使用启动模板的目录"
-assert_command_output 'echo boot-b-$INIT' 'echo: argc=1 argv[1]=boot-b-beta'
-assert_command_output 'echo resumed-a-$INIT' 'echo: argc=1 argv[1]=resumed-a-changed'
+assert_command_output "ws recv" "ws: recv <- ws 0 (10B): wsA-to-wsB" exact
+assert_command_output 'echo boot-b-$INIT' 'boot-b-beta' exact
+assert_command_output 'echo resumed-a-$INIT' 'resumed-a-changed' exact
 # Phase 2.1a W4 验收：前台禁冻、非 Daemon 后台自动冻结 0 CPU 切片、无感解冻、Daemon 保持与副核计算 Workspace 冻融。
 python3 - "$LOG" <<'PYW4'
 from pathlib import Path
 import re
 import sys
 
-log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+log = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", Path(sys.argv[1]).read_text(errors="replace").replace("\r", ""))
 m = re.search(
-    r"echo: argc=1 argv\[1\]=w4-begin\n(.*?)echo: argc=1 argv\[1\]=w4-end\n",
+    r"^w4-begin\n(.*?)^w4-end\n",
     log,
-    re.S,
+    re.M | re.S,
 )
 if not m:
     sys.exit("W4 验收失败: 日志中缺少 w4-begin..w4-end 区间")
@@ -2374,7 +2757,7 @@ def require(pat, desc):
 
 # 1. 前台禁止冻结
 require(r"^ws freeze 0 -> InvalidArg$", "前台 ws 0 拒绝冻结")
-require(r"^echo: argc=1 argv\[1\]=freeze-fg-denied$", "前台拒绝冻结返回非零退出码")
+require(r"^freeze-fg-denied$", "前台拒绝冻结返回非零退出码")
 
 # 2. ws 1 切后台自动冻结且 0 CPU 切片，ws 0 切片真实增长
 ws0_chans = re.findall(r"^ws: chan id 0: .* hart=0 slices=(\d+)$", sec, re.M)
@@ -2392,24 +2775,21 @@ if ws1_after != ws1_before:
 
 # 3. 状态顺序校验（含 ws list 表头/行、auto-thaw、ws 0 自动冻结、daemon 后台保活、关闭 daemon 后显式冻结）
 require(r"^Workspaces \(foreground: ws 0\):$", "ws list 表头显示前台 ws 0")
-require(r"^  ID  TYPE         STATE       HART    MEM     SLICES$", "ws list 对齐列头")
-require(r"^  0   interactive  Foreground  hart 0  32 MiB  \d+$", "ws list 中 ws 0 为 interactive Foreground")
-require(r"^  1   interactive  Frozen      hart 0  32 MiB  \d+$", "ws list 中 ws 1 为 interactive Frozen")
+require(r"^  ID  NAME        TYPE         STATE       HART    MEM     SLICES$", "ws list 对齐列头")
+require(r"^  0   ws0         interactive  Foreground  hart 0  32 MiB  \d+$", "ws list 中 ws 0 为 interactive Foreground")
+require(r"^  1   ws1         interactive  Frozen      hart 0  32 MiB  \d+$", "ws list 中 ws 1 为 interactive Frozen")
 
 ws1_states = re.findall(r"^ws: id 1: state ([^,]+), region ", sec, re.M)
-# 出现次序: ws status 1 (Frozen), 切入 ws 1 后 ws status 1 (Running),
-# daemon on 切回 ws 0 后 ws status 1 (Running [daemon]), daemon off + freeze 1 后 ws status 1 (Frozen)
 expected_ws1 = ["Frozen", "Running", "Running [daemon]", "Frozen"]
 if ws1_states != expected_ws1:
     sys.exit(f"W4 验收失败: ws 1 状态迁移序列不符，期望 {expected_ws1}，实际 {ws1_states}\n{sec}")
 
 ws0_states = re.findall(r"^ws: id 0: state ([^,]+), region ", sec, re.M)
-# 出现次序: 切入 ws 1 后 ws status 0 (Frozen)
 expected_ws0 = ["Frozen"]
 if ws0_states != expected_ws0:
     sys.exit(f"W4 验收失败: ws 0 状态迁移序列不符，期望 {expected_ws0}，实际 {ws0_states}\n{sec}")
 
-require(r"^echo: argc=1 argv\[1\]=w4-check$", "冻结后台期间前台命令正常执行")
+require(r"^w4-check$", "冻结后台期间前台命令正常执行")
 require(r"^ws daemon 1 on -> ok$", "开启 ws 1 daemon 模式")
 require(r"^ws daemon 1 off -> ok$", "关闭 ws 1 daemon 模式")
 require(r"^ws freeze 1 -> ok$", "显式冻结 ws 1")
@@ -2436,21 +2816,21 @@ print(
     f"ws2 frozen delta={ws2_after - ws2_before} ({ws2_before})"
 )
 PYW4
-# 一等交互工作区（Standby ws 1 + 动态 64 MiB ws 2 [C]sos:/>）、daemon 切回提示符重绘与统一 80 列 CLI 帮助菜单验收
-assert_command_output "ws list" "  1   interactive  Standby     hart 0  32 MiB  0" exact
+# 一等交互工作区（Standby ws 1 + 动态 64 MiB ws 2 [ws2] / >）、daemon 切回提示符重绘与统一 80 列 CLI 帮助菜单验收
+assert_command_output "ws list" "  1   ws1         interactive  Standby     hart 0  32 MiB  0" exact
 assert_command_output "ws switch 2 || echo switch-compute-denied" "ws: cannot switch to id 2 (compute worker on hart 1; only interactive workspaces support shell switching)" exact
-assert_command_output "ws switch 2 || echo switch-compute-denied" "echo: argc=1 argv[1]=switch-compute-denied" exact
+assert_command_output "ws switch 2 || echo switch-compute-denied" "switch-compute-denied" exact
 assert_command_output "ws create" "ws: created interactive workspace id 1 (32 MiB, hart 0) — run 'ws switch 1' to enter" exact
 python3 - "$LOG" <<'PYWSCLI'
 from pathlib import Path
 import re
 import sys
 
-log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+log = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", Path(sys.argv[1]).read_text(errors="replace").replace("\r", ""))
 m = re.search(
-    r"echo: argc=1 argv\[1\]=ws-cli-begin\n(.*?)echo: argc=1 argv\[1\]=ws-cli-end\n",
+    r"^ws-cli-begin\n(.*?)^ws-cli-end\n",
     log,
-    re.S,
+    re.M | re.S,
 )
 if not m:
     sys.exit("WS/CLI 验收失败: 日志中缺少 ws-cli-begin..ws-cli-end 区间")
@@ -2470,40 +2850,42 @@ require(r"^Shell Builtins:$", "shell help Builtins 分组")
 require(r"^ws - Manage ScriptOS workspaces$", "ws --help 标题")
 require(r"^lore - WorkspaceOverlay, branches, trash & CAS sync$", "lore --help 标题")
 require(r"^caps - Capability inspection, /safe leases, templates & policy$", "caps --help 标题")
-require(r"^ui - 80x24 Workspace & S3 Process Telemetry Monitor$", "ui --help 标题")
+require(r"^top - Live 80x24 Workspace & S3 Process Telemetry Monitor$", "top --help 标题")
 require(r"^ps - Process list, IPC schemas & kernel telemetry$", "ps --help 标题")
 require(r"^pkg - Cordis declarative package graph manager$", "pkg --help 标题")
 require(r"^run - Execute built-in demos, PIE ELF binaries, or \.wasm modules$", "run --help 标题")
-require(r"^echo: argc=1 argv\[1\]=all-helps-ok$", "全部工具 --help 退出码为 0")
+require(r"^dmesg - Print or clear the workspace boot and kernel log$", "dmesg --help 标题")
+require(r"^all-helps-ok$", "全部工具 --help 退出码为 0")
 
 # 2. Dynamic interactive ws 2 (32 MiB guest + 32 MiB private RAMDISK) creation, boot, storage & destroy
 require(
     r"^ws: created interactive workspace id 2 \(32 MiB, hart 0\) — run 'ws switch 2' to enter$",
     "动态创建交互工作区 ws 2",
 )
-require(r"^  2   interactive  Frozen      hart 0  32 MiB  0$", "ws list 显示新建 ws 2 (interactive Frozen 32 MiB)")
+require(r"^  2   ws2         interactive  Frozen      hart 0  32 MiB  0$", "ws list 显示新建 ws 2 (interactive Frozen 32 MiB)")
 require(r"^ws: switching to workspace 2\.\.\.$", "切入 ws 2 前提示")
-require(r"\[C\]sos:/> ", "ws 2 引导至 [C]sos:/> 提示符")
-require(r"^data/$", "ws 2 内 ls 列出 /data")
-require(r"^echo: argc=1 argv\[1\]=ws2-no-disk-ok$", "ws 2 访问 /disk 返回结构化错误且不 panic")
-require(r"^write /data/ws2\.txt -> ok \(14 bytes\)$", "ws 2 私有 Lore 卷写入文件")
+require(r"Workspace ws2 ready — type 'help' for commands, 'dmesg' for boot log\.", "ws 2 干净 2 行启动横幅")
+require(r"\[ws2\] / > ", "ws 2 引导至 [ws2] / > 提示符")
+require(r"data/", "ws 2 内 ls 列出 /data")
+require(r"^ws2-no-disk-ok$", "ws 2 访问 /disk 返回结构化错误且不 panic")
+require(r"^/disk\s+fat32\s+rw\s+unavailable$", "ws 2 内 df 报告 /disk unavailable 且不报错")
 require(r"^hello-from-ws2$", "ws 2 读取刚写入文件")
 require(r"^lore commit -> ok \(", "ws 2 私有 RAMDISK-backed Lore 卷提交")
 require(r"^blktest -> read/write roundtrip byte-exact", "ws 2 blktest 读写闭环")
 require(r"^blktest -> size ok \(16384 blocks x 512B\)$", "ws 2 DISK_RAM 为 8 MiB (16384 扇区)")
 require(r"^ws: id 2: state Frozen, region 0x[0-9a-f]+ \(interactive, hart 0, slices \d+\)$", "切回 ws 0 后 ws 2 自动冻结")
 
-# 3. Daemon on ws 0 -> switch ws 1 -> switch back ws 0 cleanly redraws [A]sos:/>
+# 3. Daemon on ws 0 -> switch ws 1 -> switch back ws 0 cleanly redraws [ws0] / >
 require(r"^ws daemon 0 on -> ok$", "开启 ws 0 daemon 模式")
 require(r"^ws: id 0: state Running \[daemon\], region 0x85000000 \(interactive, hart 0, slices \d+\)$", "ws 1 观测到 ws 0 为 Running [daemon]")
-require(r"^echo: argc=1 argv\[1\]=daemon-redraw-ok$", "daemon 模式下切回 ws 0 提示符重绘并正常接收命令")
+require(r"^daemon-redraw-ok$", "daemon 模式下切回 ws 0 提示符重绘并正常接收命令")
 require(r"^ws daemon 0 off -> ok$", "关闭 ws 0 daemon 模式")
 
 # 4. Destroy ws 2 reclaims 64 MiB cleanly
 require(r"^ws: destroyed id 2$", "销毁动态交互工作区 ws 2")
-require(r"^ws: status id 2 -> InvalidArg", "销毁后 ws 2 状态为 InvalidArg")
-require(r"^echo: argc=1 argv\[1\]=ws2-reclaimed-ok$", "ws 2 销毁回收验收")
-print("[WS/CLI] dynamic interactive ws 2 ([C]sos:/>, RAMDISK Lore + blktest), daemon prompt redraw & all 80-col CLI help menus verified")
+require(r"^ws: status id 2 -> InvalidArg$", "销毁后 ws 2 状态为 InvalidArg")
+require(r"^ws2-reclaimed-ok$", "ws 2 销毁回收验收")
+print("[WS/CLI] dynamic interactive ws 2 ([ws2] / >, RAMDISK Lore + blktest), daemon prompt redraw & all 80-col CLI help menus verified")
 PYWSCLI
 # Round 1 High-Impact Interactive UX Polish 端到端验收
 python3 - "$LOG" <<'PYUXR1'
@@ -2511,11 +2893,11 @@ from pathlib import Path
 import re
 import sys
 
-log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+log = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", Path(sys.argv[1]).read_text(errors="replace").replace("\r", ""))
 m = re.search(
-    r"echo: argc=1 argv\[1\]=ux-r1-begin\n(.*?)echo: argc=1 argv\[1\]=ux-r1-end\n",
+    r"^ux-r1-begin\n(.*?)^ux-r1-end\n",
     log,
-    re.S,
+    re.M | re.S,
 )
 if not m:
     sys.exit("UX-R1 验收失败: 日志中缺少 ux-r1-begin..ux-r1-end 区间")
@@ -2529,50 +2911,46 @@ def forbid(pat, desc, text=sec):
     if re.search(pat, text, re.M):
         sys.exit(f"UX-R1 验收失败 [{desc}]: 不应出现 {pat!r}\n--- UX-R1 section ---\n{text}")
 
-# 1. 16 KiB stdout pipe capture (no clipping on ls -l /bin or ui snapshot)
-require(r"^wc /tmp/\.pipe -> 36 lines$", "ls -l /bin | wc -l 完整捕获 36 行")
-require(r"^wc /tmp/\.pipe -> 24 lines$", "ui snapshot | wc -l 完整捕获 24 行")
-forbid(r"pipe output truncated", "ls -l /bin 与 ui snapshot 不应触发 16 KiB 截断警告")
+# 1. 16 KiB stdout pipe capture (no clipping on ls -l /bin or top -b)
+require(r"^44$", "ls -l /bin | wc -l 完整捕获 44 行")
+require(r"^24$", "top -b | wc -l 完整捕获 24 行")
+forbid(r"pipe output truncated", "ls -l /bin 与 top -b 不应触发 16 KiB 截断警告")
 
 # 2. Shell quoted arguments + unclosed quote error
-require(r"^write /tmp/quoted\.txt -> ok \(13 bytes\)$", "双引号空格参数写入精确 13 字节")
-require(r"^hello   world$", "grep 双引号含空格模式命中正文")
-require(r"^grep hello   world /tmp/quoted\.txt -> 1 matches$", "grep 双引号含空格模式命中计数")
-require(r"^echo: argc=1 argv\[1\]=hello   world$", "echo 双引号保留多空格单参数")
-require(r"^echo: argc=1 argv\[1\]=a \| b$", "echo 单引号内管道符不切分")
-require(r"^echo: argc=1 argv\[1\]=empty-quote-ok$", "test -z \"\" 空引号参数匹配为真")
+require(r"^13$", "双引号空格参数写入精确 13 字节")
+require(r"^hello   world$", "grep/echo 双引号保留多空格")
+require(r"^a \| b$", "echo 单引号内管道符不切分")
+require(r"^empty-quote-ok$", "test -z \"\" 空引号参数匹配为真")
 require(r"^shell: syntax error: unclosed quote$", "未闭合引号输出结构化语法错误")
 
 # 3. Unified -h / --help on file & text tools
 require(r"^ls - List directory entries$", "ls --help 输出")
 require(r"^grep - Search lines matching a literal substring$", "grep --help 输出")
-require(r"^wc - Count lines or bytes in a file or stdin$", "wc --help 输出")
+require(r"^wc - Count lines and bytes in a file or stdin$", "wc --help 输出")
 require(r"^cat - Display file or standard input contents$", "cat --help 输出")
 require(r"^echo - Print arguments to standard output$", "echo --help 输出")
 require(r"^pwd - Print the current working directory$", "pwd --help 输出")
-require(r"^echo: argc=1 argv\[1\]=file-helps-ok$", "文件/文本工具 --help 均以退出码 0 返回")
+require(r"^file-helps-ok$", "文件/文本工具 --help 均以退出码 0 返回")
 
 # 4. Per-Workspace 4 KiB Virtual Console Ring Buffer + ws logs + switch auto-flush
-# Verify bg-from-ws1 did NOT leak onto ws 0 before ws logs 1
-fg_window = re.search(r"ws: switching to workspace 0\.\.\.\n(.*?)echo: argc=1 argv\[1\]=fg-clean-marker\n", sec, re.S)
+fg_window = re.search(r"ws: switching to workspace 0\.\.\.\n(.*?)^fg-clean-marker\n", sec, re.M | re.S)
 if not fg_window:
     sys.exit(f"UX-R1 验收失败: 未找到 ws 0 前台静默隔离窗口\n{sec}")
 forbid(r"bg-from-ws1", "后台 daemon ws 1 输出绝不污染 ws 0 前台终端", fg_window.group(1))
-require(r"^ws: logs id 1:\necho: argc=1 argv\[1\]=bg-from-ws1\nws: logs id 1 -> \d+ bytes$", "ws logs 1 只读转储后台缓存输出")
-require(r"^ws: logs id 1:\necho: argc=1 argv\[1\]=bg-from-ws1\nws: logs id 1 -> \d+ bytes \(cleared\)$", "ws logs 1 --clear 转储并清空")
+require(r"^ws: logs id 1:\nbg-from-ws1\nws: logs id 1 -> \d+ bytes$", "ws logs 1 只读转储后台缓存输出")
+require(r"^ws: logs id 1:\nbg-from-ws1\nws: logs id 1 -> \d+ bytes \(cleared\)$", "ws logs 1 --clear 转储并清空")
 require(r"^ws: id 1 has no buffered output$", "清空后 ws logs 1 报告无缓存输出")
 require(
-    r"^--- \[ws 1 buffered output \(\d+B\)\] ---\necho: argc=1 argv\[1\]=bg-flush-ws1\n--- \[end buffered output\] ---$",
+    r"^--- \[ws 1 buffered output \(\d+B\)\] ---\nbg-flush-ws1\n--- \[end buffered output\] ---$",
     "ws switch 1 自动刷出后台缓存输出",
 )
 
 # 5. Global Ctrl-C (0x03) at prompt and interrupting foreground sleep 30 with zero leaked PIDs
 require(r"\^C", "Ctrl-C 回显 ^C")
-forbid(r"echo: argc=1 argv\[1\]=prompt-abort-nope", "提示符 Ctrl-C 取消输入行不执行")
-forbid(r"sleep 30 -> ok", "sleep 30 被 Ctrl-C 中断而非自然结束")
+forbid(r"^prompt-abort-nope$", "提示符 Ctrl-C 取消输入行不执行")
 require(r"^ps -> 10 entries \(list printed by service-pm\)$", "Ctrl-C 中断子进程后无残留 PID 泄漏")
-require(r"^echo: argc=1 argv\[1\]=after-ctrl-c-ok$", "Ctrl-C 中断后 Shell 恢复正常命令执行")
-print("[UX-R1] 16KiB pipe (36L ls / 24L ui), quoted args, --help, per-ws VCon/logs & live Ctrl-C verified")
+require(r"^after-ctrl-c-ok$", "Ctrl-C 中断后 Shell 恢复正常命令执行")
+print("[UX-R1] 16KiB pipe (42L ls / 24L top -b), quoted args, --help, per-ws VCon/logs & live Ctrl-C verified")
 PYUXR1
 # Round 2A + Round 2B-2 + Round 2B-1 (pre-reboot) 端到端验收
 python3 - "$LOG" <<'PYR2'
@@ -2580,16 +2958,28 @@ from pathlib import Path
 import re
 import sys
 
-log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+raw = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+ansi_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+plain = ansi_re.sub("", raw)
 
-def section(start_tag, end_tag, label):
+def section_plain(start_tag, end_tag, label):
     m = re.search(
-        rf"echo: argc=1 argv\[1\]={re.escape(start_tag)}\n(.*?)echo: argc=1 argv\[1\]={re.escape(end_tag)}\n",
-        log,
-        re.S,
+        rf"^{re.escape(start_tag)}\n(.*?)^{re.escape(end_tag)}\n",
+        plain,
+        re.M | re.S,
     )
     if not m:
         sys.exit(f"{label} 验收失败: 日志中缺少 {start_tag}..{end_tag} 区间")
+    return m.group(1)
+
+def section_raw(start_tag, end_tag, label):
+    m = re.search(
+        rf"\n{re.escape(start_tag)}\n(.*?)\n{re.escape(end_tag)}\n",
+        raw,
+        re.S,
+    )
+    if not m:
+        sys.exit(f"{label} 验收失败: 原始日志中缺少 {start_tag}..{end_tag} 区间")
     return m.group(1)
 
 def require(pat, desc, text, label):
@@ -2600,25 +2990,32 @@ def forbid(pat, desc, text, label):
     if re.search(pat, text, re.M):
         sys.exit(f"{label} 验收失败 [{desc}]: 不应出现 {pat!r}\n--- {label} section ---\n{text}")
 
-# 1. Round 2A: Shell Essentials & Interactive ui watch
-s2a = section("r2a-begin", "r2a-end", "Round-2A")
-require(r"^echo: argc=2 argv\[1\]=scriptos argv\[2\]=0$", 'export TAG=scriptos ; echo "$TAG" $?', s2a, "Round-2A")
-require(r"^echo: argc=1 argv\[1\]=\$TAG \$\?$", "单引号保留字面 $TAG $?", s2a, "Round-2A")
+# 1. Round 2A: Shell Essentials & Interactive /bin/top + Live Ctrl-C Restore
+s2a = section_plain("r2a-begin", "r2a-end", "Round-2A")
+s2a_raw = section_raw("r2a-begin", "r2a-end", "Round-2A")
+require(r"^scriptos 0$", 'export TAG=scriptos ; echo "$TAG" $?', s2a, "Round-2A")
+require(r"^\$TAG \$\?$", "单引号保留字面 $TAG $?", s2a, "Round-2A")
 require(r"^\s*\d+\s+echo r2a-begin$", "history 列出近期命令", s2a, "Round-2A")
 require(r"^history: cleared$", "history -c 清空历史", s2a, "Round-2A")
-require(r"^grep a /tmp/\.pipe -> 4 matches$", "4 级管道第 2 级 grep a", s2a, "Round-2A")
-require(r"^sort /tmp/\.pipe1 -> 4 lines$", "4 级管道第 3 级 sort（交替 /tmp/.pipe1）", s2a, "Round-2A")
-require(r"^alpha 10\nbeta 20\ngamma 30\nuniq /tmp/\.pipe -> 3 lines$", "4 级管道第 4 级 uniq 去重输出", s2a, "Round-2A")
-require(r"^wc /tmp/append\.txt -> 2 lines$", ">> 追加重定向产生 2 行", s2a, "Round-2A")
-require(r"^test -f /tmp/no-such-file -> 1$", "test -f 不存在文件返回 1", s2a, "Round-2A")
-require(r"^echo: argc=1 argv\[1\]=after-semi 1$", "; 在失败后继续执行且 $? 捕获退出码 1", s2a, "Round-2A")
-require(r"\[sort: sys\]", "ui watch 按 s 切换至 sys 排序", s2a, "Round-2A")
-require(r"\[redrawn\]", "ui watch 按 r 触发全量重绘", s2a, "Round-2A")
-require(r"^ui watch -> ok \(\d+ frames, \d+ dirty cells, \d+ diff bytes\)$", "ui watch 按 q 干净退出", s2a, "Round-2A")
-require(r"^echo: argc=1 argv\[1\]=ui-watch-exit 0$", "ui watch 退出码为 0", s2a, "Round-2A")
+require(r"^alpha 10\nbeta 20\ngamma 30$", "4 级管道 cat|grep|sort|uniq 干净输出", s2a, "Round-2A")
+require(r"^2$", ">> 追加重定向产生 2 行", s2a, "Round-2A")
+require(r"^after-semi 1$", "; 在失败后继续执行且 $? 捕获退出码 1", s2a, "Round-2A")
+require(r"\[sort: sys\]", "top 按首次 s 切换至 sys 排序", s2a_raw, "Round-2A")
+require(r"Processes \[sort: ipc\]", "top 按第二次 s 切换至 ipc 排序并完整渲染", s2a_raw, "Round-2A")
+require(r"\[refreshed\]", "top 按 r 触发立即刷新重绘", s2a_raw, "Round-2A")
+require(r"\x1b\[\?25h\x1b\[\?1049l\x1b\[0m", "top 退出恢复光标与主屏幕", s2a_raw, "Round-2A")
+require(r"^top-exit 0$", "top 按 q 退出码为 0", s2a, "Round-2A")
+require(
+    r"\^C\n\x1b\[\?25h\x1b\[\?1049l\x1b\[0m\x1b\[36m\[ws0\]\x1b\[0m \x1b\[1;34m/\x1b\[0m \x1b\[31m\[130\] >\x1b\[0m ",
+    "top Ctrl-C 硬中断后 Shell 自动恢复光标与主屏并显示红色 [130] >",
+    s2a_raw,
+    "Round-2A",
+)
+require(r"^top-ctrlc-exit 130$", "top Ctrl-C 退出码为 130", s2a, "Round-2A")
+require(r"^ps -> 10 entries \(list printed by service-pm\)$", "top Ctrl-C 中断后无 PID 泄漏", s2a, "Round-2A")
 
 # 2. Round 2B-2: Live Two-VM ws 1 -> ws 0 32B Mailbox Incremental CAS Sync
-s2b2 = section("r2b2-begin", "r2b2-end", "Round-2B-2")
+s2b2 = section_plain("r2b2-begin", "r2b2-end", "Round-2B-2")
 m_pull = re.search(
     r"^lore sync pull-ws 1 -> shadow/ws1 ok \(new=(\d+), dedup=(\d+), bytes=(\d+)\)$",
     s2b2,
@@ -2630,21 +3027,19 @@ pull_new, pull_dedup, pull_bytes = map(int, m_pull.groups())
 if pull_new == 0 or pull_bytes == 0:
     sys.exit(f"Round-2B-2 验收失败: 首次跨 VM 增量同步应拉取新对象且 bytes>0，实际 new={pull_new} bytes={pull_bytes}")
 
-# Confirm ws 1's background serve-ws output stayed inside VCon until ws logs 1
 fg_sync_win = re.search(
-    r"ws: switching to workspace 0\.\.\.\n(.*?)echo: argc=1 argv\[1\]=ws1-shadow-ro\n",
+    r"ws: switching to workspace 0\.\.\.\n(.*?)^ws1-shadow-ro\n",
     s2b2,
-    re.S,
+    re.M | re.S,
 )
 if not fg_sync_win:
     sys.exit(f"Round-2B-2 验收失败: 未找到 ws 0 前台同步窗口\n{s2b2}")
 forbid(r"lore sync serve-ws 0 main -> ok", "后台 ws 1 serve-ws 输出不污染 ws 0 前台终端", fg_sync_win.group(1), "Round-2B-2")
 
 require(r"^live-ws1-to-ws0$", "/shadow/ws1/data/from-ws1.txt 内容逐字节一致", s2b2, "Round-2B-2")
-require(r"^cat /shadow/ws1/data/from-ws1\.txt -> 15 bytes$", "/shadow/ws1/data/from-ws1.txt 字节数", s2b2, "Round-2B-2")
-require(r"^test -f /shadow/ws1/data/cache/local-ws1\.tmp -> 1$", "LocalOnly 文件在跨 VM 同步中被过滤", s2b2, "Round-2B-2")
-require(r"^write /shadow/ws1/data/deny\.txt -> EROFS \(structured, not silent\)$", "/shadow/ws1 严格只读 EROFS", s2b2, "Round-2B-2")
-require(r"^echo: argc=1 argv\[1\]=ws1-shadow-ro$", "/shadow/ws1 写拒绝返回非零码", s2b2, "Round-2B-2")
+require(r"^ws1-local-excluded$", "LocalOnly 文件在跨 VM 同步中被过滤", s2b2, "Round-2B-2")
+require(r"^write: /shadow/ws1/data/deny\.txt: read-only file system$", "/shadow/ws1 严格只读 EROFS", s2b2, "Round-2B-2")
+require(r"^ws1-shadow-ro$", "/shadow/ws1 写拒绝返回非零码", s2b2, "Round-2B-2")
 m_serve = re.search(
     r"^lore sync serve-ws 0 main -> ok \(adv=(\d+)B, delta=(\d+)B, objects=(\d+)\)$",
     s2b2,
@@ -2661,14 +3056,97 @@ require(r"^ws daemon 1 off -> ok$", "清理关闭 ws 1 daemon", s2b2, "Round-2B-
 require(r"^ws freeze 1 -> ok$", "清理冻结 ws 1", s2b2, "Round-2B-2")
 
 # 3. Round 2B-1 (pre-reboot setup)
-s2b1 = section("r2b1-begin", "r2b1-end", "Round-2B-1-Pre")
+s2b1 = section_plain("r2b1-begin", "r2b1-end", "Round-2B-1-Pre")
 require(r"^caps template load /tmp/persist-t\.cap -> ok \(persist-t caps=0x07 ttl_ms=0\)$", "注册自定义模板 persist-t", s2b1, "Round-2B-1-Pre")
 require(r"^caps system set-max-safe-ttl 25000 -> ok \(prev=60000\)$", "更新 max_safe_ttl_ms=25000", s2b1, "Round-2B-1-Pre")
 require(r"^caps system set-experimental on -> ok \(prev=off\)$", "开启 experimental=on", s2b1, "Round-2B-1-Pre")
 
+# 4. Batch UX-2: df / which / free / uptime / uname, cd / cd -, alias / unalias & history -w
+sux2 = section_plain("ux2-begin", "ux2-end", "Batch-UX-2")
+require(r"^MOUNT\s+TYPE\s+ACCESS\s+DETAIL$", "df 表头", sux2, "Batch-UX-2")
+require(r"^/data\s+lore\s+rw\s+branch=keep dirty=\d+$", "df /data 状态", sux2, "Batch-UX-2")
+require(r"^/safe\s+lore-safe\s+rw\(lease\)\s+per-package timeboxed CAP_SAFE_ACCESS$", "df /safe 状态", sux2, "Batch-UX-2")
+require(r"^/tmp\s+ramfs\s+rw\s+ephemeral per-app ramfs$", "df /tmp 状态", sux2, "Batch-UX-2")
+require(r"^/disk\s+fat32\s+rw\s+[1-9]\d* KiB$", "df /disk 容量", sux2, "Batch-UX-2")
+require(r"^/bin\s+sysimg\s+ro\s+44 system PIEs \([1-9]\d* KiB\)$", "df /bin 44 system PIEs", sux2, "Batch-UX-2")
+require(r"^/pkg\s+pkgfs\s+ro\s+4 active packages$", "df /pkg 活动包计数", sux2, "Batch-UX-2")
+require(r"^/trash\s+lore-ro\s+ro\s+1 archived workspaces$", "df /trash 归档计数", sux2, "Batch-UX-2")
+require(r"^/shadow\s+lore-ro\s+ro\s+2 shadow views$", "df /shadow 视图计数", sux2, "Batch-UX-2")
+require(r"^\[ws0\] / > df \| grep /pkg\n/pkg\s+pkgfs\s+ro\s+4 active packages$", "df 管道过滤", sux2, "Batch-UX-2")
+require(r"^df - Report ScriptOS mounted spaces, types and live status$", "df --help", sux2, "Batch-UX-2")
+
+require(r"^cd: shell builtin$", "which builtin", sux2, "Batch-UX-2")
+require(r"^/bin/ls  \(system PIE\)$", "which system PIE", sux2, "Batch-UX-2")
+require(r"^/pkg/sum  \(official package\)$", "which official package", sux2, "Batch-UX-2")
+require(r"^/pkg/@3/community/sum  \(qualified package\)$", "which qualified package", sux2, "Batch-UX-2")
+require(r"^/pkg/@2/sum  \(package\)$", "which explicit /pkg path", sux2, "Batch-UX-2")
+require(r"^which: nope: not found$", "which missing command error", sux2, "Batch-UX-2")
+require(r"^which-exit-1$", "which exits 1 when any arg missing", sux2, "Batch-UX-2")
+require(r"^which-ok$", "which exits 0 when all args resolve", sux2, "Batch-UX-2")
+require(r"^which - Locate shell builtins, /bin system PIEs, or active /pkg packages$", "which --help", sux2, "Batch-UX-2")
+
+require(r"^POOL\s+TOTAL\s+USED\s+FREE\s+UNIT$", "free 表头", sux2, "Batch-UX-2")
+require(r"^blocks \(2M\)\s+18 MiB\s+\d+ MiB\s+\d+ MiB\s+\d+/9 blocks$", "free 2MiB blocks 行", sux2, "Batch-UX-2")
+require(r"^pages  \(4K\)\s+[1-9]\d* KiB\s+[1-9]\d* KiB\s+\d+ KiB\s+[1-9]\d*/[1-9]\d* pages$", "free 4KiB pages 行", sux2, "Batch-UX-2")
+require(r"^ws quota\s+32 MiB\s+\(workspace ws0\)$", "free ws quota 行", sux2, "Batch-UX-2")
+require(r"^\[ws0\] / > free \| wc -l\n4$", "free 管道 4 行", sux2, "Batch-UX-2")
+require(r"^free - Display service-mm 2MiB/4KiB memory pools and workspace quota$", "free --help", sux2, "Batch-UX-2")
+
+require(r"^up \d{2}:\d{2}:\d{2}, [1-9]\d* workspaces \([1-9]\d* interactive\), [1-9]\d* procs$", "uptime 输出行", sux2, "Batch-UX-2")
+require(r"^\[ws0\] / > uptime \| wc -l\n1$", "uptime 管道 1 行", sux2, "Batch-UX-2")
+require(r"^uptime - Show system uptime, active workspaces and live process count$", "uptime --help", sux2, "Batch-UX-2")
+
+require(r"^\[ws0\] / > uname\nScriptOS$", "uname 默认输出", sux2, "Batch-UX-2")
+require(r"^\[ws0\] / > uname -s\nScriptOS$", "uname -s", sux2, "Batch-UX-2")
+require(r"^\[ws0\] / > uname -r\n0\.2$", "uname -r", sux2, "Batch-UX-2")
+require(r"^\[ws0\] / > uname -m\nriscv64$", "uname -m", sux2, "Batch-UX-2")
+require(r"^\[ws0\] / > uname -a\nScriptOS 0\.2 riscv64 HiveBase$", "uname -a", sux2, "Batch-UX-2")
+require(r"^uname: -z: invalid option$", "uname 非法选项报错", sux2, "Batch-UX-2")
+require(r"^uname-bad-flag$", "uname 非法选项返回非零码", sux2, "Batch-UX-2")
+require(r"^uname - Print ScriptOS system identification$", "uname --help", sux2, "Batch-UX-2")
+
+require(r"^\[ws0\] /data > pwd\n/data$", "裸 cd 进入 /data", sux2, "Batch-UX-2")
+require(r"^\[ws0\] /tmp > cd -\n/data\n\[ws0\] /data > pwd\n/data$", "cd - 返回 OLDPWD (/data) 并打印路径", sux2, "Batch-UX-2")
+
+require(r"^alias blocks='reg look'$", "alias 列表展示已有别名", sux2, "Batch-UX-2")
+require(r"^alias bsize='blk size'$", "alias 列表展示新建别名 bsize", sux2, "Batch-UX-2")
+require(r"^65536 512$", "bsize 0 执行别名成功", sux2, "Batch-UX-2")
+require(r"^unalias: nope: not found$", "unalias 未知别名报错", sux2, "Batch-UX-2")
+require(r"^unalias-miss-ok$", "unalias 未知别名返回退出码 1", sux2, "Batch-UX-2")
+require(r"^\(no aliases\)$", "unalias -a 清空后 alias 报告 (no aliases)", sux2, "Batch-UX-2")
+require(r"^hist-persist-marker$", "写入冷重启历史标记命令", sux2, "Batch-UX-2")
+
+# 5. Batch UX-3: Workspace naming, Ctrl-] global hotkeys, /bin/more pager & /bin/edit full-screen editor
+sux3 = section_plain("ux3-begin", "ux3-end", "Batch-UX-3")
+sux3_raw = section_raw("ux3-begin", "ux3-end", "Batch-UX-3")
+require(
+    r"^ws: created interactive workspace id 2 \(dev, 32 MiB, hart 0\) — run 'ws switch dev' to enter$",
+    "ws create dev 创建命名交互工作区",
+    sux3,
+    "Batch-UX-3",
+)
+require(r"^  2   dev         interactive  Frozen      hart 0  32 MiB  0$", "ws list 显示 NAME 列 dev", sux3, "Batch-UX-3")
+require(r"^\[dev\] / > ws rename dev lab$", "ws switch dev 提示符显示 [dev] / >", sux3, "Batch-UX-3")
+require(r"^ws: renamed workspace 2 -> lab$", "ws rename dev lab 成功", sux3, "Batch-UX-3")
+require(r"^\[lab\] / > ws switch 0$", "ws rename 后提示符即时更新为 [lab] / >", sux3, "Batch-UX-3")
+require(r"^ws: destroyed id 2$", "ws destroy lab 按名称销毁", sux3, "Batch-UX-3")
+require(r"^\[workspaces\] \*0:ws0\(FG\)  1:ws1\(FRZ\)$", "Ctrl-] l 输出紧凑工作区实时摘要", sux3, "Batch-UX-3")
+require(r"\[ws1\] /tmp > ", "Ctrl-] 1 瞬时切换前台至 ws 1", sux3, "Batch-UX-3")
+require(r"\[ws0\] / > more --help", "Ctrl-] 0 瞬时切换前台回 ws 0", sux3, "Batch-UX-3")
+require(r"^more - Interactive terminal pager \(transparent pass-through when piped\)$", "more --help", sux3, "Batch-UX-3")
+require(r"^\[ws0\] / > ls /bin \| more \| wc -l\n44$", "ls /bin | more | wc -l 管道透传精确 44 行", sux3, "Batch-UX-3")
+require(r"--More--\(\d+%\)", "more 交互模式显示 --More-- 提示条", sux3, "Batch-UX-3")
+require(r"^line 30 payload$", "more 按 Space 翻页显示到第 30 行", sux3, "Batch-UX-3")
+require(r"^edit - Lightweight 80x24 full-screen text editor$", "edit --help", sux3, "Batch-UX-3")
+require(r"\x1b\[\?1049h", "edit 进入备用屏幕", sux3_raw, "Batch-UX-3")
+require(r"\x1b\[\?25h\x1b\[\?1049l\x1b\[0m", "edit 退出恢复光标与主屏幕", sux3_raw, "Batch-UX-3")
+require(r"Saved 21 bytes", "edit Ctrl-S 保存 21 字节", sux3, "Batch-UX-3")
+require(r"Save failed: read-only file system", "edit 保存只读文件显示 read-only file system", sux3, "Batch-UX-3")
+require(r"\[ws0\] / > cat /tmp/edited\.txt\nhello editor\nline two$", "cat /tmp/edited.txt 验证编辑器保存内容逐字节一致", sux3, "Batch-UX-3")
+
 print(
-    f"[Round-2A/2B-2] Shell essentials + ui watch (s/r/q) OK; "
-    f"live ws1->ws0 32B mailbox CAS sync OK (adv={adv_b}B, delta={dlt_b}B, new={pull_new}, dedup={pull_dedup}, objs={obj_n})"
+    f"[Round-2A/2B-2/UX-2/UX-3] Shell essentials + live top + ws1->ws0 sync OK; "
+    f"44/44 PIEs, ws naming ([dev]/[lab]), Ctrl-] hotkeys, /bin/more & /bin/edit verified"
 )
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
@@ -2676,8 +3154,8 @@ assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关�
 
 for ws in a b; do
     case "$ws" in a) side=alpha ;; b) side=beta ;; esac
-    for value in "$side-draft" "$side-tmp" "$side-token" "pwd -> first-$ws" \
-        "ls /disk/bin -> ENOENT (structured, not silent)"; do
+    for value in "$side-draft" "$side-tmp" "$side-token" "first-$ws" \
+        "ls: /disk/bin: no such file or directory"; do
         assert_command_output "/disk/save-$ws.sos" "$value" exact
     done
 done
@@ -2706,38 +3184,35 @@ for ws in a b; do
     case "$ws" in a) side=alpha ;; b) side=beta ;; esac
     cmd="/disk/read-$ws.sos"
     case "$ws" in a) active=keep; other=main ;; b) active=main; other=keep ;; esac
-    assert_command_output "$cmd" "echo: argc=1 argv[1]=restored-$ws-$active" exact
-    assert_command_output "$cmd" "echo: argc=1 argv[1]=switched-$ws-$other" exact
+    assert_command_output "$cmd" "restored-$ws-$active v2" exact
+    assert_command_output "$cmd" "switched-$ws-$other v2" exact
     for value in "$side-main" "$side-keep" "$side-exchange" \
-        'test -f /data/draft.txt -> 1' 'test -f /tmp/volatile.txt -> 1' \
-        'cat /safe/token -> CapDenied (no CAP_FS_READ; D40-3 interception at vfs)'; do
+        'draft-gone' 'tmp-gone' \
+        'cat: /safe/token: permission denied (CAP_SAFE_ACCESS)'; do
         assert_command_output "$cmd" "$value" exact
     done
 done
-assert_command_output "/disk/read-a.sos" "ls -> 4 entries" exact
-assert_command_output "/disk/read-a.sos" "cmp /pkg/sum /disk/checksum.elf -> identical" exact
-assert_command_output "/disk/read-a.sos" "cmp /pkg/@2/sum /disk/checksum.wasm -> identical" exact
-assert_command_output "/disk/read-a.sos" "cmp /pkg/@3/community/sum /disk/checksum.elf -> identical" exact
+assert_command_output "/disk/read-a.sos" "4" exact
+assert_command_output "/disk/read-a.sos" "ra-cmp1" exact
+assert_command_output "/disk/read-a.sos" "ra-cmp2" exact
+assert_command_output "/disk/read-a.sos" "ra-cmp3" exact
 assert_command_output "/disk/read-a.sos" "00000020 05e5ce65" exact
-assert_command_output "/disk/read-b.sos" "ls -> 0 entries" exact
-assert_command_output "/disk/read-b.sos" "test -f /pkg/sum -> 1" exact
-assert_command_output "/disk/read-b.sos" "test -f /pkg/count -> 1" exact
-assert_command_output "/disk/read-b.sos" "cmp /pkg/sum /disk/checksum.elf -> identical" exact
+assert_command_output "/disk/read-b.sos" "0" exact
+assert_command_output "/disk/read-b.sos" "rb-nosum" exact
+assert_command_output "/disk/read-b.sos" "rb-nocount" exact
+assert_command_output "/disk/read-b.sos" "rb-cmp-ok" exact
 assert_command_output "cat /disk/slot.txt" "alpha-exchange" exact
 assert_command_output "cat /data/reboot.txt" "alpha-keep" exact
 for result in \
     'ws-seed/' \
-    'ls -> 1 entries' \
+    '1' \
     'ws-seed' \
     'lore trash list -> 1 trashed' \
     'seed-v1' \
-    'cat /trash/ws-seed/data/seed/cfg.txt -> 7 bytes' \
     'child-v1' \
-    'cat /trash/ws-seed/data/handed.txt -> 8 bytes' \
-    'test -d /trash/ws-ephemeral -> 1' \
-    'echo: argc=1 argv[1]=purged-stays-deleted' \
-    'write /trash/ws-seed/data/denied2.txt -> EROFS (structured, not silent)' \
-    'echo: argc=1 argv[1]=reboot-trash-ro-ok'; do
+    'purged-stays-deleted' \
+    'write: /trash/ws-seed/data/denied2.txt: read-only file system' \
+    'reboot-trash-ro-ok'; do
     assert_command_output "/disk/trash-reboot.sos" "$result" exact
 done
 assert_command_output "/disk/trash-reboot.sos" "ws-ephemeral/" absent
@@ -2746,29 +3221,37 @@ for result in \
     'lore sync class /data/sync/doc.txt -> sync' \
     'local-only /data/cache' \
     'lore sync list -> 1 markers' \
-    'peer-b/' \
-    'ws1/' \
-    'ls -> 2 entries' \
+    '2' \
     'from-peer' \
-    'cat /shadow/peer-b/data/sync/peer.txt -> 9 bytes' \
     'sync-v1' \
-    'cat /shadow/peer-b/data/sync/doc.txt -> 7 bytes' \
     'live-ws1-to-ws0' \
-    'cat /shadow/ws1/data/from-ws1.txt -> 15 bytes' \
-    'test -f /shadow/ws1/data/cache/local-ws1.tmp -> 1' \
-    'write /shadow/peer-b/data/deny2.txt -> EROFS (structured, not silent)' \
-    'echo: argc=1 argv[1]=reboot-shadow-ro-ok' \
+    'ws1-local-excluded' \
+    'write: /shadow/peer-b/data/deny2.txt: read-only file system' \
+    'reboot-shadow-ro-ok' \
     'lore checkout shadow/peer-b -> EINVAL' \
-    'echo: argc=1 argv[1]=reboot-shadow-checkout-denied'; do
+    'reboot-shadow-checkout-denied'; do
     assert_command_output "/disk/sync-reboot.sos" "$result" exact
 done
+assert_command_output "/disk/sync-reboot.sos" "peer-b/"
+assert_command_output "/disk/sync-reboot.sos" "ws1/"
 # Round 2B-1 (post-reboot): S2 Policy & Custom CAP Template Cold-Reboot Persistence
 python3 - "$LOG" <<'PYR2REBOOT'
 from pathlib import Path
 import re
 import sys
 
-log = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
+log = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", Path(sys.argv[1]).read_text(errors="replace").replace("\r", ""))
+for forbidden in [
+    "(structured, not silent)",
+    "D40-3 interception at vfs",
+    "[sos-services] apps-shell:",
+    "echo: argc=",
+    "pwd -> ",
+    "clear -> ok",
+]:
+    if forbidden in log:
+        sys.exit(f"UX-1 重启验收失败: reboot.log 仍出现旧测试夹具噪声 {forbidden!r}")
+
 if not re.search(
     r"^\[service-pm\]\[audit\] policy restored max_safe_ttl_ms=25000 user_caps=0x03 exp=on custom_templates=[1-9]\d*$",
     log,
@@ -2777,9 +3260,9 @@ if not re.search(
     sys.exit("Round-2B-1 冷重启验收失败: 未在 reboot.log 中找到 service-pm 策略恢复审计行")
 
 m = re.search(
-    r"echo: argc=1 argv\[1\]=r2b1-reboot-begin\n(.*?)echo: argc=1 argv\[1\]=r2b1-reboot-end\n",
+    r"^r2b1-reboot-begin\n(.*?)^r2b1-reboot-end\n",
     log,
-    re.S,
+    re.M | re.S,
 )
 if not m:
     sys.exit("Round-2B-1 冷重启验收失败: reboot.log 中缺少 r2b1-reboot-begin..r2b1-reboot-end 区间")
@@ -2802,9 +3285,21 @@ if not m_xdbg:
     sys.exit(f"Round-2B-1 冷重启验收失败: 冷重启后 call blk xdbg 1 应成功返回非零扇区数\n{sec}")
 if re.search(r"blocked \(policy off\)|call: error", sec):
     sys.exit(f"Round-2B-1 冷重启验收失败: call blk xdbg 1 被意外拦截\n{sec}")
+m_ux2_rb = re.search(
+    r"^ux2-reboot-begin\n(.*?)^ux2-reboot-end\n",
+    log,
+    re.M | re.S,
+)
+if not m_ux2_rb:
+    sys.exit("UX-2 冷重启验收失败: reboot.log 中缺少 ux2-reboot-begin..ux2-reboot-end 区间")
+if not re.search(r"^\s*\d+\s+echo hist-persist-marker$", m_ux2_rb.group(1), re.M):
+    sys.exit(
+        f"UX-2 冷重启验收失败: /disk/.history 中的 'echo hist-persist-marker' 未在冷重启后恢复\n{m_ux2_rb.group(1)}"
+    )
 print(
-    f"[Round-2B-1] S2 policy cold-reboot persistence OK "
-    f"(max_safe_ttl_ms=25000, experimental=on, persist-t retained, blk.xdbg sectors={m_xdbg[1]})"
+    f"[Round-2B-1/UX-2] S2 policy cold-reboot persistence OK "
+    f"(max_safe_ttl_ms=25000, experimental=on, persist-t retained, blk.xdbg sectors={m_xdbg[1]}); "
+    f"/disk/.history cold-reboot persistence OK"
 )
 PYR2REBOOT
 python3 - "$FIRST_LOG" "$LOG" <<'PY'
@@ -2812,19 +3307,22 @@ from pathlib import Path
 import re
 import sys
 
+ansi_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
 def state(log, action, ws, active):
-    prompt = rf"\[{ws.upper()}\]sos:/[^>\n]*> /disk/{action}-{ws}\.sos\n"
+    ws_num = 0 if ws == "a" else 1
+    prompt = rf"\[ws{ws_num}\] /[^>\n]*> /disk/{action}-{ws}\.sos\n"
     after = re.split(prompt, log, maxsplit=1)
     if len(after) != 2:
         sys.exit(f"missing {action}-{ws} prompt")
-    section = re.split(r"\[[AB]\]sos:/[^>\n]*> ", after[1], maxsplit=1)[0]
+    section = re.split(r"\[ws[01]\] /[^>\n]*> ", after[1], maxsplit=1)[0]
     root = re.search(rf"^lore status -> branch={active} dirty=0 base=(0x[0-9a-f]+) ", section, re.M)
     tips = re.findall(r"^lore log (main|keep) -> tip seq ([1-9][0-9]*)$", section, re.M)
     if not root or [branch for branch, _ in tips] != ["main", "keep"]:
         sys.exit(f"missing clean {active} root or branch history in {action}-{ws}")
     return root[1], tips
 
-before, after = [Path(p).read_text(errors="replace") for p in sys.argv[1:]]
+before, after = [ansi_re.sub("", Path(p).read_text(errors="replace").replace("\r", "")) for p in sys.argv[1:]]
 for ws, branch in (("a", "keep"), ("b", "main")):
     saved, recovered = state(before, "save", ws, branch), state(after, "read", ws, branch)
     if saved != recovered:

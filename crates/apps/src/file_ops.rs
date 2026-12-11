@@ -6,35 +6,19 @@
 use core::mem::MaybeUninit;
 
 use crate::cmd::{
-    cmp_first_diff, is_help_opt, is_help_opt_bytes, mtime_is_newer, name_matches, parse_dd,
-    parse_ls_entry, parse_opts, parse_test, resolve_path, vfs_err_name, DdErr, ParseOptsErr,
-    TestErr, TestKind, ARGC_MAX, FIND_MAX_DEPTH, SHELL_PATH_MAX,
+    cmp_first_diff, compute_ls_grid, hex_lower, is_help_opt, is_help_opt_bytes, line_spans,
+    ls_entry_color, mtime_is_newer, name_matches, parse_dd, parse_ls_entry, parse_opts, parse_test,
+    resolve_path, sort_span_order, DdErr, ParseOptsErr, TestErr, TestKind, ARGC_MAX,
+    FIND_MAX_DEPTH, LS_TERM_WIDTH, SHELL_PATH_MAX,
 };
-use crate::file_readers::{collect_args, print_vfs_err_detail, STDIN_LABEL};
-use sos_app::{stdin_is_present, write};
-use sos_services::{
-    app_vfs::Client,
-    console::{putdec, puthex_bytes, putstr},
-    vfs_protocol::{ERR_CAP_DENIED, ERR_ISDIR},
-};
+use crate::file_readers::{collect_args, print_vfs_cmd_err, STDIN_LABEL};
+use sos_app::{is_stdout_captured, stdin_is_present, write};
+use sos_services::{app_vfs::Client, console::putstr, vfs_protocol::ERR_ISDIR};
 
 const TREE_LIST_CAP: usize = 2048;
+const MAX_LS_ENTRIES: usize = 128;
 
-fn print_vfs_err(code: u32) {
-    putstr(vfs_err_name(code));
-    putstr(" (structured, not silent)\n");
-}
-
-fn print_vfs_write_err_detail(code: u32) {
-    if code == ERR_CAP_DENIED {
-        putstr("CapDenied (no CAP_FS_WRITE; D40-3 interception at vfs)\n");
-    } else {
-        print_vfs_err(code);
-    }
-}
-
-fn write_dec_stdout(mut v: u64) {
-    let mut buf = [0u8; 20];
+fn format_u64_dec(mut v: u64, buf: &mut [u8; 20]) -> &[u8] {
     let mut i = buf.len();
     loop {
         i -= 1;
@@ -44,7 +28,40 @@ fn write_dec_stdout(mut v: u64) {
             break;
         }
     }
-    write(&buf[i..]);
+    &buf[i..]
+}
+
+fn write_dec_stdout(v: u64) {
+    let mut buf = [0u8; 20];
+    write(format_u64_dec(v, &mut buf));
+}
+
+fn write_spaces(n: usize) {
+    const SPACES: [u8; 32] = [b' '; 32];
+    let mut rem = n;
+    while rem > 0 {
+        let take = rem.min(SPACES.len());
+        write(&SPACES[..take]);
+        rem -= take;
+    }
+}
+
+fn write_dec_right(v: u64, width: usize) {
+    let mut buf = [0u8; 20];
+    let digits = format_u64_dec(v, &mut buf);
+    if width > digits.len() {
+        write_spaces(width - digits.len());
+    }
+    write(digits);
+}
+
+fn dec_width(mut v: u64) -> usize {
+    let mut w = 1usize;
+    while v >= 10 {
+        v /= 10;
+        w += 1;
+    }
+    w
 }
 
 /// 仅供 `cp` / `mv` / `dd` 使用的整文件暂存区（函数局部 `.bss`，未引用的命令经链接 GC 剔除）。
@@ -66,7 +83,6 @@ Example: clear\n",
         }
     }
     putstr("\x1b[2J\x1b[H");
-    putstr("clear -> ok\n");
     0
 }
 
@@ -92,17 +108,9 @@ Example: touch /tmp/empty.txt\n",
         }
     };
     match Client::new().write(path.as_bytes(), &[]) {
-        Ok(_) => {
-            putstr("touch ");
-            putstr(path);
-            putstr(" -> ok\n");
-            0
-        }
+        Ok(_) => 0,
         Err(code) => {
-            putstr("touch ");
-            putstr(path);
-            putstr(" -> ");
-            print_vfs_err(code);
+            print_vfs_cmd_err("touch", path, code, true);
             1
         }
     }
@@ -130,17 +138,9 @@ Example: mkdir /tmp/work\n",
         }
     };
     match Client::new().mkdir(path.as_bytes()) {
-        Ok(()) => {
-            putstr("mkdir ");
-            putstr(path);
-            putstr(" -> ok\n");
-            0
-        }
+        Ok(()) => 0,
         Err(code) => {
-            putstr("mkdir ");
-            putstr(path);
-            putstr(" -> ");
-            print_vfs_err(code);
+            print_vfs_cmd_err("mkdir", path, code, true);
             1
         }
     }
@@ -185,19 +185,9 @@ Example: write /tmp/hello.txt \"hello world\"\n",
         }
     }
     match Client::new().write(path.as_bytes(), &buf[..len]) {
-        Ok(written) => {
-            putstr("write ");
-            putstr(path);
-            putstr(" -> ok (");
-            putdec(written);
-            putstr(" bytes)\n");
-            0
-        }
+        Ok(_) => 0,
         Err(code) => {
-            putstr("write ");
-            putstr(path);
-            putstr(" -> ");
-            print_vfs_err(code);
+            print_vfs_cmd_err("write", path, code, true);
             1
         }
     }
@@ -229,31 +219,14 @@ Example: cp /tmp/a.txt /tmp/b.txt\n",
     let n = match vfs.read(src.as_bytes(), file) {
         Ok(n) => n,
         Err(code) => {
-            putstr("cp ");
-            putstr(src);
-            putstr(" ");
-            putstr(dst);
-            putstr(" -> ");
-            print_vfs_err(code);
+            print_vfs_cmd_err("cp", src, code, false);
             return 1;
         }
     };
     match vfs.write(dst.as_bytes(), &file[..n]) {
-        Ok(_) => {
-            putstr("cp ");
-            putstr(src);
-            putstr(" ");
-            putstr(dst);
-            putstr(" -> ok\n");
-            0
-        }
+        Ok(_) => 0,
         Err(code) => {
-            putstr("cp ");
-            putstr(src);
-            putstr(" ");
-            putstr(dst);
-            putstr(" -> ");
-            print_vfs_err(code);
+            print_vfs_cmd_err("cp", dst, code, true);
             1
         }
     }
@@ -285,40 +258,20 @@ Example: mv /tmp/old.txt /tmp/new.txt\n",
     let n = match vfs.read(src.as_bytes(), file) {
         Ok(n) => n,
         Err(code) => {
-            putstr("mv ");
-            putstr(src);
-            putstr(" ");
-            putstr(dst);
-            putstr(" -> ");
-            print_vfs_err(code);
+            print_vfs_cmd_err("mv", src, code, false);
             return 1;
         }
     };
     if let Err(code) = vfs.write(dst.as_bytes(), &file[..n]) {
-        putstr("mv ");
-        putstr(src);
-        putstr(" ");
-        putstr(dst);
-        putstr(" -> ");
-        print_vfs_err(code);
+        print_vfs_cmd_err("mv", dst, code, true);
         return 1;
     }
     if src != dst {
         if let Err(code) = vfs.remove(src.as_bytes()) {
-            putstr("mv ");
-            putstr(src);
-            putstr(" ");
-            putstr(dst);
-            putstr(" -> ");
-            print_vfs_err(code);
+            print_vfs_cmd_err("mv", src, code, true);
             return 1;
         }
     }
-    putstr("mv ");
-    putstr(src);
-    putstr(" ");
-    putstr(dst);
-    putstr(" -> ok\n");
     0
 }
 
@@ -339,7 +292,7 @@ Example: dd if=/tmp/in.bin of=/tmp/out.bin\n",
     let spec = match parse_dd(&argv[..argc]) {
         Ok(spec) => spec,
         Err(DdErr::Unknown) => {
-            putstr("dd: unknown operand (structured, not silent)\n");
+            putstr("dd: unknown operand\n");
             return 1;
         }
         Err(DdErr::Usage) => {
@@ -352,31 +305,16 @@ Example: dd if=/tmp/in.bin of=/tmp/out.bin\n",
     let n = match vfs.read(spec.iff.as_bytes(), file) {
         Ok(n) => n,
         Err(code) => {
-            putstr("dd if=");
-            putstr(spec.iff);
-            putstr(" of=");
-            putstr(spec.of);
-            putstr(" -> ");
-            print_vfs_err_detail(code);
+            print_vfs_cmd_err("dd", spec.iff, code, false);
             return 1;
         }
     };
     if let Err(code) = vfs.write(spec.of.as_bytes(), &file[..n]) {
-        putstr("dd if=");
-        putstr(spec.iff);
-        putstr(" of=");
-        putstr(spec.of);
-        putstr(" -> ");
-        print_vfs_write_err_detail(code);
+        print_vfs_cmd_err("dd", spec.of, code, true);
         return 1;
     }
-    putstr("dd if=");
-    putstr(spec.iff);
-    putstr(" of=");
-    putstr(spec.of);
-    putstr(" -> ");
-    putdec(n);
-    putstr(" bytes\n");
+    write_dec_stdout(n as u64);
+    write(b" bytes copied\n");
     0
 }
 
@@ -415,16 +353,11 @@ pub fn test_cmd() -> u32 {
         TestKind::Eq => argv[spec.a] == argv[spec.b],
         TestKind::Ne => argv[spec.a] != argv[spec.b],
     };
-    let code = if ok { 0 } else { 1 };
-    putstr("test");
-    for arg in &argv[..argc] {
-        putstr(" ");
-        putstr(arg);
+    if ok {
+        0
+    } else {
+        1
     }
-    putstr(" -> ");
-    putdec(code as usize);
-    putstr("\n");
-    code
 }
 
 pub fn cmp() -> u32 {
@@ -461,56 +394,32 @@ Example: cmp /tmp/a /tmp/b\n",
         let na = match vfs.read_at(a.as_bytes(), off, ba) {
             Ok(n) => n,
             Err(code) => {
-                putstr("cmp ");
-                putstr(a);
-                putstr(" ");
-                putstr(b);
-                putstr(" -> ");
-                print_vfs_err(code);
+                print_vfs_cmd_err("cmp", a, code, false);
                 return 1;
             }
         };
         let nb = match vfs.read_at(b.as_bytes(), off, bb) {
             Ok(n) => n,
             Err(code) => {
-                putstr("cmp ");
-                putstr(a);
-                putstr(" ");
-                putstr(b);
-                putstr(" -> ");
-                print_vfs_err(code);
+                print_vfs_cmd_err("cmp", b, code, false);
                 return 1;
             }
         };
         match cmp_first_diff(&ba[..na], &bb[..nb]) {
             Some(i) => {
-                putstr("cmp ");
-                putstr(a);
-                putstr(" ");
-                putstr(b);
-                putstr(" -> differ at byte ");
-                putdec(off as usize + i);
-                putstr("\n");
+                write(b"cmp: ");
+                write(a.as_bytes());
+                write(b" ");
+                write(b.as_bytes());
+                write(b" differ: byte ");
+                write_dec_stdout(off as u64 + i as u64);
+                write(b"\n");
                 return 1;
             }
-            None if na < CHUNK => {
-                putstr("cmp ");
-                putstr(a);
-                putstr(" ");
-                putstr(b);
-                putstr(" -> identical\n");
-                return 0;
-            }
+            None if na < CHUNK => return 0,
             None => match off.checked_add(na as u32) {
                 Some(next) => off = next,
-                None => {
-                    putstr("cmp ");
-                    putstr(a);
-                    putstr(" ");
-                    putstr(b);
-                    putstr(" -> identical\n");
-                    return 0;
-                }
+                None => return 0,
             },
         }
     }
@@ -523,7 +432,7 @@ pub fn blake3sum() -> u32 {
 
     let mut argv = [""; ARGC_MAX];
     let Some(argc) = collect_args(&mut argv) else {
-        putstr("blake3sum: usage: blake3sum <path>\n");
+        putstr("blake3sum: usage: blake3sum [path]\n");
         return 1;
     };
     if argc == 1 && is_help_opt(argv[0]) {
@@ -538,7 +447,7 @@ Example: blake3sum /disk/README.TXT\n",
         [path] if !path.is_empty() => Some(*path),
         [] if stdin_is_present() => None,
         _ => {
-            putstr("blake3sum: usage: blake3sum <path>\n");
+            putstr("blake3sum: usage: blake3sum [path]\n");
             return 1;
         }
     };
@@ -555,10 +464,7 @@ Example: blake3sum /disk/README.TXT\n",
                 let n = match vfs.read_at(path.as_bytes(), off, buf) {
                     Ok(n) => n,
                     Err(code) => {
-                        putstr("blake3sum ");
-                        putstr(path);
-                        putstr(" -> ");
-                        print_vfs_err_detail(code);
+                        print_vfs_cmd_err("blake3sum", path, code, false);
                         return 1;
                     }
                 };
@@ -585,109 +491,180 @@ Example: blake3sum /disk/README.TXT\n",
     }
 
     let hash = hasher.finalize();
-    putstr("blake3sum ");
-    putstr(source);
-    putstr(" -> ");
-    puthex_bytes(hash.as_bytes());
-    putstr("\n");
+    let mut hex_buf = [0u8; 64];
+    if let Some(hlen) = hex_lower(hash.as_bytes(), &mut hex_buf) {
+        write(&hex_buf[..hlen]);
+        write(b"  ");
+        write(source.as_bytes());
+        write(b"\n");
+    }
     0
+}
+
+fn write_ls_name(dir_path: &str, entry: &[u8], is_dir: bool, colorize: bool) {
+    if colorize {
+        if let Some(ansi) = ls_entry_color(dir_path, entry, is_dir) {
+            write(ansi);
+            write(entry);
+            write(b"\x1b[0m");
+            return;
+        }
+    }
+    write(entry);
 }
 
 pub fn ls() -> u32 {
     const LIST_CAP: usize = 4096;
     static mut LISTING: [u8; LIST_CAP] = [0; LIST_CAP];
+    static mut SPANS: [(usize, usize); MAX_LS_ENTRIES] = [(0, 0); MAX_LS_ENTRIES];
+    static mut ORDER: [usize; MAX_LS_ENTRIES] = [0; MAX_LS_ENTRIES];
+    static mut LONG_META: [(bool, u8, u64, u64); MAX_LS_ENTRIES] = [(false, 0, 0, 0); MAX_LS_ENTRIES];
 
     let mut argv = [""; ARGC_MAX];
     let Some(argc) = collect_args(&mut argv) else {
-        putstr("ls: usage: ls [-l] [path]\n");
+        putstr("ls: usage: ls [-l|-1] [path]\n");
         return 1;
     };
     if argc == 1 && is_help_opt(argv[0]) {
         putstr(concat!(
             "ls - List directory entries\n\n",
-            "Usage: ls [-l] [path]\n",
-            "  -l  Show type, size in bytes, name, and mtime\n\n",
+            "Usage: ls [-l|-1] [path]\n",
+            "  -l  Show aligned long format (type, size, mtime, name)\n",
+            "  -1  List one plain entry per line (no colors)\n\n",
             "Example: ls -l /bin | wc -l\n",
         ));
         return 0;
     }
-    let parsed = match parse_opts(&argv[..argc], b"l") {
+    let parsed = match parse_opts(&argv[..argc], b"l1") {
         Ok(p) => p,
         Err(ParseOptsErr::Unknown(ch)) => {
             putstr("ls: unknown option -");
             if let Ok(s) = core::str::from_utf8(&[ch]) {
                 putstr(s);
             }
-            putstr(" (structured, not silent)\n");
+            putstr("\n");
             return 1;
         }
         Err(_) => {
-            putstr("ls: usage: ls [-l] [path]\n");
+            putstr("ls: usage: ls [-l|-1] [path]\n");
             return 1;
         }
     };
     let path = match &argv[parsed.pos..argc] {
         [path] if !path.is_empty() => *path,
         _ => {
-            putstr("ls: usage: ls [-l] [path]\n");
+            putstr("ls: usage: ls [-l|-1] [path]\n");
             return 1;
         }
     };
     let long = parsed.bits & 1 != 0;
+    let one_per_line = parsed.bits & 2 != 0;
     // SAFETY: 独立单线程进程，仅在入口借用一次。
     let listing = unsafe { &mut *(&raw mut LISTING) };
     let mut vfs = Client::new();
-    let (len, count) = match vfs.list_entries(path.as_bytes(), listing) {
+    let (len, _) = match vfs.list_entries(path.as_bytes(), listing) {
         Ok(v) => v,
         Err(code) => {
-            putstr("ls ");
-            putstr(path);
-            putstr(" -> ");
-            print_vfs_err(code);
+            print_vfs_cmd_err("ls", path, code, false);
             return 1;
         }
     };
-    if !long {
-        write(&listing[..len]);
-        putstr("ls -> ");
-        putdec(count);
-        putstr(" entries\n");
+    let data = &listing[..len];
+    let spans = unsafe { &mut *(&raw mut SPANS) };
+    let order = unsafe { &mut *(&raw mut ORDER) };
+    let raw_n = line_spans(data, spans);
+    // Filter out empty lines while keeping valid spans.
+    let mut n = 0usize;
+    for i in 0..raw_n {
+        let (s, e) = spans[i];
+        if parse_ls_entry(&data[s..e]).is_some() {
+            spans[n] = (s, e);
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 0;
+    }
+    sort_span_order(data, &spans[..n], order);
+    let captured = is_stdout_captured();
+
+    if long {
+        let meta = unsafe { &mut *(&raw mut LONG_META) };
+        let mut max_size_w = 1usize;
+        let mut max_mtime_w = 1usize;
+        for slot in 0..n {
+            let (s, e) = spans[order[slot]];
+            let line = &data[s..e];
+            let Some((name, is_dir)) = parse_ls_entry(line) else {
+                meta[slot] = (false, 0, 0, 0);
+                continue;
+            };
+            let mut full = [0u8; SHELL_PATH_MAX];
+            let fnlen = resolve_path(path.as_bytes(), name, &mut full);
+            if fnlen == 0 {
+                meta[slot] = (false, 0, 0, 0);
+                continue;
+            }
+            if let Ok(st) = vfs.stat(&full[..fnlen]) {
+                let kind = if is_dir || st.kind == 2 { 2 } else { 1 };
+                max_size_w = max_size_w.max(dec_width(st.size));
+                max_mtime_w = max_mtime_w.max(dec_width(st.mtime));
+                meta[slot] = (true, kind, st.size, st.mtime);
+            } else {
+                meta[slot] = (false, 0, 0, 0);
+            }
+        }
+        for slot in 0..n {
+            let (valid, kind, size, mtime) = meta[slot];
+            if !valid {
+                continue;
+            }
+            let (s, e) = spans[order[slot]];
+            let entry = &data[s..e];
+            let is_dir = kind == 2 || entry.ends_with(b"/");
+            write(if is_dir { b"d " } else { b"f " });
+            write_dec_right(size, max_size_w);
+            write(b"  @");
+            write_dec_right(mtime, max_mtime_w);
+            write(b"  ");
+            write_ls_name(path, entry, is_dir, !captured);
+            write(b"\n");
+        }
         return 0;
     }
 
-    let mut i = 0;
-    while i < len {
-        let start = i;
-        while i < len && listing[i] != b'\n' {
-            i += 1;
-        }
-        let line = &listing[start..i];
-        if i < len {
-            i += 1;
-        }
-        let Some((name, is_dir)) = parse_ls_entry(line) else {
-            continue;
-        };
-        let mut full = [0u8; SHELL_PATH_MAX];
-        let fnlen = resolve_path(path.as_bytes(), name, &mut full);
-        if fnlen == 0 {
-            continue;
-        }
-        if let Ok(st) = vfs.stat(&full[..fnlen]) {
-            write(if is_dir || st.kind == 2 { b"d " } else { b"f " });
-            write_dec_stdout(st.size);
-            write(b" ");
-            write(name);
-            write(b" @");
-            write_dec_stdout(st.mtime);
+    if one_per_line || captured {
+        for &idx in &order[..n] {
+            let (s, e) = spans[idx];
+            write(&data[s..e]);
             write(b"\n");
         }
+        return 0;
     }
-    putstr("ls -l ");
-    putstr(path);
-    putstr(" -> ");
-    putdec(count);
-    putstr(" entries\n");
+
+    // Default interactive multi-column colored layout (80 columns).
+    let mut max_entry_len = 0usize;
+    for &idx in &order[..n] {
+        let (s, e) = spans[idx];
+        max_entry_len = max_entry_len.max(e - s);
+    }
+    let grid = compute_ls_grid(n, max_entry_len, LS_TERM_WIDTH);
+    for row in 0..grid.rows {
+        for col in 0..grid.cols {
+            let pos = col * grid.rows + row;
+            if pos >= n {
+                break;
+            }
+            let (s, e) = spans[order[pos]];
+            let entry = &data[s..e];
+            let is_dir = entry.ends_with(b"/");
+            write_ls_name(path, entry, is_dir, true);
+            if (col + 1) * grid.rows + row < n {
+                write_spaces(grid.col_width.saturating_sub(entry.len()));
+            }
+        }
+        write(b"\n");
+    }
     0
 }
 
@@ -756,11 +733,11 @@ pub fn rm() -> u32 {
             if let Ok(s) = core::str::from_utf8(&[ch]) {
                 putstr(s);
             }
-            putstr(" (structured, not silent)\n");
+            putstr("\n");
             return 1;
         }
         Err(ParseOptsErr::Combined) => {
-            putstr("rm: usage: rm [-r] <path> (structured, not silent)\n");
+            putstr("rm: usage: rm [-r] <path>\n");
             return 1;
         }
     };
@@ -778,16 +755,10 @@ pub fn rm() -> u32 {
     } else {
         vfs.remove(path.as_bytes())
     };
-    putstr(if recursive { "rm -r " } else { "rm " });
-    putstr(path);
-    putstr(" -> ");
     match res {
-        Ok(()) => {
-            putstr("ok\n");
-            0
-        }
+        Ok(()) => 0,
         Err(code) => {
-            print_vfs_err(code);
+            print_vfs_cmd_err("rm", path, code, true);
             1
         }
     }
@@ -804,7 +775,6 @@ fn find_walk(
     dir: &[u8],
     filter: FindFilter<'_>,
     depth: usize,
-    hits: &mut usize,
 ) -> Result<(), u32> {
     static mut LISTINGS: [[u8; TREE_LIST_CAP]; FIND_MAX_DEPTH] =
         [[0; TREE_LIST_CAP]; FIND_MAX_DEPTH];
@@ -849,13 +819,11 @@ fn find_walk(
                 .is_ok_and(|st| mtime_is_newer(st.mtime, refer)),
         };
         if keep {
-            write(b"find: ");
             write(child);
             write(b"\n");
-            *hits += 1;
         }
         if is_dir && depth + 1 < FIND_MAX_DEPTH {
-            let _ = find_walk(vfs, child, filter, depth + 1, hits);
+            let _ = find_walk(vfs, child, filter, depth + 1);
         }
     }
     Ok(())
@@ -890,10 +858,7 @@ pub fn find() -> u32 {
         "-newer" => match vfs.stat(val.as_bytes()) {
             Ok(st) => FindFilter::Newer(st.mtime),
             Err(code) => {
-                putstr("find ");
-                putstr(dir);
-                putstr(" -> ");
-                print_vfs_err(code);
+                print_vfs_cmd_err("find", val, code, false);
                 return 1;
             }
         },
@@ -902,21 +867,10 @@ pub fn find() -> u32 {
             return 1;
         }
     };
-    let mut hits = 0usize;
-    match find_walk(&mut vfs, dir.as_bytes(), filter, 0, &mut hits) {
-        Ok(()) => {
-            putstr("find ");
-            putstr(dir);
-            putstr(" -> ");
-            putdec(hits);
-            putstr(" matches\n");
-            0
-        }
+    match find_walk(&mut vfs, dir.as_bytes(), filter, 0) {
+        Ok(()) => 0,
         Err(code) => {
-            putstr("find ");
-            putstr(dir);
-            putstr(" -> ");
-            print_vfs_err(code);
+            print_vfs_cmd_err("find", dir, code, false);
             1
         }
     }

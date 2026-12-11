@@ -40,7 +40,10 @@ pub mod sys_ops;
 #[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
 pub mod text_filters;
 #[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
-pub mod ui_ops;
+pub mod top_ops;
+
+/// `/bin/edit` 纯文档模型与按键解码（host 可测）+ riscv64 全屏编辑器。
+pub mod edit_ops;
 
 /// apps-shell 行编辑（Ctrl+A/E / 方向键 / Tab）；纯逻辑，host 可测。
 pub mod line_edit;
@@ -327,41 +330,143 @@ pub mod cmd {
         Some((branch, path))
     }
 
-    /// A5：`/bin/ui` 运行模式解析（host 可测）。
+    /// `/bin/top` 默认刷新间隔（毫秒）。
+    pub const TOP_DEFAULT_INTERVAL_MS: u32 = 1_000;
+    /// `/bin/top` 最小刷新间隔（毫秒）。
+    pub const TOP_MIN_INTERVAL_MS: u32 = 100;
+    /// `/bin/top` 最大刷新间隔（毫秒）。
+    pub const TOP_MAX_INTERVAL_MS: u32 = 10_000;
+
+    /// `/bin/top` 运行选项（host 可测）。
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum UiMode {
-        Snapshot,
-        Render,
-        Watch(Option<usize>),
+    pub struct TopOpts {
+        pub batch: bool,
+        pub iterations: Option<usize>,
+        pub interval_ms: u32,
     }
 
-    pub fn parse_ui_mode(arg0: Option<&str>, arg1: Option<&str>) -> Option<UiMode> {
-        match (arg0, arg1) {
-            (None, None) | (Some("render" | "--ansi"), None) => Some(UiMode::Render),
-            (Some("snapshot" | "--plain"), None) => Some(UiMode::Snapshot),
-            (Some("watch"), None) => Some(UiMode::Watch(None)),
-            (Some("watch"), Some(s)) => {
-                let n = parse_pid(s)?;
-                (n > 0).then_some(UiMode::Watch(Some(n)))
+    impl TopOpts {
+        pub const fn default_live() -> Self {
+            Self {
+                batch: false,
+                iterations: None,
+                interval_ms: TOP_DEFAULT_INTERVAL_MS,
             }
-            _ => None,
+        }
+
+        /// 实际渲染帧数上限：batch 模式省略 `-n` 时默认 1 帧，live 模式省略 `-n` 时持续刷新。
+        pub const fn effective_iterations(self) -> Option<usize> {
+            match self.iterations {
+                Some(n) => Some(n),
+                None if self.batch => Some(1),
+                None => None,
+            }
         }
     }
 
-    /// `/bin/ui` 进程面板排序方式（host 可测）。
+    /// `/bin/top` 命令行动作（host 可测）。
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum UiSort {
+    pub enum TopCmd {
+        Help,
+        Run(TopOpts),
+    }
+
+    /// `/bin/top` 命令行解析错误（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TopArgErr {
+        UnknownArg,
+        MissingValue,
+        InvalidValue,
+    }
+
+    /// 正整数十进制解析（无溢出，拒绝空串、非数字与 0；供 `top -n/-d` 使用）。
+    pub fn parse_pos_u32(s: &str) -> Option<u32> {
+        if s.is_empty() {
+            return None;
+        }
+        let mut v = 0u32;
+        for c in s.bytes() {
+            if !c.is_ascii_digit() {
+                return None;
+            }
+            v = v.checked_mul(10)?.checked_add((c - b'0') as u32)?;
+        }
+        (v > 0).then_some(v)
+    }
+
+    /// 解析 `/bin/top [options]` 命令行参数（host 可测）：
+    /// - 裸 `top`：进入 live 交互全屏模式（默认 `1000 ms`）；
+    /// - `-b` / `--batch`：纯文本批处理快照（未传 `-n` 时默认 1 帧）；
+    /// - `-n <count>`：渲染 `<count>` 帧后退出（`>= 1`）；
+    /// - `-d <ms>`：刷新周期毫秒（钳制至 `100..=10000`）；
+    /// - `-h` / `--help` / `help`：输出帮助菜单。
+    pub fn parse_top_args(args: &[&str]) -> Result<TopCmd, TopArgErr> {
+        let mut opts = TopOpts::default_live();
+        let mut i = 0usize;
+        while i < args.len() {
+            match args[i] {
+                "-h" | "--help" => return Ok(TopCmd::Help),
+                "help" if i == 0 && args.len() == 1 => return Ok(TopCmd::Help),
+                "-b" | "--batch" => {
+                    opts.batch = true;
+                    i += 1;
+                }
+                "-n" => {
+                    let Some(val) = args.get(i + 1) else {
+                        return Err(TopArgErr::MissingValue);
+                    };
+                    let n = parse_pos_u32(val).ok_or(TopArgErr::InvalidValue)?;
+                    opts.iterations = Some(n as usize);
+                    i += 2;
+                }
+                "-d" => {
+                    let Some(val) = args.get(i + 1) else {
+                        return Err(TopArgErr::MissingValue);
+                    };
+                    let ms = parse_pos_u32(val).ok_or(TopArgErr::InvalidValue)?;
+                    opts.interval_ms = ms.clamp(TOP_MIN_INTERVAL_MS, TOP_MAX_INTERVAL_MS);
+                    i += 2;
+                }
+                _ => return Err(TopArgErr::UnknownArg),
+            }
+        }
+        Ok(TopCmd::Run(opts))
+    }
+
+    /// 将 10 MHz 单调时钟 ticks 格式化为 `HH:MM:SS`（小时回绕/饱和至两位数或按 99:59:59 内直出，host 可测）。
+    pub fn format_uptime_hms(ticks: u64) -> [u8; 8] {
+        let total_secs = ticks / 10_000_000;
+        let hours = (total_secs / 3600).min(99) as u8;
+        let mins = ((total_secs / 60) % 60) as u8;
+        let secs = (total_secs % 60) as u8;
+        [
+            b'0' + (hours / 10),
+            b'0' + (hours % 10),
+            b':',
+            b'0' + (mins / 10),
+            b'0' + (mins % 10),
+            b':',
+            b'0' + (secs / 10),
+            b'0' + (secs % 10),
+        ]
+    }
+
+    /// `/bin/top` 进程面板排序方式（host 可测：`pid -> sys -> ipc -> pages`）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TopSort {
         Pid,
         Syscalls,
         Ipc,
+        Pages,
     }
 
-    impl UiSort {
+    impl TopSort {
         pub const fn next(self) -> Self {
             match self {
                 Self::Pid => Self::Syscalls,
                 Self::Syscalls => Self::Ipc,
-                Self::Ipc => Self::Pid,
+                Self::Ipc => Self::Pages,
+                Self::Pages => Self::Pid,
             }
         }
 
@@ -370,28 +475,31 @@ pub mod cmd {
                 Self::Pid => "pid",
                 Self::Syscalls => "sys",
                 Self::Ipc => "ipc",
+                Self::Pages => "pages",
             }
         }
 
         pub const fn panel_title(self) -> &'static [u8] {
             match self {
-                Self::Pid => b"Processes (S3 Telemetry) [sort: pid]",
-                Self::Syscalls => b"Processes (S3 Telemetry) [sort: sys]",
-                Self::Ipc => b"Processes (S3 Telemetry) [sort: ipc]",
+                Self::Pid => b"Processes [sort: pid]",
+                Self::Syscalls => b"Processes [sort: sys]",
+                Self::Ipc => b"Processes [sort: ipc]",
+                Self::Pages => b"Processes [sort: pages]",
             }
         }
     }
 
-    /// `/bin/ui` 进程排序键（host 可测）。
+    /// `/bin/top` 进程排序键（host 可测）。
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct UiProcKey {
+    pub struct TopProcKey {
         pub pid: usize,
         pub syscalls: u32,
         pub ipc_total: u64,
+        pub mapped_pages: u16,
     }
 
-    /// 按 `sort` 生成进程展示下标序列（PID 升序 / SYS 降序 / IPC 降序，同值按 PID 升序）。
-    pub fn sort_ui_procs(keys: &[UiProcKey], sort: UiSort, order: &mut [usize]) -> usize {
+    /// 按 `sort` 生成进程展示下标序列（PID 升序 / SYS 降序 / IPC 降序 / PAGES 降序，同值按 PID 升序）。
+    pub fn sort_top_procs(keys: &[TopProcKey], sort: TopSort, order: &mut [usize]) -> usize {
         let n = keys.len().min(order.len());
         for (i, slot) in order[..n].iter_mut().enumerate() {
             *slot = i;
@@ -402,12 +510,16 @@ pub mod cmd {
                 let a = keys[order[j - 1]];
                 let b = keys[order[j]];
                 let in_order = match sort {
-                    UiSort::Pid => a.pid <= b.pid,
-                    UiSort::Syscalls => {
+                    TopSort::Pid => a.pid <= b.pid,
+                    TopSort::Syscalls => {
                         a.syscalls > b.syscalls || (a.syscalls == b.syscalls && a.pid <= b.pid)
                     }
-                    UiSort::Ipc => {
+                    TopSort::Ipc => {
                         a.ipc_total > b.ipc_total || (a.ipc_total == b.ipc_total && a.pid <= b.pid)
+                    }
+                    TopSort::Pages => {
+                        a.mapped_pages > b.mapped_pages
+                            || (a.mapped_pages == b.mapped_pages && a.pid <= b.pid)
                     }
                 };
                 if in_order {
@@ -420,27 +532,29 @@ pub mod cmd {
         n
     }
 
-    /// `/bin/ui watch` 交互快捷键动作（host 可测）。
+    /// `/bin/top` 交互快捷键动作（host 可测）。
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum UiKey {
+    pub enum TopKey {
         Quit,
-        Redraw,
+        Refresh,
         CycleSort,
         SelectNext,
         SelectPrev,
         ToggleFreeze,
+        ToggleHelp,
     }
 
-    /// 解码 `/bin/ui watch` 输入字节（支持 `q`/`r`/`s`/`j`/`k`/`f` 与 ANSI 上下方向键）。
-    pub fn decode_ui_key(esc: &mut crate::line_edit::Esc, b: u8) -> Option<UiKey> {
+    /// 解码 `/bin/top` 输入字节（支持 `q`/`r`/`s`/`j`/`k`/`f`/`h`/`?` 与 ANSI 上下方向键）。
+    pub fn decode_top_key(esc: &mut crate::line_edit::Esc, b: u8) -> Option<TopKey> {
         use crate::line_edit::Esc;
         match (*esc, b) {
-            (Esc::Idle, b'q' | b'Q' | 0x03) => Some(UiKey::Quit),
-            (Esc::Idle, b'r' | b'R') => Some(UiKey::Redraw),
-            (Esc::Idle, b's' | b'S') => Some(UiKey::CycleSort),
-            (Esc::Idle, b'j' | b'J') => Some(UiKey::SelectNext),
-            (Esc::Idle, b'k' | b'K') => Some(UiKey::SelectPrev),
-            (Esc::Idle, b'f' | b'F') => Some(UiKey::ToggleFreeze),
+            (Esc::Idle, b'q' | b'Q' | 0x03) => Some(TopKey::Quit),
+            (Esc::Idle, b'r' | b'R') => Some(TopKey::Refresh),
+            (Esc::Idle, b's' | b'S') => Some(TopKey::CycleSort),
+            (Esc::Idle, b'j' | b'J') => Some(TopKey::SelectNext),
+            (Esc::Idle, b'k' | b'K') => Some(TopKey::SelectPrev),
+            (Esc::Idle, b'f' | b'F') => Some(TopKey::ToggleFreeze),
+            (Esc::Idle, b'h' | b'H' | b'?') => Some(TopKey::ToggleHelp),
             (Esc::Idle, 0x1b) => {
                 *esc = Esc::Esc;
                 None
@@ -455,11 +569,11 @@ pub mod cmd {
             }
             (Esc::Csi, b'A') => {
                 *esc = Esc::Idle;
-                Some(UiKey::SelectPrev)
+                Some(TopKey::SelectPrev)
             }
             (Esc::Csi, b'B') => {
                 *esc = Esc::Idle;
-                Some(UiKey::SelectNext)
+                Some(TopKey::SelectNext)
             }
             (Esc::Csi, _) => {
                 *esc = Esc::Idle;
@@ -511,6 +625,48 @@ pub mod cmd {
         arg == b"-h" || arg == b"--help"
     }
 
+    /// 校验 Workspace 自定义 ASCII 名称（1..=16 字节 `[a-zA-Z0-9_-]`，禁止纯数字串，host 可测）。
+    pub fn validate_ws_name(name: &str) -> bool {
+        let b = name.as_bytes();
+        if b.is_empty() || b.len() > 16 {
+            return false;
+        }
+        if !b
+            .iter()
+            .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        {
+            return false;
+        }
+        if b.iter().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        true
+    }
+
+    /// 解析 `ws create [--compute] [name]` 的创建模式与可选名称（host 可测）。
+    pub fn parse_ws_create_args<'a>(
+        arg1: Option<&'a str>,
+        arg2: Option<&'a str>,
+        arg3: Option<&'a str>,
+    ) -> Option<(usize, Option<&'a str>)> {
+        if arg3.is_some() {
+            return None;
+        }
+        match (arg1, arg2) {
+            (None, None) => Some((shared::WS_CREATE_INTERACTIVE, None)),
+            (Some("--compute"), None) => Some((shared::WS_CREATE_COMPUTE, None)),
+            (Some("--compute"), Some(name))
+                if !name.starts_with('-') && validate_ws_name(name) =>
+            {
+                Some((shared::WS_CREATE_COMPUTE, Some(name)))
+            }
+            (Some(name), None) if !name.starts_with('-') && validate_ws_name(name) => {
+                Some((shared::WS_CREATE_INTERACTIVE, Some(name)))
+            }
+            _ => None,
+        }
+    }
+
     /// 解析 `ws create [--compute]` 的创建模式参数（host 可测）。
     pub fn parse_ws_create_mode(arg: Option<&str>) -> Option<usize> {
         match arg {
@@ -530,6 +686,7 @@ pub mod cmd {
             "destroy" => Some(shared::WS_OP_DESTROY),
             "restart" => Some(shared::WS_OP_RESTART),
             "switch" => Some(shared::WS_OP_SWITCH),
+            "rename" => Some(shared::WS_OP_SET_NAME),
             "grow" => Some(shared::WS_OP_GROW),
             "quota" => Some(shared::WS_OP_QUOTA),
             "shrink" => Some(shared::WS_OP_SHRINK),
@@ -572,6 +729,7 @@ pub mod cmd {
         Printenv,
         Call,
         Alias,
+        Unalias,
         Pkg,
         History,
         Path,
@@ -590,6 +748,7 @@ pub mod cmd {
         (b"printenv", ShellCmd::Printenv),
         (b"call", ShellCmd::Call),
         (b"alias", ShellCmd::Alias),
+        (b"unalias", ShellCmd::Unalias),
         (b"pkg", ShellCmd::Pkg),
         (b"history", ShellCmd::History),
     ];
@@ -715,6 +874,8 @@ pub mod cmd {
             cmd,
             b"ls"
                 | b"cat"
+                | b"more"
+                | b"edit"
                 | b"wc"
                 | b"head"
                 | b"tail"
@@ -733,8 +894,8 @@ pub mod cmd {
     // ---- NORMAL 默认 shell 用户可见文案（apps-shell 打印；VERIFY 服务
     // shell 仍用 demo_protocol::BANNER，字节稳定）----
 
-    /// N2 banner（不 gate）。无 `service-shell:` 前缀、不推销 demo。
-    pub const NORMAL_BANNER: &str = "ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat'\n";
+    /// 干净 OS 启动欢迎横幅第一行（第二行按 ws ID 动态输出）。
+    pub const NORMAL_BANNER: &str = "ScriptOS v0.2 (riscv64, HiveBase, 512 MiB)\n";
 
     /// Shell `help` 80 列对齐分组速查表（每行严格 <= 78 列）。
     pub const HELP_LINES: &[&str] = &["\
@@ -742,10 +903,13 @@ ScriptOS Shell - Command Reference
 
 Workspaces & Monitor:
   ws <subcmd>         Manage interactive workspaces & compute workers
-  ui [mode]           Live 80x24 workspace & process telemetry monitor
+  top [-b|-n|-d]      Live 80x24 workspace & process telemetry monitor
   ps [ipc|stats]      List processes, IPC schemas, or kernel telemetry
+  dmesg [-c]          Print or clear boot, kernel & service log
+  df / free / uptime  Show space table, MM memory pools, or system uptime
+  uname [-a|-s|-r|-m] Print OS name, version, architecture, or full info
+  which <cmd...>      Locate builtins, /bin PIEs, or active /pkg packages
   netstat             Show on-demand network channel metrics
-  blktest             Verify block device shared-memory data plane
 
 Packages & Security:
   pkg <subcmd>        List, apply, or export Cordis package graphs
@@ -758,8 +922,10 @@ Storage & Sync (Lore):
   rollback <branch>   Switch / back to an existing Lore branch
 
 Files & Text:
-  ls [-l] [path]      List directory entries
-  cat / head / tail   Display whole files or first/last lines or bytes
+  ls [-l|-1] [path]   List directory entries (multi-column, colored)
+  cat / more          Display files or interactively page through text
+  edit <path>         Full-screen 80x24 text editor (Ctrl-S/Ctrl-Q)
+  head / tail         Display first or last lines or bytes of a file
   write / touch       Create files or write inline text
   mkdir / rm [-r]     Create or remove files and directories
   cp / mv / dd        Copy, move, or raw-copy files
@@ -771,16 +937,18 @@ Files & Text:
   sleep <secs>        Sleep for N seconds
 
 Shell Builtins:
-  cd <path>           Change working directory
+  cd [path | -]       Change dir (bare -> /data; '-' -> previous dir)
   export / unset      Manage environment variables (printenv to inspect)
-  call / alias        Invoke typed service ops or define command aliases
-  history [-c]        Show or clear command history (Ctrl-A/E/U/K/W/L)
+  alias / unalias     List, define, or remove service aliases (with call)
+  history [-w|-c]     Show, save (/disk/.history), or clear history
   feat / about        Show ScriptOS capabilities and system overview
   help / exit         Show this reference or shut down cleanly
 
-Shell Syntax:
+Shell Syntax & Hotkeys:
   a | b | c | d       Up to 4-stage pipeline; < in, > trunc, >> append
   a ; b / && / ||     Sequential (;) or conditional chaining; $VAR, $?
+  Ctrl-] 0..7 / l     Global quick-switch to ws 0..7 or list workspaces
+  Diagnostics:        blktest (RAM disk shared-block data plane self-test)
 
 Tip: run '<command> --help' for subcommands and examples.
 "];
@@ -792,33 +960,325 @@ ws - Manage ScriptOS workspaces
 Usage: ws <subcommand> [args...]
 
 Workspaces:
-  list                     List all workspaces (type, state, hart, mem)
-  create [--compute]       Create interactive workspace (32 MiB, hart 0)
+  list                     List all workspaces (name, type, state, mem)
+  create [--compute] [nm]  Create interactive workspace (32 MiB, hart 0)
                            Use --compute for a 2 MiB hart 1 worker
-  switch <id>              Switch foreground shell to workspace <id>
-  status <id>              Show detailed state, region & slice stats
-  logs <id> [--clear]      Inspect (or clear) buffered virtual console log
-  restart <id>             Destroy and recreate workspace <id>
-  destroy <id>             Terminate background workspace & reclaim RAM
+  rename <id|name> <new>   Rename workspace (1..16 chars [a-zA-Z0-9_-])
+  switch <id|name>         Switch foreground shell to workspace
+  status <id|name>         Show detailed state, region & slice stats
+  logs <id|name> [--clear] Inspect (or clear) buffered virtual console log
+  restart <id|name>        Destroy and recreate workspace
+  destroy <id|name>        Terminate background workspace & reclaim RAM
 
 Scheduling & Memory:
-  freeze <id>              Freeze background workspace (0% CPU)
-  thaw <id>                Resume a frozen workspace
-  daemon <id> <on|off>     Keep workspace running when backgrounded
-  quota <id>               Show memory allocation of workspace <id>
-  grow <id> <blocks>       Grow compute worker by N x 2 MiB blocks
-  shrink <id> <blocks>     Shrink compute worker by N x 2 MiB blocks
+  freeze <id|name>         Freeze background workspace (0% CPU)
+  thaw <id|name>           Resume a frozen workspace
+  daemon <id|name> on|off  Keep workspace running when backgrounded
+  quota <id|name>          Show memory allocation of workspace
+  grow <id|name> <blocks>  Grow compute worker by N x 2 MiB blocks
+  shrink <id|name> <n>     Shrink compute worker by N x 2 MiB blocks
 
 Cross-Workspace IPC:
-  send <id> <msg...>       Send up to 32-byte frame to workspace <id>
+  send <id|name> <msg...>  Send up to 32-byte frame to workspace
   recv                     Receive next frame from this workspace mailbox
-  chan [id]                Show channel throughput, latency & slices
+  chan [id|name]           Show channel throughput, latency & slices
+
+Hotkeys:
+  Ctrl-] 0..7              Instant global quick-switch to workspace 0..7
+  Ctrl-] l                 Print compact live workspace summary
+  Ctrl-] Ctrl-]            Send literal Ctrl-] (0x1D) to foreground app
 
 Examples:
-  ws create                Create a new interactive workspace
-  ws switch 2              Boot & enter workspace 2 ([C]sos:/>)
+  ws create dev            Create named interactive workspace 'dev'
+  ws switch dev            Enter workspace 'dev' ([dev] / >)
+  ws rename dev lab        Rename 'dev' to 'lab' ([lab] / >)
   ws create --compute      Spawn a parallel hart 1 compute worker
 ";
+
+    /// `/bin/more` 80 列帮助菜单。
+    pub const MORE_HELP: &str = "\
+more - Interactive terminal pager (transparent pass-through when piped)
+
+Usage: more [path]
+
+Interactive Keys:
+  Space                    Advance one page (23 lines)
+  Enter                    Advance one line
+  b                        Scroll back one page
+  q / Ctrl-C               Quit pager
+
+Examples:
+  more /disk/README.TXT    Page through a file interactively
+  ls /bin | more | wc -l   Transparently pass through in a pipeline
+";
+
+    /// `/bin/edit` 80 列帮助菜单。
+    pub const EDIT_HELP: &str = "\
+edit - Lightweight 80x24 full-screen text editor
+
+Usage: edit <path>
+
+Keys:
+  Ctrl-S                   Save buffer to <path>
+  Ctrl-Q                   Quit (warns once if buffer has unsaved edits)
+  Ctrl-L                   Force full-screen redraw
+  Arrows / Home / End      Move cursor within text
+  PgUp / PgDn              Scroll viewport by one page (22 lines)
+  Enter / Backspace / Del  Insert newline or delete characters
+
+Examples:
+  edit /tmp/notes.txt      Edit or create a new file
+  edit /data/config.txt    Edit a persistent file under /data
+";
+
+    /// `/bin/dmesg` 80 列分组帮助菜单。
+    pub const DMESG_HELP: &str = "\
+dmesg - Print or clear the workspace boot and kernel log
+
+Usage: dmesg [options]
+
+Options:
+  (none)                   Print buffered boot, kernel & service messages
+  -c | --clear             Print buffered messages and clear the ring buffer
+  -h | --help              Show this help message
+
+Examples:
+  dmesg                    Inspect HiveBase, kernel & service startup log
+  dmesg -c                 Dump and clear the workspace log buffer
+";
+
+    /// `/bin/df` 80 列帮助菜单。
+    pub const DF_HELP: &str = "\
+df - Report ScriptOS mounted spaces, types and live status
+
+Usage: df [-h|--help]
+
+Examples:
+  df                       Show all 8 ScriptOS filesystem spaces
+  df | grep /pkg           Filter active package mount summary
+";
+
+    /// `/bin/which` 80 列帮助菜单。
+    pub const WHICH_HELP: &str = "\
+which - Locate shell builtins, /bin system PIEs, or active /pkg packages
+
+Usage: which <command...>
+
+Examples:
+  which cd ls sum          Resolve builtin, system PIE & official package
+  which community/sum      Resolve qualified third-party package
+";
+
+    /// `/bin/free` 80 列帮助菜单。
+    pub const FREE_HELP: &str = "\
+free - Display service-mm 2MiB/4KiB memory pools and workspace quota
+
+Usage: free [-h|--help]
+
+Examples:
+  free                     Show live block pool, 4KiB slab & ws quota
+";
+
+    /// `/bin/uptime` 80 列帮助菜单。
+    pub const UPTIME_HELP: &str = "\
+uptime - Show system uptime, active workspaces and live process count
+
+Usage: uptime [-h|--help]
+
+Examples:
+  uptime                   Print HH:MM:SS uptime, workspace & proc counts
+";
+
+    /// `/bin/uname` 80 列帮助菜单。
+    pub const UNAME_HELP: &str = "\
+uname - Print ScriptOS system identification
+
+Usage: uname [-a|-s|-r|-m|-h|--help]
+
+Options:
+  -s                       Print OS name (default: ScriptOS)
+  -r                       Print OS release (0.2)
+  -m                       Print machine architecture (riscv64)
+  -a                       Print all fields (ScriptOS 0.2 riscv64 HiveBase)
+  -h | --help              Show this help message
+
+Examples:
+  uname                    Print ScriptOS
+  uname -a                 Print ScriptOS 0.2 riscv64 HiveBase
+";
+
+    /// `df` `/disk` 容量（KiB）计算 helper（host 可测；0 块或无效返回 `None` 表示 `unavailable`）。
+    pub const fn disk_capacity_kib(blocks: u64, block_size: u64) -> Option<u64> {
+        if blocks == 0 || block_size == 0 {
+            return None;
+        }
+        Some(blocks.saturating_mul(block_size) / 1024)
+    }
+
+    /// `free` 内存池汇总计算结果（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct FreeSummary {
+        pub block_total: u32,
+        pub block_used: u32,
+        pub block_free: u32,
+        pub block_total_mib: u64,
+        pub block_used_mib: u64,
+        pub block_free_mib: u64,
+        pub page_total: u32,
+        pub page_used: u32,
+        pub page_free: u32,
+        pub page_total_kib: u64,
+        pub page_used_kib: u64,
+        pub page_free_kib: u64,
+    }
+
+    impl FreeSummary {
+        pub const fn from_mem_info(info: &sos_services::mm_protocol::MemInfo) -> Self {
+            let block_free = info.block_total.saturating_sub(info.block_used);
+            let block_kib = info.block_bytes_kib as u64;
+            let page_free = info.page_total.saturating_sub(info.page_used);
+            let page_kib = info.page_bytes_kib as u64;
+            Self {
+                block_total: info.block_total,
+                block_used: info.block_used,
+                block_free,
+                block_total_mib: (info.block_total as u64).saturating_mul(block_kib) / 1024,
+                block_used_mib: (info.block_used as u64).saturating_mul(block_kib) / 1024,
+                block_free_mib: (block_free as u64).saturating_mul(block_kib) / 1024,
+                page_total: info.page_total,
+                page_used: info.page_used,
+                page_free,
+                page_total_kib: (info.page_total as u64).saturating_mul(page_kib),
+                page_used_kib: (info.page_used as u64).saturating_mul(page_kib),
+                page_free_kib: (page_free as u64).saturating_mul(page_kib),
+            }
+        }
+    }
+
+    /// `/bin/uname` 解析结果（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum UnameCmd {
+        Help,
+        Print(u8),
+    }
+
+    pub const UNAME_FLAG_S: u8 = 1 << 0;
+    pub const UNAME_FLAG_R: u8 = 1 << 1;
+    pub const UNAME_FLAG_M: u8 = 1 << 2;
+    pub const UNAME_FLAG_H: u8 = 1 << 3;
+    pub const UNAME_FLAG_ALL: u8 = UNAME_FLAG_S | UNAME_FLAG_R | UNAME_FLAG_M | UNAME_FLAG_H;
+
+    /// 解析 `uname [-a|-s|-r|-m|-h|--help]`（支持组合短选项如 `-sr`；非法参数返回该参数切片）。
+    pub fn parse_uname_args<'a>(args: &[&'a str]) -> Result<UnameCmd, &'a str> {
+        if args.is_empty() {
+            return Ok(UnameCmd::Print(UNAME_FLAG_S));
+        }
+        let mut mask = 0u8;
+        for &arg in args {
+            if arg == "--help" {
+                return Ok(UnameCmd::Help);
+            }
+            if !arg.starts_with('-') || arg.len() < 2 {
+                return Err(arg);
+            }
+            for &b in &arg.as_bytes()[1..] {
+                match b {
+                    b'h' => return Ok(UnameCmd::Help),
+                    b's' => mask |= UNAME_FLAG_S,
+                    b'r' => mask |= UNAME_FLAG_R,
+                    b'm' => mask |= UNAME_FLAG_M,
+                    b'a' => mask |= UNAME_FLAG_ALL,
+                    _ => return Err(arg),
+                }
+            }
+        }
+        if mask == 0 {
+            mask = UNAME_FLAG_S;
+        }
+        Ok(UnameCmd::Print(mask))
+    }
+
+    /// 按位图格式化 `uname` 输出行（含尾换行，写入 `out` 并返回字节数，host 可测）。
+    pub fn format_uname(mask: u8, out: &mut [u8; 64]) -> usize {
+        let fields: [(u8, &[u8]); 4] = [
+            (UNAME_FLAG_S, b"ScriptOS"),
+            (UNAME_FLAG_R, b"0.2"),
+            (UNAME_FLAG_M, b"riscv64"),
+            (UNAME_FLAG_H, b"HiveBase"),
+        ];
+        let mut pos = 0usize;
+        for (bit, text) in fields {
+            if mask & bit == 0 {
+                continue;
+            }
+            if pos > 0 && pos < out.len() {
+                out[pos] = b' ';
+                pos += 1;
+            }
+            let take = text.len().min(out.len().saturating_sub(pos));
+            out[pos..pos + take].copy_from_slice(&text[..take]);
+            pos += take;
+        }
+        if pos < out.len() {
+            out[pos] = b'\n';
+            pos += 1;
+        }
+        pos
+    }
+
+    /// `cd` 目标规划（host 可测；纯状态与路径决策，与 VFS `stat` 解耦）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum CdPlan {
+        Help,
+        /// 裸 `cd`：优先 `/data`，不存在或非目录时回退 `/`。
+        DefaultDataOrRoot,
+        /// `cd -`：切换至 `OLDPWD` 并在成功后打印新目录。
+        Previous,
+        /// 常规 `cd <path>`。
+        Path,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum CdErr {
+        OldpwdNotSet,
+        PathTooLong,
+    }
+
+    /// 根据参数与当前 `cwd`/`oldpwd` 决定 `cd` 目标路径写入 `out`（`DefaultDataOrRoot` 写 `b"/data"`，
+    /// 调用方若 stat `/data` 失败再回退 `b"/"`）。
+    pub fn plan_cd(
+        cwd: &[u8],
+        oldpwd: &[u8],
+        arg: &[u8],
+        out: &mut [u8; SHELL_PATH_MAX],
+    ) -> Result<(CdPlan, usize), CdErr> {
+        if arg.is_empty() {
+            let def = b"/data";
+            out[..def.len()].copy_from_slice(def);
+            return Ok((CdPlan::DefaultDataOrRoot, def.len()));
+        }
+        let mut unq = [0u8; SHELL_PATH_MAX];
+        let Some(unq_len) = unquote_single(arg, &mut unq) else {
+            return Err(CdErr::PathTooLong);
+        };
+        let clean = &unq[..unq_len];
+        if is_help_opt_bytes(clean) {
+            return Ok((CdPlan::Help, 0));
+        }
+        if clean == b"-" {
+            if oldpwd.is_empty() {
+                return Err(CdErr::OldpwdNotSet);
+            }
+            let n = oldpwd.len().min(out.len());
+            out[..n].copy_from_slice(&oldpwd[..n]);
+            return Ok((CdPlan::Previous, n));
+        }
+        let n = resolve_path(cwd, clean, out);
+        if n == 0 {
+            return Err(CdErr::PathTooLong);
+        }
+        Ok((CdPlan::Path, n))
+    }
 
     /// `/bin/lore` 80 列分组帮助菜单。
     pub const LORE_HELP: &str = "\
@@ -899,28 +1359,31 @@ Examples:
   caps template apply readonly  Drop write capability on shell
 ";
 
-    /// `/bin/ui` 80 列分组帮助菜单。
-    pub const UI_HELP: &str = "\
-ui - 80x24 Workspace & S3 Process Telemetry Monitor
+    /// `/bin/top` 80 列分组帮助菜单。
+    pub const TOP_HELP: &str = "\
+top - Live 80x24 Workspace & S3 Process Telemetry Monitor
 
-Usage: ui [mode]
+Usage: top [options]
 
-Modes:
-  render | --ansi          Render one full ANSI/VT100 color frame (default)
-  snapshot | --plain       Output 24-line plain text frame (pipe-friendly)
-  watch [frames]           Live dirty-cell diff monitor (interactive keys)
+Options:
+  (none)                   Enter live interactive full-screen mode (1000 ms)
+  -b | --batch             Plain 80x24 snapshot to stdout (default: 1 frame)
+  -n <count>               Stop cleanly after <count> frames (>= 1)
+  -d <ms>                  Refresh interval in ms (100..=10000, def: 1000)
+  -h | --help | help       Show this help message
 
-Watch Keys:
-  q / Ctrl-C               Quit live watch cleanly
-  r                        Force immediate full screen redraw
-  s                        Cycle process sort order (pid -> sys -> ipc)
+Interactive Keys:
+  q / Ctrl-C               Quit and restore terminal screen & cursor
+  s                        Cycle process sort (pid -> sys -> ipc -> pages)
   j / k / Up / Down        Move workspace selection cursor
   f                        Freeze or thaw selected background workspace
+  r                        Force immediate full-screen refresh
+  h / ?                    Toggle footer key legend
 
 Examples:
-  ui                       Render a full color dashboard snapshot
-  ui snapshot | wc -l      Capture plain-text monitor output
-  ui watch                 Stream live updates with interactive hotkeys
+  top                      Start live auto-refreshing system monitor
+  top -b | wc -l           Capture 24-line plain snapshot in a pipeline
+  top -n 2 -d 150          Run 2 live diff frames at 150 ms and exit
 ";
 
     /// `/bin/ps` 80 列分组帮助菜单。
@@ -1038,6 +1501,49 @@ Examples:
         Ok(ParseOpts { bits, pos: i })
     }
 
+    /// 数 `data` 中的逻辑行数（非空文本无尾换行时末段算 1 行；供 `/bin/more` 使用，host 可测）。
+    pub fn pager_line_count(data: &[u8]) -> usize {
+        if data.is_empty() {
+            return 0;
+        }
+        let nl = data.iter().filter(|&&b| b == b'\n').count();
+        if data[data.len() - 1] == b'\n' {
+            nl
+        } else {
+            nl + 1
+        }
+    }
+
+    /// 返回 `data` 中 `[start_line, end_line)` 逻辑行对应的字节区间 `(byte_start, byte_end)`（含行尾 `'\n'`，host 可测）。
+    pub fn pager_line_slice(data: &[u8], start_line: usize, end_line: usize) -> (usize, usize) {
+        if data.is_empty() || start_line >= end_line {
+            return (0, 0);
+        }
+        let mut line = 0usize;
+        let mut byte_start = data.len();
+        let mut byte_end = data.len();
+        if start_line == 0 {
+            byte_start = 0;
+        }
+        for (i, &b) in data.iter().enumerate() {
+            if b == b'\n' {
+                line += 1;
+                if line == start_line && byte_start == data.len() {
+                    byte_start = i + 1;
+                }
+                if line == end_line {
+                    byte_end = i + 1;
+                    break;
+                }
+            }
+        }
+        if byte_start >= byte_end {
+            (0, 0)
+        } else {
+            (byte_start, byte_end)
+        }
+    }
+
     /// 数 `data` 中的 `'\n'`（`wc -l`；host 可测）。
     pub fn count_lines(data: &[u8]) -> usize {
         data.iter().filter(|&&b| b == b'\n').count()
@@ -1061,6 +1567,88 @@ Examples:
             ERR_NAMETOOLONG => "ENAMETOOLONG",
             ERR_ROFS => "EROFS",
             _ => "Error",
+        }
+    }
+
+    /// 面向用户 CLI 的标准可读错误描述（无测试夹具后缀）。
+    pub fn vfs_err_msg(code: u32) -> &'static str {
+        use sos_services::vfs_protocol::{
+            ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
+            ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE,
+        };
+        match code {
+            ERR_NOENT => "no such file or directory",
+            ERR_ISDIR => "is a directory",
+            ERR_NOTDIR => "not a directory",
+            ERR_EXISTS => "file exists",
+            ERR_NOSPC => "no space left on device",
+            ERR_BADPATH => "invalid path",
+            ERR_CAP_DENIED => "permission denied",
+            ERR_INVALID_ARG => "invalid argument",
+            ERR_STORE => "I/O error",
+            ERR_NAMETOOLONG => "name too long",
+            ERR_ROFS => "read-only file system",
+            _ => "I/O error",
+        }
+    }
+
+    /// 判断路径是否落在 `/safe` 高敏受保护空间内。
+    pub fn is_safe_path(path: &str) -> bool {
+        path == "/safe" || path.starts_with("/safe/")
+    }
+
+    /// 交互式 `ls` 80 列终端宽度常量。
+    pub const LS_TERM_WIDTH: usize = 80;
+
+    /// 交互式 `ls` 多列排版几何参数（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct LsGrid {
+        pub col_width: usize,
+        pub cols: usize,
+        pub rows: usize,
+    }
+
+    /// 计算交互式多列 `ls` 的列宽、列数与行数（host 可测）：
+    /// `col_width = (max_entry_len + 2).max(4)`，`cols = (term_width / col_width).max(1)`。
+    pub fn compute_ls_grid(entry_count: usize, max_entry_len: usize, term_width: usize) -> LsGrid {
+        if entry_count == 0 {
+            return LsGrid {
+                col_width: 4,
+                cols: 1,
+                rows: 0,
+            };
+        }
+        let col_width = (max_entry_len + 2).max(4);
+        let cols = (term_width / col_width).max(1).min(entry_count);
+        let rows = entry_count.div_ceil(cols);
+        LsGrid {
+            col_width,
+            cols,
+            rows,
+        }
+    }
+
+    /// 计算 `ls` 条目的 ANSI 颜色前导码（host 可测）：
+    /// - `trash/` 与 `shadow/` 目录（只读空间）：青色 `\x1b[36m`；
+    /// - 其余目录：粗体蓝 `\x1b[1;34m`；
+    /// - `/bin` 或 `/pkg` 下的可执行文件：绿色 `\x1b[32m`；
+    /// - 普通文件：默认色（`None`）。
+    pub fn ls_entry_color(dir_path: &str, entry: &[u8], is_dir: bool) -> Option<&'static [u8]> {
+        if is_dir {
+            let trimmed = entry.strip_suffix(b"/").unwrap_or(entry);
+            if trimmed == b"trash" || trimmed == b"shadow" {
+                Some(b"\x1b[36m")
+            } else {
+                Some(b"\x1b[1;34m")
+            }
+        } else if dir_path == "/bin"
+            || dir_path.starts_with("/bin/")
+            || dir_path == "/pkg"
+            || dir_path.starts_with("/pkg/")
+        {
+            Some(b"\x1b[32m")
+        } else {
+            None
         }
     }
 
@@ -1734,6 +2322,22 @@ Examples:
                 return Some(0);
             }
             if !arg.contains(&b'"') && !arg.contains(&b'\'') {
+                if arg == b"-n" {
+                    return append(out, 0, b"-n");
+                }
+                if let Some(after) = arg.strip_prefix(b"-n") {
+                    if after.first().is_some_and(|&b| is_ws(b)) {
+                        let mut start = 0usize;
+                        while start < after.len() && is_ws(after[start]) {
+                            start += 1;
+                        }
+                        argv_len = append(out, 0, b"-n")?;
+                        if start < after.len() {
+                            argv_len = append(out, argv_len, &after[start..])?;
+                        }
+                        return Some(argv_len);
+                    }
+                }
                 return append(out, 0, arg);
             }
             let mut pos = 0usize;

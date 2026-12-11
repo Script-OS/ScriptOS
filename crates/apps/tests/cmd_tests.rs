@@ -230,10 +230,11 @@ fn launch_target_maps_known_apps_and_rejects_unknown() {
 #[test]
 fn bin_table_tags_are_unique() {
     use sos_services::bin_protocol::{
-        tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_LORE, TAG_MV, TAG_NETSTAT,
-        TAG_SHELL, TAG_SORT, TAG_TR, TAG_UI, TAG_UNIQ, TAG_WC,
+        tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG, TAG_EDIT,
+        TAG_FREE, TAG_LORE, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_SORT, TAG_TOP, TAG_TR,
+        TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
     };
-    assert_eq!(BIN_APPS.len(), 36);
+    assert_eq!(BIN_APPS.len(), 44);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -259,10 +260,26 @@ fn bin_table_tags_are_unique() {
     assert_eq!(BIN_APPS[33].tag, TAG_TR);
     assert_eq!(BIN_APPS[34].name, "cut");
     assert_eq!(BIN_APPS[34].tag, TAG_CUT);
-    assert_eq!(BIN_APPS[35].name, "ui");
-    assert_eq!(BIN_APPS[35].tag, TAG_UI);
+    assert_eq!(BIN_APPS[35].name, "top");
+    assert_eq!(BIN_APPS[35].tag, TAG_TOP);
+    assert_eq!(BIN_APPS[36].name, "dmesg");
+    assert_eq!(BIN_APPS[36].tag, TAG_DMESG);
+    assert_eq!(BIN_APPS[37].name, "df");
+    assert_eq!(BIN_APPS[37].tag, TAG_DF);
+    assert_eq!(BIN_APPS[38].name, "which");
+    assert_eq!(BIN_APPS[38].tag, TAG_WHICH);
+    assert_eq!(BIN_APPS[39].name, "free");
+    assert_eq!(BIN_APPS[39].tag, TAG_FREE);
+    assert_eq!(BIN_APPS[40].name, "uptime");
+    assert_eq!(BIN_APPS[40].tag, TAG_UPTIME);
+    assert_eq!(BIN_APPS[41].name, "uname");
+    assert_eq!(BIN_APPS[41].tag, TAG_UNAME);
+    assert_eq!(BIN_APPS[42].name, "more");
+    assert_eq!(BIN_APPS[42].tag, TAG_MORE);
+    assert_eq!(BIN_APPS[43].name, "edit");
+    assert_eq!(BIN_APPS[43].tag, TAG_EDIT);
     assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX);
-    let mut seen = [0u32; 36];
+    let mut seen = [0u32; 44];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.tag, tag_from_name(a.name));
         for t in seen.iter() {
@@ -273,19 +290,76 @@ fn bin_table_tags_are_unique() {
 }
 
 #[test]
-fn parse_ui_mode_handles_all_subcommands_and_rejects_invalid_args() {
-    use apps::cmd::{parse_ui_mode, UiMode};
-    assert_eq!(parse_ui_mode(None, None), Some(UiMode::Render));
-    assert_eq!(parse_ui_mode(Some("render"), None), Some(UiMode::Render));
-    assert_eq!(parse_ui_mode(Some("--ansi"), None), Some(UiMode::Render));
-    assert_eq!(parse_ui_mode(Some("snapshot"), None), Some(UiMode::Snapshot));
-    assert_eq!(parse_ui_mode(Some("--plain"), None), Some(UiMode::Snapshot));
-    assert_eq!(parse_ui_mode(Some("watch"), None), Some(UiMode::Watch(None)));
-    assert_eq!(parse_ui_mode(Some("watch"), Some("2")), Some(UiMode::Watch(Some(2))));
-    assert_eq!(parse_ui_mode(Some("watch"), Some("0")), None);
-    assert_eq!(parse_ui_mode(Some("watch"), Some("abc")), None);
-    assert_eq!(parse_ui_mode(Some("snapshot"), Some("extra")), None);
-    assert_eq!(parse_ui_mode(Some("unknown"), None), None);
+fn parse_top_args_handles_all_options_and_rejects_invalid_args() {
+    use apps::cmd::{
+        format_uptime_hms, parse_top_args, TopArgErr, TopCmd, TopOpts, TOP_DEFAULT_INTERVAL_MS,
+        TOP_MAX_INTERVAL_MS, TOP_MIN_INTERVAL_MS,
+    };
+
+    // Bare `top`: live interactive full-screen mode (default 1000 ms, unlimited frames).
+    let live = TopOpts::default_live();
+    assert_eq!(parse_top_args(&[]), Ok(TopCmd::Run(live)));
+    assert!(!live.batch);
+    assert_eq!(live.interval_ms, TOP_DEFAULT_INTERVAL_MS);
+    assert_eq!(live.effective_iterations(), None);
+
+    // `-b` / `--batch`: plain snapshot, default 1 frame when `-n` omitted.
+    let batch1 = TopOpts {
+        batch: true,
+        iterations: None,
+        interval_ms: TOP_DEFAULT_INTERVAL_MS,
+    };
+    assert_eq!(parse_top_args(&["-b"]), Ok(TopCmd::Run(batch1)));
+    assert_eq!(parse_top_args(&["--batch"]), Ok(TopCmd::Run(batch1)));
+    assert_eq!(batch1.effective_iterations(), Some(1));
+
+    // Combined `-b`, `-n`, `-d` in any order, with interval clamping 100..=10000 ms.
+    assert_eq!(
+        parse_top_args(&["-b", "-n", "2", "-d", "150"]),
+        Ok(TopCmd::Run(TopOpts {
+            batch: true,
+            iterations: Some(2),
+            interval_ms: 150,
+        }))
+    );
+    assert_eq!(
+        parse_top_args(&["-n", "3", "-d", "50"]),
+        Ok(TopCmd::Run(TopOpts {
+            batch: false,
+            iterations: Some(3),
+            interval_ms: TOP_MIN_INTERVAL_MS,
+        }))
+    );
+    assert_eq!(
+        parse_top_args(&["-d", "99999"]),
+        Ok(TopCmd::Run(TopOpts {
+            batch: false,
+            iterations: None,
+            interval_ms: TOP_MAX_INTERVAL_MS,
+        }))
+    );
+
+    // Help flags.
+    assert_eq!(parse_top_args(&["-h"]), Ok(TopCmd::Help));
+    assert_eq!(parse_top_args(&["--help"]), Ok(TopCmd::Help));
+    assert_eq!(parse_top_args(&["help"]), Ok(TopCmd::Help));
+
+    // Invalid / missing / legacy ui subcommand arguments are rejected cleanly.
+    assert_eq!(parse_top_args(&["-n"]), Err(TopArgErr::MissingValue));
+    assert_eq!(parse_top_args(&["-d"]), Err(TopArgErr::MissingValue));
+    assert_eq!(parse_top_args(&["-n", "0"]), Err(TopArgErr::InvalidValue));
+    assert_eq!(parse_top_args(&["-n", "abc"]), Err(TopArgErr::InvalidValue));
+    assert_eq!(parse_top_args(&["-d", "0"]), Err(TopArgErr::InvalidValue));
+    assert_eq!(parse_top_args(&["-d", "fast"]), Err(TopArgErr::InvalidValue));
+    assert_eq!(parse_top_args(&["-x"]), Err(TopArgErr::UnknownArg));
+    assert_eq!(parse_top_args(&["snapshot"]), Err(TopArgErr::UnknownArg));
+    assert_eq!(parse_top_args(&["render"]), Err(TopArgErr::UnknownArg));
+    assert_eq!(parse_top_args(&["watch"]), Err(TopArgErr::UnknownArg));
+
+    // Uptime formatting from 10 MHz monotonic ticks.
+    assert_eq!(&format_uptime_hms(0), b"00:00:00");
+    assert_eq!(&format_uptime_hms(3723 * 10_000_000), b"01:02:03");
+    assert_eq!(&format_uptime_hms(400_000 * 10_000_000), b"99:06:40");
 }
 
 #[test]
@@ -454,6 +528,7 @@ fn ws_sub_op_maps_all_commands_and_rejects_unknown() {
     assert_eq!(ws_sub_op("thaw"), Some(WS_OP_THAW));
     assert_eq!(ws_sub_op("daemon"), Some(WS_OP_DAEMON));
     assert_eq!(ws_sub_op("logs"), Some(WS_OP_VCON_DUMP));
+    assert_eq!(ws_sub_op("rename"), Some(shared::WS_OP_SET_NAME));
     // 负向：未知/空/前缀空白 → None（结构化 usage，不猜测）。
     assert_eq!(ws_sub_op(""), None);
     assert_eq!(ws_sub_op("lis"), None);
@@ -893,11 +968,12 @@ fn parse_dd_if_of_and_errors() {
 #[test]
 fn normal_shell_copy_matches_current_surface() {
     use apps::cmd::{
-        is_help_flag, parse_ws_create_mode, ABOUT_BODY, ABOUT_TAIL, CAPS_HELP, FEAT_LINES,
-        HELP_LINES, LORE_HELP, NORMAL_BANNER, PKG_HELP, PS_HELP, RUN_HELP, UI_HELP, WS_HELP,
+        is_help_flag, parse_ws_create_mode, ABOUT_BODY, ABOUT_TAIL, CAPS_HELP, DMESG_HELP,
+        FEAT_LINES, HELP_LINES, LORE_HELP, NORMAL_BANNER, PKG_HELP, PS_HELP, RUN_HELP, TOP_HELP,
+        WS_HELP,
     };
-    assert!(NORMAL_BANNER.contains("ScriptOS v0.1-alpha"));
-    assert!(NORMAL_BANNER.contains("net-on-demand; try 'help'"));
+    assert!(NORMAL_BANNER.contains("ScriptOS v0.2"));
+    assert!(NORMAL_BANNER.contains("HiveBase, 512 MiB"));
     assert!(!NORMAL_BANNER.contains("service-shell:"));
     assert!(!NORMAL_BANNER.contains("demo"));
 
@@ -925,7 +1001,9 @@ fn normal_shell_copy_matches_current_surface() {
         "lore <subcmd>",
         "caps [subcmd]",
         "pkg <subcmd>",
-        "ui [mode]",
+        "top [-b|-n|-d]",
+        "dmesg [-c]",
+        "ls [-l|-1] [path]",
         "ps [ipc|stats]",
         "run <target>",
         "Tip: run '<command> --help' for subcommands and examples.",
@@ -933,13 +1011,14 @@ fn normal_shell_copy_matches_current_surface() {
         assert!(shell_help.contains(required), "shell help missing {required:?}");
     }
 
-    // Verify EVERY line of ALL 8 user-facing help menus fits cleanly inside 78 columns.
+    // Verify EVERY line of ALL 9 user-facing help menus fits cleanly inside 78 columns.
     for (name, menu) in [
         ("shell", shell_help.as_str()),
         ("ws", WS_HELP),
+        ("dmesg", DMESG_HELP),
         ("lore", LORE_HELP),
         ("caps", CAPS_HELP),
-        ("ui", UI_HELP),
+        ("top", TOP_HELP),
         ("ps", PS_HELP),
         ("pkg", PKG_HELP),
         ("run", RUN_HELP),
@@ -957,14 +1036,20 @@ fn normal_shell_copy_matches_current_surface() {
         }
     }
 
-    assert!(WS_HELP.contains("create [--compute]"));
-    assert!(WS_HELP.contains("switch <id>"));
-    assert!(WS_HELP.contains("logs <id> [--clear]"));
+    assert!(WS_HELP.contains("create [--compute] [nm]"));
+    assert!(WS_HELP.contains("rename <id|name> <new>"));
+    assert!(WS_HELP.contains("switch <id|name>"));
+    assert!(WS_HELP.contains("logs <id|name> [--clear]"));
+    assert!(WS_HELP.contains("Ctrl-] 0..7"));
+    assert!(WS_HELP.contains("[dev] / >"));
+    assert!(DMESG_HELP.contains("-c | --clear"));
     assert!(LORE_HELP.contains("sync export-delta"));
     assert!(LORE_HELP.contains("sync serve-ws <ws> [br]"));
     assert!(LORE_HELP.contains("sync pull-ws <ws> <br>"));
     assert!(CAPS_HELP.contains("grant-safe"));
-    assert!(UI_HELP.contains("snapshot | --plain"));
+    assert!(TOP_HELP.contains("-b | --batch"));
+    assert!(TOP_HELP.contains("-n <count>"));
+    assert!(TOP_HELP.contains("-d <ms>"));
     assert!(PS_HELP.contains("stats | -s [pid]"));
     assert!(PKG_HELP.contains("apply <graph-file>"));
     assert!(RUN_HELP.contains("</vfs/path>"));
@@ -1318,7 +1403,7 @@ fn quoted_arguments_preserve_spaces_operators_and_reject_unclosed() {
 
 // ---------------------------------------------------------------------------
 // Round 2A: $? & $VAR quote-aware expansion, 4-stage pipes, >> append, ; chain,
-// history builtin dispatch, and /bin/ui watch sort/key/selection helpers.
+// history builtin dispatch, and /bin/top sort/key/selection helpers.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1460,60 +1545,68 @@ fn multi_stage_pipelines_append_redirection_and_semicolon_chaining() {
 }
 
 #[test]
-fn ui_watch_sort_keys_and_workspace_selection_helpers() {
+fn top_sort_keys_and_workspace_selection_helpers() {
     use apps::cmd::{
-        decode_ui_key, move_ws_selection, sort_ui_procs, UiKey, UiProcKey, UiSort,
+        decode_top_key, move_ws_selection, sort_top_procs, TopKey, TopProcKey, TopSort,
     };
     use apps::line_edit::Esc;
 
-    // Sort cycle and Processes panel title preservation.
-    assert_eq!(UiSort::Pid.next(), UiSort::Syscalls);
-    assert_eq!(UiSort::Syscalls.next(), UiSort::Ipc);
-    assert_eq!(UiSort::Ipc.next(), UiSort::Pid);
-    for (sort, tag) in [
-        (UiSort::Pid, "[sort: pid]"),
-        (UiSort::Syscalls, "[sort: sys]"),
-        (UiSort::Ipc, "[sort: ipc]"),
+    // 4-mode sort cycle (pid -> sys -> ipc -> pages -> pid) and Processes panel titles.
+    assert_eq!(TopSort::Pid.next(), TopSort::Syscalls);
+    assert_eq!(TopSort::Syscalls.next(), TopSort::Ipc);
+    assert_eq!(TopSort::Ipc.next(), TopSort::Pages);
+    assert_eq!(TopSort::Pages.next(), TopSort::Pid);
+    for (sort, expected_title) in [
+        (TopSort::Pid, "Processes [sort: pid]"),
+        (TopSort::Syscalls, "Processes [sort: sys]"),
+        (TopSort::Ipc, "Processes [sort: ipc]"),
+        (TopSort::Pages, "Processes [sort: pages]"),
     ] {
         let title = core::str::from_utf8(sort.panel_title()).unwrap();
-        assert!(title.contains("Processes (S3 Telemetry)"));
-        assert!(title.contains(tag));
+        assert_eq!(title, expected_title);
     }
 
-    // Sorting order with deterministic PID ascending tie-breaker.
+    // Sorting order with deterministic PID ascending tie-breaker across all 4 modes.
     let keys = [
-        UiProcKey { pid: 1, syscalls: 50, ipc_total: 20 },
-        UiProcKey { pid: 6, syscalls: 200, ipc_total: 10 },
-        UiProcKey { pid: 8, syscalls: 200, ipc_total: 90 },
-        UiProcKey { pid: 2, syscalls: 10, ipc_total: 90 },
+        TopProcKey { pid: 1, syscalls: 50, ipc_total: 20, mapped_pages: 14 },
+        TopProcKey { pid: 6, syscalls: 200, ipc_total: 10, mapped_pages: 64 },
+        TopProcKey { pid: 8, syscalls: 200, ipc_total: 90, mapped_pages: 22 },
+        TopProcKey { pid: 2, syscalls: 10, ipc_total: 90, mapped_pages: 64 },
     ];
     let mut order = [0usize; 4];
 
-    assert_eq!(sort_ui_procs(&keys, UiSort::Pid, &mut order), 4);
+    assert_eq!(sort_top_procs(&keys, TopSort::Pid, &mut order), 4);
     assert_eq!(order.map(|i| keys[i].pid), [1, 2, 6, 8]);
 
-    assert_eq!(sort_ui_procs(&keys, UiSort::Syscalls, &mut order), 4);
+    assert_eq!(sort_top_procs(&keys, TopSort::Syscalls, &mut order), 4);
     assert_eq!(order.map(|i| keys[i].pid), [6, 8, 1, 2]);
 
-    assert_eq!(sort_ui_procs(&keys, UiSort::Ipc, &mut order), 4);
+    assert_eq!(sort_top_procs(&keys, TopSort::Ipc, &mut order), 4);
     assert_eq!(order.map(|i| keys[i].pid), [2, 8, 1, 6]);
 
-    // Watch hotkey decoding (q/Q/Ctrl-C, r/R, s/S, j/k, ANSI Up/Down, f/F).
+    assert_eq!(sort_top_procs(&keys, TopSort::Pages, &mut order), 4);
+    assert_eq!(order.map(|i| keys[i].pid), [2, 6, 8, 1]);
+
+    // Interactive hotkey decoding (q/Q/Ctrl-C, r/R, s/S, j/k, ANSI Up/Down, f/F, h/H/?).
     let mut esc = Esc::Idle;
-    assert_eq!(decode_ui_key(&mut esc, b'q'), Some(UiKey::Quit));
-    assert_eq!(decode_ui_key(&mut esc, b'Q'), Some(UiKey::Quit));
-    assert_eq!(decode_ui_key(&mut esc, 0x03), Some(UiKey::Quit));
-    assert_eq!(decode_ui_key(&mut esc, b'r'), Some(UiKey::Redraw));
-    assert_eq!(decode_ui_key(&mut esc, b's'), Some(UiKey::CycleSort));
-    assert_eq!(decode_ui_key(&mut esc, b'j'), Some(UiKey::SelectNext));
-    assert_eq!(decode_ui_key(&mut esc, b'k'), Some(UiKey::SelectPrev));
-    assert_eq!(decode_ui_key(&mut esc, b'f'), Some(UiKey::ToggleFreeze));
-    assert_eq!(decode_ui_key(&mut esc, 0x1b), None);
-    assert_eq!(decode_ui_key(&mut esc, b'['), None);
-    assert_eq!(decode_ui_key(&mut esc, b'B'), Some(UiKey::SelectNext));
-    assert_eq!(decode_ui_key(&mut esc, 0x1b), None);
-    assert_eq!(decode_ui_key(&mut esc, b'['), None);
-    assert_eq!(decode_ui_key(&mut esc, b'A'), Some(UiKey::SelectPrev));
+    assert_eq!(decode_top_key(&mut esc, b'q'), Some(TopKey::Quit));
+    assert_eq!(decode_top_key(&mut esc, b'Q'), Some(TopKey::Quit));
+    assert_eq!(decode_top_key(&mut esc, 0x03), Some(TopKey::Quit));
+    assert_eq!(decode_top_key(&mut esc, b'r'), Some(TopKey::Refresh));
+    assert_eq!(decode_top_key(&mut esc, b'R'), Some(TopKey::Refresh));
+    assert_eq!(decode_top_key(&mut esc, b's'), Some(TopKey::CycleSort));
+    assert_eq!(decode_top_key(&mut esc, b'j'), Some(TopKey::SelectNext));
+    assert_eq!(decode_top_key(&mut esc, b'k'), Some(TopKey::SelectPrev));
+    assert_eq!(decode_top_key(&mut esc, b'f'), Some(TopKey::ToggleFreeze));
+    assert_eq!(decode_top_key(&mut esc, b'h'), Some(TopKey::ToggleHelp));
+    assert_eq!(decode_top_key(&mut esc, b'H'), Some(TopKey::ToggleHelp));
+    assert_eq!(decode_top_key(&mut esc, b'?'), Some(TopKey::ToggleHelp));
+    assert_eq!(decode_top_key(&mut esc, 0x1b), None);
+    assert_eq!(decode_top_key(&mut esc, b'['), None);
+    assert_eq!(decode_top_key(&mut esc, b'B'), Some(TopKey::SelectNext));
+    assert_eq!(decode_top_key(&mut esc, 0x1b), None);
+    assert_eq!(decode_top_key(&mut esc, b'['), None);
+    assert_eq!(decode_top_key(&mut esc, b'A'), Some(TopKey::SelectPrev));
     assert_eq!(esc, Esc::Idle);
 
     // Workspace selection clamping.
@@ -1523,4 +1616,477 @@ fn ui_watch_sort_keys_and_workspace_selection_helpers() {
     assert_eq!(move_ws_selection(1, 3, 1), 2);
     assert_eq!(move_ws_selection(2, 3, 1), 2);
     assert_eq!(move_ws_selection(5, 2, 0), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Batch UX-1: ls multi-column layout + ANSI colors, echo -n argv, clean errors
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ls_multi_column_grid_and_colors() {
+    use apps::cmd::{compute_ls_grid, ls_entry_color, LsGrid, LS_TERM_WIDTH};
+
+    // Empty directory -> 0 rows.
+    assert_eq!(
+        compute_ls_grid(0, 0, LS_TERM_WIDTH),
+        LsGrid {
+            col_width: 4,
+            cols: 1,
+            rows: 0,
+        }
+    );
+
+    // 37 commands in /bin with longest name "blake3sum" (9 chars):
+    // col_width = 11, cols = 80 / 11 = 7, rows = ceil(37 / 7) = 6.
+    assert_eq!(
+        compute_ls_grid(37, 9, LS_TERM_WIDTH),
+        LsGrid {
+            col_width: 11,
+            cols: 7,
+            rows: 6,
+        }
+    );
+
+    // Very short names clamp col_width to minimum 4; cols capped at entry_count.
+    assert_eq!(
+        compute_ls_grid(3, 1, LS_TERM_WIDTH),
+        LsGrid {
+            col_width: 4,
+            cols: 3,
+            rows: 1,
+        }
+    );
+
+    // Very long entry falls back to 1 column (plain 1-per-line geometry).
+    assert_eq!(
+        compute_ls_grid(5, 85, LS_TERM_WIDTH),
+        LsGrid {
+            col_width: 87,
+            cols: 1,
+            rows: 5,
+        }
+    );
+
+    // Color classification: cyan for read-only spaces (trash/, shadow/),
+    // bold blue for ordinary directories, green for /bin & /pkg files, default for regular files.
+    assert_eq!(ls_entry_color("/", b"trash/", true), Some(&b"\x1b[36m"[..]));
+    assert_eq!(ls_entry_color("/", b"shadow/", true), Some(&b"\x1b[36m"[..]));
+    assert_eq!(ls_entry_color("/", b"data/", true), Some(&b"\x1b[1;34m"[..]));
+    assert_eq!(ls_entry_color("/", b"bin/", true), Some(&b"\x1b[1;34m"[..]));
+    assert_eq!(ls_entry_color("/bin", b"dmesg", false), Some(&b"\x1b[32m"[..]));
+    assert_eq!(ls_entry_color("/pkg", b"sum", false), Some(&b"\x1b[32m"[..]));
+    assert_eq!(ls_entry_color("/pkg/@2", b"sum", false), Some(&b"\x1b[32m"[..]));
+    assert_eq!(ls_entry_color("/data", b"note.txt", false), None);
+    assert_eq!(ls_entry_color("/tmp", b"file", false), None);
+}
+
+#[test]
+fn clean_vfs_error_messages_and_echo_dash_n_and_ls_one() {
+    use apps::cmd::{encode_exec_argv, is_safe_path, vfs_err_msg};
+    use sos_services::vfs_protocol::{
+        ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
+        ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE,
+    };
+
+    assert_eq!(vfs_err_msg(ERR_NOENT), "no such file or directory");
+    assert_eq!(vfs_err_msg(ERR_EXISTS), "file exists");
+    assert_eq!(vfs_err_msg(ERR_ISDIR), "is a directory");
+    assert_eq!(vfs_err_msg(ERR_NOTDIR), "not a directory");
+    assert_eq!(vfs_err_msg(ERR_ROFS), "read-only file system");
+    assert_eq!(vfs_err_msg(ERR_BADPATH), "invalid path");
+    assert_eq!(vfs_err_msg(ERR_CAP_DENIED), "permission denied");
+    assert_eq!(vfs_err_msg(ERR_STORE), "I/O error");
+    assert_eq!(vfs_err_msg(ERR_NOSPC), "no space left on device");
+    assert_eq!(vfs_err_msg(ERR_INVALID_ARG), "invalid argument");
+    assert_eq!(vfs_err_msg(ERR_NAMETOOLONG), "name too long");
+
+    assert!(is_safe_path("/safe"));
+    assert!(is_safe_path("/safe/key.txt"));
+    assert!(!is_safe_path("/safeguard"));
+    assert!(!is_safe_path("/data/safe"));
+
+    let mut out = [0u8; 64];
+    let n = encode_exec_argv(b"echo", b"-n abc", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-n\0abc\0");
+    let n = encode_exec_argv(b"echo", b"-n", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-n\0");
+    let n = encode_exec_argv(b"echo", b"-n \"hello world\"", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-n\0hello world\0");
+    let n = encode_exec_argv(b"echo", b"-nope", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-nope\0");
+    let n = encode_exec_argv(b"ls", b"-1", b"/bin", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-1\0/bin\0");
+    let n = encode_exec_argv(b"ls", b"-1 /tmp", b"/", &mut out).unwrap();
+    assert_eq!(&out[..n], b"-1\0/tmp\0");
+}
+
+// ---------------------------------------------------------------------------
+// Batch UX-2: df / free / uname / which helpers, cd / cd - (OLDPWD), unalias & help
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ux2_df_free_uname_and_help_width_helpers() {
+    use apps::cmd::{
+        classify, disk_capacity_kib, format_uname, parse_uname_args, FreeSummary, ShellCmd,
+        UnameCmd, DF_HELP, FREE_HELP, HELP_LINES, UNAME_FLAG_ALL, UNAME_FLAG_M, UNAME_FLAG_R,
+        UNAME_FLAG_S, UNAME_HELP, UPTIME_HELP, WHICH_HELP,
+    };
+    use sos_services::mm_protocol::MemInfo;
+
+    // df disk capacity helper
+    assert_eq!(disk_capacity_kib(0, 512), None);
+    assert_eq!(disk_capacity_kib(131072, 0), None);
+    assert_eq!(disk_capacity_kib(131072, 512), Some(65536));
+    assert_eq!(disk_capacity_kib(16384, 512), Some(8192));
+
+    // free memory summary helper
+    let info = MemInfo {
+        block_total: 9,
+        block_used: 4,
+        page_total: 512,
+        page_used: 39,
+        block_bytes_kib: 2048,
+        page_bytes_kib: 4,
+    };
+    let sum = FreeSummary::from_mem_info(&info);
+    assert_eq!(sum.block_total_mib, 18);
+    assert_eq!(sum.block_used_mib, 8);
+    assert_eq!(sum.block_free_mib, 10);
+    assert_eq!(sum.block_free, 5);
+    assert_eq!(sum.page_total_kib, 2048);
+    assert_eq!(sum.page_used_kib, 156);
+    assert_eq!(sum.page_free_kib, 1892);
+    assert_eq!(sum.page_free, 473);
+
+    // Zero-slab edge case saturates cleanly
+    let empty_mm = MemInfo {
+        block_total: 9,
+        block_used: 9,
+        page_total: 0,
+        page_used: 0,
+        block_bytes_kib: 2048,
+        page_bytes_kib: 4,
+    };
+    let empty_sum = FreeSummary::from_mem_info(&empty_mm);
+    assert_eq!(empty_sum.block_free_mib, 0);
+    assert_eq!(empty_sum.page_free_kib, 0);
+
+    // uname parser + formatter
+    assert_eq!(parse_uname_args(&[]), Ok(UnameCmd::Print(UNAME_FLAG_S)));
+    assert_eq!(parse_uname_args(&["-s"]), Ok(UnameCmd::Print(UNAME_FLAG_S)));
+    assert_eq!(parse_uname_args(&["-r"]), Ok(UnameCmd::Print(UNAME_FLAG_R)));
+    assert_eq!(parse_uname_args(&["-m"]), Ok(UnameCmd::Print(UNAME_FLAG_M)));
+    assert_eq!(parse_uname_args(&["-a"]), Ok(UnameCmd::Print(UNAME_FLAG_ALL)));
+    assert_eq!(
+        parse_uname_args(&["-sr"]),
+        Ok(UnameCmd::Print(UNAME_FLAG_S | UNAME_FLAG_R))
+    );
+    assert_eq!(parse_uname_args(&["-h"]), Ok(UnameCmd::Help));
+    assert_eq!(parse_uname_args(&["--help"]), Ok(UnameCmd::Help));
+    assert_eq!(parse_uname_args(&["-x"]), Err("-x"));
+    assert_eq!(parse_uname_args(&["bogus"]), Err("bogus"));
+
+    let mut ubuf = [0u8; 64];
+    let n = format_uname(UNAME_FLAG_S, &mut ubuf);
+    assert_eq!(&ubuf[..n], b"ScriptOS\n");
+    let n = format_uname(UNAME_FLAG_R, &mut ubuf);
+    assert_eq!(&ubuf[..n], b"0.2\n");
+    let n = format_uname(UNAME_FLAG_M, &mut ubuf);
+    assert_eq!(&ubuf[..n], b"riscv64\n");
+    let n = format_uname(UNAME_FLAG_ALL, &mut ubuf);
+    assert_eq!(&ubuf[..n], b"ScriptOS 0.2 riscv64 HiveBase\n");
+    let n = format_uname(UNAME_FLAG_S | UNAME_FLAG_M, &mut ubuf);
+    assert_eq!(&ubuf[..n], b"ScriptOS riscv64\n");
+
+    // unalias builtin dispatch + shell help includes all UX-2 commands <= 78 cols
+    assert_eq!(classify(b"unalias"), ShellCmd::Unalias);
+    let shell_help: String = HELP_LINES.concat();
+    for needle in [
+        "df / free / uptime",
+        "uname [-a|-s|-r|-m]",
+        "which <cmd...>",
+        "cd [path | -]",
+        "alias / unalias",
+        "history [-w|-c]",
+        "Diagnostics:",
+        "blktest",
+    ] {
+        assert!(shell_help.contains(needle), "shell help missing {needle:?}");
+    }
+    for (name, menu) in [
+        ("df", DF_HELP),
+        ("which", WHICH_HELP),
+        ("free", FREE_HELP),
+        ("uptime", UPTIME_HELP),
+        ("uname", UNAME_HELP),
+    ] {
+        for (idx, line) in menu.lines().enumerate() {
+            assert!(
+                line.len() <= 78,
+                "{name} help line {} exceeds 78 cols ({}): {:?}",
+                idx + 1,
+                line.len(),
+                line
+            );
+        }
+    }
+}
+
+#[test]
+fn ux2_cd_and_oldpwd_planner_transitions() {
+    use apps::cmd::{plan_cd, CdErr, CdPlan, SHELL_PATH_MAX};
+
+    let mut out = [0u8; SHELL_PATH_MAX];
+
+    // Bare `cd` targets `/data` (with runtime fallback to `/` if `/data` missing).
+    let (plan, n) = plan_cd(b"/", b"", b"", &mut out).unwrap();
+    assert_eq!(plan, CdPlan::DefaultDataOrRoot);
+    assert_eq!(&out[..n], b"/data");
+
+    // `cd -` before OLDPWD is set returns OldpwdNotSet.
+    assert_eq!(plan_cd(b"/", b"", b"-", &mut out), Err(CdErr::OldpwdNotSet));
+
+    // `cd /tmp` resolves normally.
+    let (plan, n) = plan_cd(b"/data", b"/", b"/tmp", &mut out).unwrap();
+    assert_eq!(plan, CdPlan::Path);
+    assert_eq!(&out[..n], b"/tmp");
+
+    // `cd -` after OLDPWD=/data resolves back to `/data` with Previous plan.
+    let (plan, n) = plan_cd(b"/tmp", b"/data", b"-", &mut out).unwrap();
+    assert_eq!(plan, CdPlan::Previous);
+    assert_eq!(&out[..n], b"/data");
+
+    // `cd -h` / `cd --help` returns Help plan.
+    assert_eq!(plan_cd(b"/", b"", b"-h", &mut out), Ok((CdPlan::Help, 0)));
+    assert_eq!(plan_cd(b"/", b"", b"--help", &mut out), Ok((CdPlan::Help, 0)));
+
+    // Quoted path argument unquotes cleanly.
+    let (plan, n) = plan_cd(b"/", b"", b"\"/data\"", &mut out).unwrap();
+    assert_eq!(plan, CdPlan::Path);
+    assert_eq!(&out[..n], b"/data");
+}
+
+// ---------------------------------------------------------------------------
+// Batch UX-3: EditDoc + decode_edit_key, pager helpers, ws naming & 78-col help
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ux3_edit_doc_editing_navigation_scroll_and_capacity_clamp() {
+    use apps::edit_ops::{decode_edit_key, EditDoc, EditKey, EDIT_BUF_CAP};
+    use apps::line_edit::Esc;
+
+    let mut doc = EditDoc::zeroed();
+    assert_eq!(doc.len(), 0);
+    assert!(doc.is_empty());
+    assert_eq!(doc.line_count(), 1);
+    assert_eq!(doc.cursor_row_col(), (0, 0));
+    assert!(!doc.is_dirty());
+
+    // Insert text, newline split, and reject control chars.
+    for &b in b"hello" {
+        assert!(doc.insert_byte(b));
+    }
+    assert!(!doc.insert_byte(0x01));
+    assert!(!doc.insert_byte(0x7f));
+    assert!(doc.insert_byte(b'\n'));
+    for &b in b"world!" {
+        assert!(doc.insert_byte(b));
+    }
+    assert!(doc.is_dirty());
+    assert_eq!(doc.as_bytes(), b"hello\nworld!");
+    assert_eq!(doc.line_count(), 2);
+    assert_eq!(doc.cursor_row_col(), (1, 6));
+
+    // Backspace deletes '!'; Home jumps to col 0; Backspace at line start joins lines.
+    assert!(doc.backspace());
+    assert_eq!(doc.as_bytes(), b"hello\nworld");
+    doc.move_home();
+    assert_eq!(doc.cursor_row_col(), (1, 0));
+    assert!(doc.backspace());
+    assert_eq!(doc.as_bytes(), b"helloworld");
+    assert_eq!(doc.line_count(), 1);
+    assert_eq!(doc.cursor_row_col(), (0, 5));
+
+    // Re-split line, test End, Delete line-join, and arrow navigation across unequal line lengths.
+    assert!(doc.insert_byte(b'\n'));
+    assert_eq!(doc.as_bytes(), b"hello\nworld");
+    assert!(doc.move_up());
+    assert_eq!(doc.cursor_row_col(), (0, 0));
+    doc.move_end();
+    assert_eq!(doc.cursor_row_col(), (0, 5));
+    assert!(doc.delete_at_cursor()); // deletes '\n' -> joins lines
+    assert_eq!(doc.as_bytes(), b"helloworld");
+    assert!(doc.insert_byte(b'\n'));
+
+    // Load multi-line text with varying line lengths, verify Up/Down column clamping and viewport scroll.
+    let mut big = Vec::new();
+    for i in 0..40 {
+        big.extend_from_slice(format!("line-{i:02}-payload\n").as_bytes());
+    }
+    assert!(doc.load(&big));
+    assert!(!doc.is_dirty());
+    assert_eq!(doc.cursor_row_col(), (0, 0));
+    assert_eq!(doc.line_count(), 41);
+
+    // Move to col 10 on line 0, then move down and page down / page up.
+    for _ in 0..10 {
+        assert!(doc.move_right());
+    }
+    assert_eq!(doc.cursor_row_col(), (0, 10));
+    assert!(doc.move_down());
+    assert_eq!(doc.cursor_row_col(), (1, 10));
+    assert!(doc.move_left());
+    assert_eq!(doc.cursor_row_col(), (1, 9));
+
+    doc.page_down(22);
+    doc.ensure_visible(22);
+    assert_eq!(doc.cursor_row_col(), (23, 9));
+    assert!(doc.top_line() <= 23 && 23 < doc.top_line() + 22);
+
+    doc.page_up(22);
+    doc.ensure_visible(22);
+    assert_eq!(doc.cursor_row_col(), (1, 9));
+    assert!(doc.top_line() <= 1 && 1 < doc.top_line() + 22);
+
+    // Short line clamping: load "abcdef\nx\nabcdef", move down from col 5 -> col 1 -> col 1.
+    assert!(doc.load(b"abcdef\nx\nabcdef"));
+    for _ in 0..5 {
+        assert!(doc.move_right());
+    }
+    assert_eq!(doc.cursor_row_col(), (0, 5));
+    assert!(doc.move_down());
+    assert_eq!(doc.cursor_row_col(), (1, 1));
+    assert!(doc.move_down());
+    assert_eq!(doc.cursor_row_col(), (2, 1));
+
+    // Capacity clamp: loading > EDIT_BUF_CAP truncates and returns false; further insert returns false without dirtying.
+    let oversized = vec![b'A'; EDIT_BUF_CAP + 32];
+    assert!(!doc.load(&oversized));
+    assert_eq!(doc.len(), EDIT_BUF_CAP);
+    assert!(!doc.is_dirty());
+    assert!(!doc.insert_byte(b'Z'));
+    assert_eq!(doc.len(), EDIT_BUF_CAP);
+    assert!(!doc.is_dirty());
+    assert!(doc.delete_at_cursor());
+    assert!(doc.is_dirty());
+    doc.mark_saved();
+    assert!(!doc.is_dirty());
+
+    // Key decoder covers Ctrl-S/Q/L/A/E, Enter, Backspace, Tab, arrows, Home/End, Delete, PgUp/PgDn.
+    let mut esc = Esc::Idle;
+    assert_eq!(decode_edit_key(&mut esc, 0x13), Some(EditKey::Save));
+    assert_eq!(decode_edit_key(&mut esc, 0x11), Some(EditKey::Quit));
+    assert_eq!(decode_edit_key(&mut esc, 0x0c), Some(EditKey::Redraw));
+    assert_eq!(decode_edit_key(&mut esc, 0x01), Some(EditKey::Home));
+    assert_eq!(decode_edit_key(&mut esc, 0x05), Some(EditKey::End));
+    assert_eq!(decode_edit_key(&mut esc, b'\r'), Some(EditKey::Enter));
+    assert_eq!(decode_edit_key(&mut esc, b'\n'), Some(EditKey::Enter));
+    assert_eq!(decode_edit_key(&mut esc, 0x7f), Some(EditKey::Backspace));
+    assert_eq!(decode_edit_key(&mut esc, 0x09), Some(EditKey::Tab));
+    assert_eq!(decode_edit_key(&mut esc, b'x'), Some(EditKey::Char(b'x')));
+    for (seq, expected) in [
+        (&b"\x1b[A"[..], EditKey::Up),
+        (b"\x1b[B", EditKey::Down),
+        (b"\x1b[C", EditKey::Right),
+        (b"\x1b[D", EditKey::Left),
+        (b"\x1b[H", EditKey::Home),
+        (b"\x1b[F", EditKey::End),
+        (b"\x1b[1~", EditKey::Home),
+        (b"\x1b[3~", EditKey::Delete),
+        (b"\x1b[4~", EditKey::End),
+        (b"\x1b[5~", EditKey::PageUp),
+        (b"\x1b[6~", EditKey::PageDown),
+    ] {
+        let mut got = None;
+        for &b in seq {
+            got = decode_edit_key(&mut esc, b);
+        }
+        assert_eq!(got, Some(expected), "seq={seq:?}");
+        assert_eq!(esc, Esc::Idle);
+    }
+}
+
+#[test]
+fn ux3_pager_ws_naming_argv_and_help_width_checks() {
+    use apps::cmd::{
+        encode_exec_argv, pager_line_count, pager_line_slice, parse_ws_create_args,
+        validate_ws_name, EDIT_HELP, HELP_LINES, MORE_HELP, WS_HELP,
+    };
+
+    // Pager line counting and range slicing.
+    assert_eq!(pager_line_count(b""), 0);
+    assert_eq!(pager_line_count(b"one"), 1);
+    assert_eq!(pager_line_count(b"one\n"), 1);
+    assert_eq!(pager_line_count(b"one\ntwo"), 2);
+    assert_eq!(pager_line_count(b"one\ntwo\nthree\n"), 3);
+    let sample = b"l1\nl2\nl3\nl4";
+    assert_eq!(pager_line_slice(sample, 0, 2), (0, 6));
+    assert_eq!(&sample[0..6], b"l1\nl2\n");
+    assert_eq!(pager_line_slice(sample, 2, 4), (6, 11));
+    assert_eq!(&sample[6..11], b"l3\nl4");
+    assert_eq!(pager_line_slice(sample, 4, 6), (0, 0));
+
+    // Workspace name validator and ws create argument parser.
+    assert!(validate_ws_name("dev"));
+    assert!(validate_ws_name("lab_01-a"));
+    assert!(validate_ws_name("1234567890abcdef"));
+    assert!(!validate_ws_name(""));
+    assert!(!validate_ws_name("1234567890abcdefg")); // 17 chars
+    assert!(!validate_ws_name("0"));
+    assert!(!validate_ws_name("42"));
+    assert!(!validate_ws_name("bad space"));
+    assert!(!validate_ws_name("bad/slash"));
+
+    assert_eq!(
+        parse_ws_create_args(None, None, None),
+        Some((shared::WS_CREATE_INTERACTIVE, None))
+    );
+    assert_eq!(
+        parse_ws_create_args(Some("dev"), None, None),
+        Some((shared::WS_CREATE_INTERACTIVE, Some("dev")))
+    );
+    assert_eq!(
+        parse_ws_create_args(Some("--compute"), None, None),
+        Some((shared::WS_CREATE_COMPUTE, None))
+    );
+    assert_eq!(
+        parse_ws_create_args(Some("--compute"), Some("worker1"), None),
+        Some((shared::WS_CREATE_COMPUTE, Some("worker1")))
+    );
+    assert_eq!(parse_ws_create_args(Some("--unknown"), None, None), None);
+    assert_eq!(parse_ws_create_args(Some("123"), None, None), None);
+    assert_eq!(parse_ws_create_args(Some("dev"), Some("extra"), None), None);
+
+    // Relative path resolution & --help passthrough for more and edit.
+    let mut out = [0u8; 128];
+    let n = encode_exec_argv(b"more", b"notes.txt", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/data/notes.txt\0");
+    let n = encode_exec_argv(b"edit", b"notes.txt", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"/data/notes.txt\0");
+    let n = encode_exec_argv(b"more", b"--help", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"--help\0");
+    let n = encode_exec_argv(b"edit", b"--help", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..n], b"--help\0");
+
+    // Verify all new/updated help texts strictly fit within 78 columns.
+    let shell_help: String = HELP_LINES.concat();
+    assert!(shell_help.contains("cat / more"));
+    assert!(shell_help.contains("edit <path>"));
+    assert!(shell_help.contains("Ctrl-] 0..7 / l"));
+    for (name, menu) in [
+        ("shell", shell_help.as_str()),
+        ("ws", WS_HELP),
+        ("more", MORE_HELP),
+        ("edit", EDIT_HELP),
+    ] {
+        for (idx, line) in menu.lines().enumerate() {
+            assert!(
+                line.len() <= 78,
+                "{name} help line {} exceeds 78 cols ({}): {:?}",
+                idx + 1,
+                line.len(),
+                line
+            );
+        }
+    }
 }

@@ -2,7 +2,7 @@
 name = "apps"
 version = "0.1.0"
 edition = "2021"
-description = "系统命令应用 crate（Task M1/M2/Shell-app/M5/M6/M7/M8/A5）：apps::cmd + 36 命令 app（+ui）"
+description = "系统命令应用 crate（Task M1/M2/Shell-app/M5/M6/M7/M8/A5/UX-1/UX-2/UX-3）：apps::cmd + 44 命令 app"
 
 # 依赖：shared/ 公共契约（Message/Error/syscall 编号，D31）与 sos-services
 # 支持库（syscall ecall 封装 / console 打印 / pm 协议常量 / vfs 协议常量 /
@@ -191,6 +191,46 @@ path = "src/bin/cut.rs"
 required-features = ["sos-app"]
 
 [[bin]]
-name = "ui"
-path = "src/bin/ui.rs"
+name = "top"
+path = "src/bin/top.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "dmesg"
+path = "src/bin/dmesg.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "df"
+path = "src/bin/df.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "which"
+path = "src/bin/which.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "free"
+path = "src/bin/free.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "uptime"
+path = "src/bin/uptime.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "uname"
+path = "src/bin/uname.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "more"
+path = "src/bin/more.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "edit"
+path = "src/bin/edit.rs"
 required-features = ["sos-app"]
