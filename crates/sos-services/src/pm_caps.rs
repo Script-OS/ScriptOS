@@ -1,7 +1,7 @@
 //! PM 按进程保存实际启动修订，按 Workspace 和包名称保存敏感区租约。
 
 use crate::{cap_protocol::CAP_SAFE_ACCESS, package_image::MAX_CANDIDATES};
-use shared::Error;
+use shared::{Error, MAX_PROCS};
 
 #[derive(Clone, Copy)]
 pub struct AppPackage {
@@ -16,7 +16,7 @@ pub struct Snapshot {
 }
 
 pub struct ProcessCaps {
-    pub slots: [Snapshot; 16],
+    pub slots: [Snapshot; MAX_PROCS],
     safe_deadlines: [u64; MAX_CANDIDATES],
 }
 
@@ -28,7 +28,7 @@ impl ProcessCaps {
 
     pub const fn new() -> Self {
         Self {
-            slots: [Self::EMPTY; 16],
+            slots: [Self::EMPTY; MAX_PROCS],
             safe_deadlines: [0; MAX_CANDIDATES],
         }
     }

@@ -11,12 +11,9 @@
 
 extern crate alloc;
 
-use core::arch::global_asm;
 use alloc::collections::VecDeque;
-use core::cell::{RefCell, UnsafeCell};
+use core::cell::{Cell, RefCell, UnsafeCell};
 use core::panic::PanicInfo;
-
-global_asm!(include_str!("../../entry.S"));
 
 use lore_store::backend::BackendError;
 use lore_store::segment::{SectorIo, SegmentBackend};
@@ -27,29 +24,36 @@ use lore_store::{
     normalize_marker_path, Error as LoreError, Hash, InitMode, Repo, SyncClass, POLICY_HEADER_LEN,
 };
 use shared::{Error, Message};
-use sos_services::bump::BumpAllocator;
-use sos_services::cap_protocol::{CAP_STORE_READ, CMD_CAP_QUERY};
-use sos_services::console::{klog, klog_dec, putdec, putstr};
 use sos_services::blk_protocol::{
     BLK_PID, CMD_READ as BLK_READ, CMD_SIZE as BLK_SIZE, CMD_WRITE as BLK_WRITE,
     DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_STORE,
 };
+use sos_services::bump::BumpAllocator;
+use sos_services::cap_protocol::{CAP_STORE_READ, CMD_CAP_QUERY};
+use sos_services::console::{klog, klog_dec, putdec, putstr};
 use sos_services::mm_protocol::{CMD_MAP, PERM_R, PERM_RW};
-use sos_services::pm_protocol::{IP_PID, MM_PID, PM_PID};
+use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, MM_PID, PM_PID};
+
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+#[export_name = "_start"]
+pub extern "C" fn __service_entry() -> ! {
+    rust_main()
+}
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::{
+    encode_gc_compact_reply, encode_volume_usage_reply, GcCompactInfo, VolumeUsageInfo,
     ASM_PID, BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
     CMD_COMMIT_FS_ROOT, CMD_CREATE_BRANCH_ROOT, CMD_CURRENT_BRANCH, CMD_DELETE_BRANCH,
-    CMD_EXPORT_ARCHIVE, CMD_FS_ROOT, CMD_GET_SYNC_CLASS, CMD_GO, CMD_HISTORY, CMD_IMPORT_ARCHIVE,
-    CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS, CMD_LOAD_PACKAGES,
-    CMD_LOAD_POLICY, CMD_PURGE_TRASH, CMD_PUT_DETACHED, CMD_RESTORE_TRASH, CMD_SAVE_PACKAGES,
-    CMD_SAVE_POLICY, CMD_SET_SYNC_CLASS, CMD_SHUTDOWN, CMD_SYNC_ADV_BUILD, CMD_SYNC_APPLY_DELTA,
-    CMD_SYNC_DELTA_FROM_WANT, CMD_SYNC_EXPORT_DELTA, CMD_SYNC_WANT_BUILD, CMD_TRASH_BRANCH,
-    ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND, ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED,
-    ERR_CAP_EXPIRED, ERR_HASH_MISMATCH, ERR_INVALID_ARG, ERR_MALFORMED_OBJECT, ERR_NO_SPACE,
-    ERR_OBJECT_NOT_FOUND, ERR_REVISION_NOT_FOUND, ERR_SUCCESS, MAGIC_GO, MAGIC_STORE_READY,
-    NAME_STOR, SCRATCH_VA, STORE_SECTOR_VA, ST_PID,
+    CMD_EXPORT_ARCHIVE, CMD_FS_ROOT, CMD_GC_COMPACT, CMD_GET_SYNC_CLASS, CMD_GO, CMD_HISTORY,
+    CMD_IMPORT_ARCHIVE, CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS,
+    CMD_LOAD_PACKAGES, CMD_LOAD_POLICY, CMD_PURGE_TRASH, CMD_PUT_DETACHED, CMD_RESTORE_TRASH,
+    CMD_SAVE_PACKAGES, CMD_SAVE_POLICY, CMD_SET_SYNC_CLASS, CMD_SHUTDOWN, CMD_SYNC_ADV_BUILD,
+    CMD_SYNC_APPLY_DELTA, CMD_SYNC_DELTA_FROM_WANT, CMD_SYNC_EXPORT_DELTA, CMD_SYNC_WANT_BUILD,
+    CMD_TRASH_BRANCH, CMD_VOLUME_USAGE, ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND,
+    ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_HASH_MISMATCH, ERR_INVALID_ARG,
+    ERR_MALFORMED_OBJECT, ERR_NO_SPACE, ERR_OBJECT_NOT_FOUND, ERR_REVISION_NOT_FOUND, ERR_SUCCESS,
+    MAGIC_GO, MAGIC_STORE_READY, NAME_STOR, SCRATCH_VA, STORE_SECTOR_VA, ST_PID,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{FS_CONTENT_MAX, STORE_IO_SIZE, VFS_PID};
@@ -66,9 +70,13 @@ const BLOCK_SIZE: usize = 0x20_0000;
 const CONTENT_MAX: usize = BLOCK_SIZE - 0x1000;
 
 type StoreRepo = Repo<SegmentBackend<StoreDisk>>;
-struct StoreDisk(u64);
+struct StoreDisk(Cell<u64>);
 
 impl StoreDisk {
+    fn new(sectors: u64) -> Self {
+        Self(Cell::new(sectors))
+    }
+
     fn request(cmd: u8, lba: u64) -> Result<u64, BackendError> {
         let mut req = Message::new();
         req.payload[0] = cmd;
@@ -92,7 +100,13 @@ impl StoreDisk {
 
 impl SectorIo for StoreDisk {
     fn sectors(&self) -> u64 {
-        self.0
+        if let Ok(live) = Self::request(BLK_SIZE, 0) {
+            if live > 0 {
+                self.0.set(live);
+                return live;
+            }
+        }
+        self.0.get()
     }
 
     fn read(&self, lba: u64, buf: &mut [u8; 512]) -> Result<(), BackendError> {
@@ -133,8 +147,12 @@ pub extern "C" fn rust_main() -> ! {
             break;
         }
     }
+    assert!(
+        sos_services::bump::ensure_arena_block() != 0,
+        "store heap arena alloc failed"
+    );
     let sectors = StoreDisk::request(BLK_SIZE, 0).expect("CAS volume unavailable");
-    let mut repo = StoreRepo::open(StoreDisk(sectors)).expect("CAS volume recovery failed");
+    let mut repo = StoreRepo::open(StoreDisk::new(sectors)).expect("CAS volume recovery failed");
     register_as_provider();
     sos_services::schema::publish_schema(NAME_STOR, ST_PID, sos_services::schema::STORE_OPS);
     klog("[service-store] ready (lore CAS, ");
@@ -148,6 +166,11 @@ pub extern "C" fn rust_main() -> ! {
 
     loop {
         let msg = next_request();
+        if msg.payload[0] == CMD_INJECT_FAULT && msg.sender as usize == PM_PID {
+            unsafe {
+                let _ = core::ptr::read_volatile(shared::USER_STACK_GUARD_VA as *const u8);
+            }
+        }
         if msg.payload[0] == CMD_SHUTDOWN {
             if msg.sender as usize != PM_PID {
                 reply(CMD_SHUTDOWN, ERR_CAP_DENIED, 0, 0);
@@ -195,6 +218,8 @@ fn dispatch_store_cmd(repo: &mut StoreRepo, msg: &Message) -> bool {
         CMD_SYNC_ADV_BUILD => handle_sync_adv_build(repo, msg),
         CMD_SYNC_WANT_BUILD => handle_sync_want_build(&*repo, msg),
         CMD_SYNC_DELTA_FROM_WANT => handle_sync_delta_from_want(repo, msg),
+        CMD_GC_COMPACT => handle_gc_compact(repo, msg),
+        CMD_VOLUME_USAGE => handle_volume_usage(repo, msg),
         _ => return false,
     }
     true
@@ -1272,6 +1297,56 @@ fn handle_sync_delta_from_want(repo: &mut StoreRepo, msg: &Message) {
         delta_bytes.len() as u64,
         want.len() as u64,
     );
+}
+
+fn handle_gc_compact(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_GC_COMPACT, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let sender = msg.sender as usize;
+    let out = unsafe { &mut *REPLY.0.get() };
+    *out = Message::new();
+    match repo.gc_and_compact() {
+        Ok(stats) => {
+            let active_arena = repo.backend().root_header().arena_id as u32;
+            let info = GcCompactInfo {
+                reclaimed_objects: stats.reclaimed_objects.min(u32::MAX as usize) as u32,
+                reclaimed_bytes: stats.reclaimed_bytes.min(u32::MAX as u64) as u32,
+                sectors_before: stats.sectors_before.min(u32::MAX as u64) as u32,
+                sectors_after: stats.sectors_after.min(u32::MAX as u64) as u32,
+                live_objects: stats.live_objects.min(u32::MAX as usize) as u32,
+                active_arena,
+            };
+            encode_gc_compact_reply(&mut out.payload, CMD_GC_COMPACT, ERR_SUCCESS, Some(&info));
+        }
+        Err(e) => {
+            encode_gc_compact_reply(&mut out.payload, CMD_GC_COMPACT, lore_err_to_code(&e), None);
+        }
+    }
+    let _ = syscall::ipc_send(sender, out);
+}
+
+fn handle_volume_usage(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_VOLUME_USAGE, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let _ = repo.sync_volume_capacity();
+    let usage = repo.volume_usage();
+    let info = VolumeUsageInfo {
+        used_sectors: usage.used_sectors.min(u32::MAX as u64) as u32,
+        arena_sectors: usage.arena_sectors.min(u32::MAX as u64) as u32,
+        total_sectors: usage.total_sectors.min(u32::MAX as u64) as u32,
+        live_objects: usage.live_objects.min(u32::MAX as usize) as u32,
+        total_objects: usage.total_objects.min(u32::MAX as usize) as u32,
+        active_arena: usage.active_arena as u32,
+    };
+    let sender = msg.sender as usize;
+    let out = unsafe { &mut *REPLY.0.get() };
+    *out = Message::new();
+    encode_volume_usage_reply(&mut out.payload, CMD_VOLUME_USAGE, ERR_SUCCESS, Some(&info));
+    let _ = syscall::ipc_send(sender, out);
 }
 
 fn pm_cap_query(requester: usize, cap: u32) -> u32 {

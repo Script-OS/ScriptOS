@@ -38,10 +38,7 @@
 #![no_std]
 #![no_main]
 
-use core::arch::global_asm;
 use core::panic::PanicInfo;
-
-global_asm!(include_str!("../../blk_entry.S"));
 
 use shared::{Error, Message};
 use sos_services::blk_protocol::{
@@ -54,14 +51,20 @@ use sos_services::console::{
     audit_dec, audit_str, klog as putstr, klog_dec as putdec, klog_hex as puthex,
 };
 use sos_services::mm_protocol::{CMD_MAP, PERM_RW};
-use sos_services::pm_protocol::PM_PID;
+use sos_services::pm_protocol::{CMD_INJECT_FAULT, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
 use sos_services::store_protocol::ST_PID;
 use sos_services::syscall;
 use sos_services::vfs_protocol::VFS_PID;
-use virtio_blk::{BlkError, VirtioBlk, BLK_VIRTIO_OFF, DEVICE_ID_BLK, GUEST_OFFSET};
+use virtio_blk::{BlkError, VirtioBlk, BLK_VIRTIO_OFF, DEVICE_ID_BLK};
+
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+#[export_name = "_start"]
+pub extern "C" fn __service_entry() -> ! {
+    rust_main()
+}
 
 /// IPC-REG 的 well-known pid（注册目标）。
 const IP_PID: usize = 3;
@@ -142,6 +145,9 @@ pub extern "C" fn rust_main() -> ! {
             continue;
         }
         match cmd {
+            CMD_INJECT_FAULT if msg.sender as usize == PM_PID => unsafe {
+                let _ = core::ptr::read_volatile(shared::USER_STACK_GUARD_VA as *const u8);
+            },
             CMD_READ => handle_read(msg),
             CMD_WRITE => handle_write(msg),
             CMD_SIZE => handle_size(msg),
@@ -401,7 +407,7 @@ fn handle_size(msg: &Message) {
 /// privately mapped into `service-blk` at `BLK_MMIO_VA + index * 0x1000`.
 /// Dynamic interactive Workspaces (`ws >= 2`) skip VirtIO-blk MMIO and back `DISK_STORE`
 /// with the upper 24 MiB of their private RAMDISK.
-fn virtio_boot(w_gpa: usize) {
+fn virtio_boot(w_hpa: usize) {
     let (err, data) = syscall::workspace(shared::WS_OP_SELF as usize, 0, 0);
     let workspace = data & 0xff;
     assert!(err == Error::Success);
@@ -410,11 +416,7 @@ fn virtio_boot(w_gpa: usize) {
         for (index, disk) in [DISK_VIRTIO, DISK_STORE].into_iter().enumerate() {
             let mmio = BLK_MMIO_VA + index * 0x1000;
             let offset = BLK_VIRTIO_OFF + index * 0x2000;
-            let hpa = if w_gpa == 0 {
-                0
-            } else {
-                w_gpa + workspace * GUEST_OFFSET + offset
-            };
+            let hpa = if w_hpa == 0 { 0 } else { w_hpa + offset };
             *virtio_drv(disk) = VirtioBlk::new(mmio, BLK_W_VA + offset, hpa);
         }
     } else {
@@ -473,11 +475,12 @@ fn handle_disk1_read(msg: &Message, disk: u32) {
     let block_no = payload_u64(msg, 4);
     let hpa = payload_u64(msg, 12) as usize;
     let offset = payload_u32(msg, 20) as usize;
-    if block_no >= drv.capacity {
+    let cap = drv.capacity_sectors();
+    if block_no >= cap {
         putstr("[sos-services] service-blk: read disk 1 block ");
         putdec(block_no as usize);
         putstr(" = OutOfRange (max ");
-        putdec(drv.capacity.saturating_sub(1) as usize);
+        putdec(cap.saturating_sub(1) as usize);
         putstr(")\n");
         reply(CMD_READ, ERR_OUT_OF_RANGE, 0, 0);
         return;
@@ -527,11 +530,12 @@ fn handle_disk1_write(msg: &Message) {
     let block_no = payload_u64(msg, 4);
     let hpa = payload_u64(msg, 12) as usize;
     let offset = payload_u32(msg, 20) as usize;
-    if block_no >= drv.capacity {
+    let cap = drv.capacity_sectors();
+    if block_no >= cap {
         putstr("[sos-services] service-blk: write disk 1 block ");
         putdec(block_no as usize);
         putstr(" = OutOfRange (max ");
-        putdec(drv.capacity.saturating_sub(1) as usize);
+        putdec(cap.saturating_sub(1) as usize);
         putstr(")\n");
         reply(CMD_WRITE, ERR_OUT_OF_RANGE, 0, 0);
         return;
@@ -577,14 +581,15 @@ fn handle_disk1_size() {
         reply(CMD_SIZE, ERR_INVALID_ARG, 0, 0);
         return;
     }
+    let cap = drv.capacity_sectors();
     if !quiet() {
         putstr("[sos-services] service-blk: size disk 1 -> ");
-        putdec(drv.capacity as usize);
+        putdec(cap as usize);
         putstr(" blocks x ");
         putdec(BLOCK_SIZE);
         putstr("B (virtio-blk capacity)\n");
     }
-    reply(CMD_SIZE, ERR_SUCCESS, drv.capacity, BLOCK_SIZE as u64);
+    reply(CMD_SIZE, ERR_SUCCESS, cap, BLOCK_SIZE as u64);
 }
 
 #[inline]
@@ -627,23 +632,26 @@ fn service_store_io(msg: &Message) -> bool {
         let drv = virtio_drv(DISK_STORE);
         if !ensure_virtio(drv) {
             (ERR_INVALID_ARG, 0)
-        } else if cmd == CMD_SIZE {
-            (ERR_SUCCESS, drv.capacity)
-        } else if lba >= drv.capacity {
-            (ERR_OUT_OF_RANGE, 0)
         } else {
-            let page = BLK_W_VA + STORE_SECTOR_OFF;
-            if cmd == CMD_WRITE {
-                copy_bytes(drv.bounce_va(), page);
-            }
-            match drv.transfer(lba, cmd == CMD_WRITE) {
-                Ok(()) => {
-                    if cmd == CMD_READ {
-                        copy_bytes(page, drv.bounce_va());
-                    }
-                    (ERR_SUCCESS, BLOCK_SIZE as u64)
+            let cap = drv.capacity_sectors();
+            if cmd == CMD_SIZE {
+                (ERR_SUCCESS, cap)
+            } else if lba >= cap {
+                (ERR_OUT_OF_RANGE, 0)
+            } else {
+                let page = BLK_W_VA + STORE_SECTOR_OFF;
+                if cmd == CMD_WRITE {
+                    copy_bytes(drv.bounce_va(), page);
                 }
-                Err(_) => (ERR_INVALID_ARG, 0),
+                match drv.transfer(lba, cmd == CMD_WRITE) {
+                    Ok(()) => {
+                        if cmd == CMD_READ {
+                            copy_bytes(page, drv.bounce_va());
+                        }
+                        (ERR_SUCCESS, BLOCK_SIZE as u64)
+                    }
+                    Err(_) => (ERR_INVALID_ARG, 0),
+                }
             }
         }
     };

@@ -22,10 +22,13 @@
 #![no_std]
 #![no_main]
 
-use core::arch::global_asm;
 use core::panic::PanicInfo;
 
-global_asm!(include_str!("../../exec_entry.S"));
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+#[export_name = "_start"]
+pub extern "C" fn __service_entry() -> ! {
+    rust_main()
+}
 
 use shared::{Error, Message};
 use sos_services::console::{putdec, puthex, putstr};

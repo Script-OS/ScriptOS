@@ -92,7 +92,25 @@ pub fn stdout_is_captured() -> bool {
     is_stdout_captured()
 }
 
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+static STDOUT_PIPE_BROKEN: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// 查询内核流式输出管道是否已因下游关闭而断管（`Error::BrokenPipe`）。
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+#[inline]
+pub fn is_stdout_broken_pipe() -> bool {
+    STDOUT_PIPE_BROKEN.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(all(target_arch = "riscv64", target_os = "none")))]
+#[inline]
+pub fn is_stdout_broken_pipe() -> bool {
+    false
+}
+
 /// 按原顺序输出字节，调用方决定何时换行。
+/// 当启动页绑定了内核流式输出管道时直接分片阻塞写入（无 16 KiB 上限，读端关闭后静默停写）。
 #[cfg(all(
     target_os = "none",
     any(target_arch = "riscv64", target_arch = "wasm32")
@@ -101,6 +119,25 @@ pub fn stdout_is_captured() -> bool {
 pub fn write(bytes: &[u8]) {
     #[cfg(target_arch = "riscv64")]
     {
+        let pipe_id = crate::stdout::stdout_pipe_id();
+        if pipe_id != 0 {
+            if bytes.is_empty() || is_stdout_broken_pipe() {
+                return;
+            }
+            let mut off = 0usize;
+            while off < bytes.len() {
+                let (err, written) =
+                    sos_services::syscall::pipe_write(pipe_id as usize, &bytes[off..]);
+                if err != shared::Error::Success || written == 0 {
+                    if err == shared::Error::BrokenPipe {
+                        STDOUT_PIPE_BROKEN.store(true, core::sync::atomic::Ordering::Relaxed);
+                    }
+                    break;
+                }
+                off += written;
+            }
+            return;
+        }
         use shared::stdout;
         if stdout_is_captured() {
             unsafe { &mut *(stdout::NATIVE_VA as *mut stdout::Output) }.append(bytes);

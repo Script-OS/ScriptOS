@@ -57,7 +57,7 @@ const R_RISCV_NONE: u32 = 0;
 const R_RISCV_RELATIVE: u32 = 3;
 
 pub const MAX_LOAD_SEGS: usize = 8;
-pub const MAX_MAPPED_PAGES: usize = 80;
+pub const MAX_MAPPED_PAGES: usize = 128;
 
 /// 从 VFS 文件启动时识别的载荷格式。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

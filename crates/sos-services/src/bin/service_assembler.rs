@@ -9,11 +9,8 @@
 #![no_std]
 #![no_main]
 
-use core::arch::global_asm;
 use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
-
-global_asm!(include_str!("../../entry.S"));
 
 use shared::{Error, Message};
 use sos_services::asm_protocol::{
@@ -23,7 +20,15 @@ use sos_services::asm_protocol::{
 use sos_services::console::{klog, putdec, putstr};
 use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_MAP, PERM_R, PERM_RW};
 use sos_services::package_image::{boot_catalog, ActiveSelection, Carrier, Catalog};
-use sos_services::pm_protocol::{IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MM_PID, PM_PID};
+use sos_services::pm_protocol::{
+    CMD_INJECT_FAULT, IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MM_PID, PM_PID,
+};
+
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+#[export_name = "_start"]
+pub extern "C" fn __service_entry() -> ! {
+    rust_main()
+}
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::shell_protocol::{
     APP_VA_ASM, CMD_LAUNCH, CRASH_LEN, HELLO_CACHE_VA, HELLO_LEN, SHELL_PID, WHICH_CRASH, WHICH_HELLO,
@@ -89,6 +94,11 @@ pub extern "C" fn rust_main() -> ! {
             continue;
         }
         let cmd = msg.payload[0];
+        if cmd == CMD_INJECT_FAULT && msg.sender as usize == PM_PID {
+            unsafe {
+                let _ = core::ptr::read_volatile(shared::USER_STACK_GUARD_VA as *const u8);
+            }
+        }
         if matches!(cmd, CMD_PKG_LIST | CMD_PKG_APPLY | CMD_PKG_EXPORT) {
             let result = if msg.sender as usize != SHELL_PID {
                 Err(Error::CapDenied)

@@ -32,6 +32,7 @@ pub mod package_image;
 mod package_spaces;
 pub mod pm_caps;
 pub mod schema;
+pub mod service_image;
 pub mod system_image;
 pub mod wasm;
 pub mod wasm_wasi;
@@ -69,8 +70,112 @@ pub mod pm_protocol {
     /// 请求：`[0]=0x14`, `[4..8]=target_pid u32 LE`。
     /// 回复：32 字节紧凑编码（见 [`ProcStats`] 与 [`encode_proc_stats_reply`] / [`decode_proc_stats_reply`]）。
     pub const CMD_PROC_STATS: u8 = 0x14;
+    /// pm 命令：后台异步启动 4KiB W^X PIE 作业（仅限 `SHELL_PID`，权重设为 `WEIGHT_PROC_BG = 50` 并立即返回 `(pid, job_id)`）。
+    pub const CMD_EXEC_BG: u8 = 0x15;
+    /// pm 命令：查询或清理后台作业表（仅限 `SHELL_PID`；`[1] = LIST_JOBS_OP_GET(0) | LIST_JOBS_OP_REAP(1)`, `[2] = slot_idx`）。
+    pub const CMD_LIST_JOBS: u8 = 0x16;
+    /// pm 命令：将后台作业提升至前台等待完成（`fg [job_id]`，仅限 `SHELL_PID`；提升权重至 `WEIGHT_PROC_FG = 400`）。
+    pub const CMD_WAIT_JOB: u8 = 0x17;
+    /// pm 命令：按 PID 或 `%job_id` 中止非系统用户进程（仅限 `SHELL_PID` 或封存 `/bin/kill`，严禁杀死 `0..=SHELL_PID`）。
+    pub const CMD_KILL_JOB: u8 = 0x18;
+    /// pm 命令：分阶段装载并发内核管道的一个 PIE 阶段（仅限 `SHELL_PID`；`[1] = stage_idx`, `[2] = total_stages`）。
+    pub const CMD_PIPE_STAGE: u8 = 0x19;
+    /// pm 命令：为已装载的 `2..=4` 个管道阶段创建 `N-1` 条内核流式环形管道并同时并发启动（仅限 `SHELL_PID`）。
+    pub const CMD_PIPE_GO: u8 = 0x1A;
+    /// pm 命令：F5 服务监督树故障注入与自动恢复自检（仅限 `SHELL_PID` 或封存 `/bin/caps`；`[1] = target_pid (3..=8)`）。
+    /// 回复：`[0]=0x1B, [4..8]=err u32 LE, [8..12]=respawn_count u32 LE, [12..16]=aba_expired_ok u32 LE`。
+    pub const CMD_SUPERVISE_FAULT: u8 = 0x1B;
+    /// PM -> 受监督服务（`3..=8`）内部硬件护栏页故障触发指令（仅接受 `sender == PM_PID`）。
+    pub const CMD_INJECT_FAULT: u8 = 0xFE;
 
-    /// S3 进程级低开销可观测性快照（合并微内核遥测与 `service-pm` 能力/弹性栈计数）。
+    /// 并发 Shell 作业表上限（1 个前台 + 最多 7 个后台 `&` 作业）。
+    pub const MAX_JOBS: usize = 8;
+    /// 作业表中保存的命令名最大字节数（紧凑装入 32B IPC 消息）。
+    pub const JOB_NAME_MAX: usize = 16;
+    /// 作业状态码。
+    pub const JOB_STATE_RUNNING: u8 = 1;
+    pub const JOB_STATE_DONE: u8 = 2;
+    /// `CMD_LIST_JOBS` 子操作码。
+    pub const LIST_JOBS_OP_GET: u8 = 0;
+    pub const LIST_JOBS_OP_REAP: u8 = 1;
+    /// `CMD_KILL_JOB` 目标类型。
+    pub const KILL_TARGET_PID: u8 = 0;
+    pub const KILL_TARGET_JOB: u8 = 1;
+
+    /// 后台作业表条目快照（32B IPC 紧凑编解码，供 `shell` `jobs` 内建命令读取）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct JobInfo {
+        pub job_id: u16,
+        pub pid: u16,
+        pub state: u8,
+        pub is_bg: bool,
+        pub exit_status: u32,
+        pub name_len: u8,
+        pub name: [u8; JOB_NAME_MAX],
+    }
+
+    impl JobInfo {
+        pub const EMPTY: Self = Self {
+            job_id: 0,
+            pid: 0,
+            state: 0,
+            is_bg: false,
+            exit_status: 0,
+            name_len: 0,
+            name: [0; JOB_NAME_MAX],
+        };
+
+        pub fn name_bytes(&self) -> &[u8] {
+            let n = (self.name_len as usize).min(JOB_NAME_MAX);
+            &self.name[..n]
+        }
+    }
+
+    pub fn encode_job_info_reply(
+        payload: &mut [u8; 32],
+        status: shared::Error,
+        info: Option<&JobInfo>,
+    ) {
+        *payload = [0u8; 32];
+        payload[0] = CMD_LIST_JOBS;
+        payload[1] = status as u8;
+        if let Some(j) = info {
+            payload[2] = j.state;
+            payload[3] = j.name_len.min(JOB_NAME_MAX as u8);
+            payload[4..6].copy_from_slice(&j.job_id.to_le_bytes());
+            payload[6..8].copy_from_slice(&j.pid.to_le_bytes());
+            payload[8..12].copy_from_slice(&j.exit_status.to_le_bytes());
+            payload[12..12 + JOB_NAME_MAX].copy_from_slice(&j.name);
+            payload[28] = u8::from(j.is_bg);
+        }
+    }
+
+    pub fn decode_job_info_reply(payload: &[u8; 32]) -> Result<JobInfo, shared::Error> {
+        if payload[0] != CMD_LIST_JOBS {
+            return Err(shared::Error::InvalidArg);
+        }
+        let code = payload[1] as usize;
+        if code > shared::Error::BrokenPipe as usize {
+            return Err(shared::Error::InvalidArg);
+        }
+        let status = shared::error_from_code(code);
+        if status != shared::Error::Success {
+            return Err(status);
+        }
+        let mut name = [0u8; JOB_NAME_MAX];
+        name.copy_from_slice(&payload[12..12 + JOB_NAME_MAX]);
+        Ok(JobInfo {
+            job_id: u16::from_le_bytes([payload[4], payload[5]]),
+            pid: u16::from_le_bytes([payload[6], payload[7]]),
+            state: payload[2],
+            is_bg: payload[28] != 0,
+            exit_status: u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]),
+            name_len: payload[3].min(JOB_NAME_MAX as u8),
+            name,
+        })
+    }
+
+    /// S3 进程级低开销可观测性快照（合并微内核遥测与 `service-pm` 能力/弹性栈/注意力权重计数）。
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct ProcStats {
         pub syscalls: u32,
@@ -83,6 +188,7 @@ pub mod pm_protocol {
         pub cap_denials: u16,
         pub mapped_pages: u16,
         pub state: u16,
+        pub weight: u16,
     }
 
     pub fn encode_proc_stats_reply(
@@ -94,6 +200,7 @@ pub mod pm_protocol {
         payload[0] = CMD_PROC_STATS;
         payload[1] = status as u8;
         if let Some(s) = stats {
+            payload[2..4].copy_from_slice(&s.weight.to_le_bytes());
             payload[4..8].copy_from_slice(&s.syscalls.to_le_bytes());
             payload[8..12].copy_from_slice(&s.ipc_sent.to_le_bytes());
             payload[12..16].copy_from_slice(&s.ipc_recv.to_le_bytes());
@@ -112,7 +219,7 @@ pub mod pm_protocol {
             return Err(shared::Error::InvalidArg);
         }
         let code = payload[1] as usize;
-        if code > shared::Error::Io as usize {
+        if code > shared::Error::BrokenPipe as usize {
             return Err(shared::Error::InvalidArg);
         }
         let status = shared::error_from_code(code);
@@ -130,6 +237,7 @@ pub mod pm_protocol {
             cap_denials: u16::from_le_bytes([payload[26], payload[27]]),
             mapped_pages: u16::from_le_bytes([payload[28], payload[29]]),
             state: u16::from_le_bytes([payload[30], payload[31]]),
+            weight: u16::from_le_bytes([payload[2], payload[3]]),
         })
     }
 
@@ -151,6 +259,7 @@ pub mod pm_protocol {
                 cap_denials: 3,
                 mapped_pages: 19,
                 state: 2,
+                weight: 400,
             };
             encode_proc_stats_reply(&mut payload, shared::Error::Success, Some(&s));
             assert_eq!(payload[0], CMD_PROC_STATS);
@@ -161,6 +270,29 @@ pub mod pm_protocol {
 
             payload[0] = 0;
             assert_eq!(decode_proc_stats_reply(&payload), Err(shared::Error::InvalidArg));
+        }
+
+        #[test]
+        fn job_info_reply_roundtrips_running_done_and_errors() {
+            let mut payload = [0x55u8; 32];
+            let mut name = [0u8; JOB_NAME_MAX];
+            name[..5].copy_from_slice(b"sleep");
+            let j = JobInfo {
+                job_id: 3,
+                pid: 14,
+                state: JOB_STATE_DONE,
+                is_bg: true,
+                exit_status: 137,
+                name_len: 5,
+                name,
+            };
+            encode_job_info_reply(&mut payload, shared::Error::Success, Some(&j));
+            let dec = decode_job_info_reply(&payload).unwrap();
+            assert_eq!(dec, j);
+            assert_eq!(dec.name_bytes(), b"sleep");
+
+            encode_job_info_reply(&mut payload, shared::Error::NotFound, None);
+            assert_eq!(decode_job_info_reply(&payload), Err(shared::Error::NotFound));
         }
     }
 }
@@ -244,6 +376,9 @@ pub mod mm_protocol {
     /// `[12..16]=page_total`、`[16..20]=page_used`、`[20..24]=block_bytes_kib (2048)`、
     /// `[24..28]=page_bytes_kib (4)`。
     pub const CMD_MEM_INFO: u8 = 10;
+    /// 协同在线缩容（仅限 `PM_PID`）：校验当前活动尾部 `units` 个 2MiB 帧完全空闲（无 2MiB 块、无 4KiB 页）并下线。
+    /// 请求：`[4..8] = units u32 LE`；回复：`[0]=11, [4..8]=err u32 LE, [8..16]=active_frames u64 LE`。
+    pub const CMD_MM_SHRINK: u8 = 11;
 
     /// `service-mm` 只读内存池遥测快照（供 `/bin/free` 等工具查询）。
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -279,7 +414,7 @@ pub mod mm_protocol {
             return Err(shared::Error::InvalidArg);
         }
         let code = payload[1] as usize;
-        if code > shared::Error::Io as usize {
+        if code > shared::Error::BrokenPipe as usize {
             return Err(shared::Error::InvalidArg);
         }
         let status = shared::error_from_code(code);
@@ -694,6 +829,157 @@ pub mod store_protocol {
     pub const CMD_SYNC_WANT_BUILD: u8 = 32;
     /// D3 跨 VM 增量同步：按对端 `WantList` 仅编码缺失 CAS 对象为 `SOSDLT\0\x01`（仅限 `VFS_PID`；回复 val0=bytes_len, val1=wanted_objects）。
     pub const CMD_SYNC_DELTA_FROM_WANT: u8 = 33;
+    /// Mark-and-Sweep CAS 垃圾回收与崩溃安全双区压缩（仅限 `VFS_PID`）。
+    /// 回复 32B：`[0]=cmd, [4..8]=err, [8..32]=6×u32 LE`（见 [`GcCompactInfo`]）。
+    pub const CMD_GC_COMPACT: u8 = 34;
+    /// 查询 Lore 卷动态容量与双区使用率（先调用 `sync_volume_capacity`，仅限 `VFS_PID`）。
+    /// 回复 32B：`[0]=cmd, [4..8]=err, [8..32]=6×u32 LE`（见 [`VolumeUsageInfo`]）。
+    pub const CMD_VOLUME_USAGE: u8 = 35;
+
+    /// `CMD_GC_COMPACT` 紧凑 24B 统计载荷（打包于 32B IPC 消息 `[8..32]`）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct GcCompactInfo {
+        pub reclaimed_objects: u32,
+        pub reclaimed_bytes: u32,
+        pub sectors_before: u32,
+        pub sectors_after: u32,
+        pub live_objects: u32,
+        pub active_arena: u32,
+    }
+
+    /// `CMD_VOLUME_USAGE` 紧凑 24B 卷容量与双区状态载荷（打包于 32B IPC 消息 `[8..32]`）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct VolumeUsageInfo {
+        pub used_sectors: u32,
+        pub arena_sectors: u32,
+        pub total_sectors: u32,
+        pub live_objects: u32,
+        pub total_objects: u32,
+        pub active_arena: u32,
+    }
+
+    pub fn encode_gc_compact_reply(
+        payload: &mut [u8; 32],
+        cmd: u8,
+        err: u32,
+        info: Option<&GcCompactInfo>,
+    ) {
+        *payload = [0u8; 32];
+        payload[0] = cmd;
+        payload[4..8].copy_from_slice(&err.to_le_bytes());
+        if let Some(g) = info {
+            payload[8..12].copy_from_slice(&g.reclaimed_objects.to_le_bytes());
+            payload[12..16].copy_from_slice(&g.reclaimed_bytes.to_le_bytes());
+            payload[16..20].copy_from_slice(&g.sectors_before.to_le_bytes());
+            payload[20..24].copy_from_slice(&g.sectors_after.to_le_bytes());
+            payload[24..28].copy_from_slice(&g.live_objects.to_le_bytes());
+            payload[28..32].copy_from_slice(&g.active_arena.to_le_bytes());
+        }
+    }
+
+    pub fn decode_gc_compact_reply(
+        payload: &[u8; 32],
+        expected_cmd: u8,
+    ) -> Result<GcCompactInfo, u32> {
+        if payload[0] != expected_cmd {
+            return Err(ERR_INVALID_ARG);
+        }
+        let err = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+        if err != ERR_SUCCESS {
+            return Err(err);
+        }
+        Ok(GcCompactInfo {
+            reclaimed_objects: u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]),
+            reclaimed_bytes: u32::from_le_bytes([payload[12], payload[13], payload[14], payload[15]]),
+            sectors_before: u32::from_le_bytes([payload[16], payload[17], payload[18], payload[19]]),
+            sectors_after: u32::from_le_bytes([payload[20], payload[21], payload[22], payload[23]]),
+            live_objects: u32::from_le_bytes([payload[24], payload[25], payload[26], payload[27]]),
+            active_arena: u32::from_le_bytes([payload[28], payload[29], payload[30], payload[31]]),
+        })
+    }
+
+    pub fn encode_volume_usage_reply(
+        payload: &mut [u8; 32],
+        cmd: u8,
+        err: u32,
+        info: Option<&VolumeUsageInfo>,
+    ) {
+        *payload = [0u8; 32];
+        payload[0] = cmd;
+        payload[4..8].copy_from_slice(&err.to_le_bytes());
+        if let Some(v) = info {
+            payload[8..12].copy_from_slice(&v.used_sectors.to_le_bytes());
+            payload[12..16].copy_from_slice(&v.arena_sectors.to_le_bytes());
+            payload[16..20].copy_from_slice(&v.total_sectors.to_le_bytes());
+            payload[20..24].copy_from_slice(&v.live_objects.to_le_bytes());
+            payload[24..28].copy_from_slice(&v.total_objects.to_le_bytes());
+            payload[28..32].copy_from_slice(&v.active_arena.to_le_bytes());
+        }
+    }
+
+    pub fn decode_volume_usage_reply(
+        payload: &[u8; 32],
+        expected_cmd: u8,
+    ) -> Result<VolumeUsageInfo, u32> {
+        if payload[0] != expected_cmd {
+            return Err(ERR_INVALID_ARG);
+        }
+        let err = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+        if err != ERR_SUCCESS {
+            return Err(err);
+        }
+        Ok(VolumeUsageInfo {
+            used_sectors: u32::from_le_bytes([payload[8], payload[9], payload[10], payload[11]]),
+            arena_sectors: u32::from_le_bytes([payload[12], payload[13], payload[14], payload[15]]),
+            total_sectors: u32::from_le_bytes([payload[16], payload[17], payload[18], payload[19]]),
+            live_objects: u32::from_le_bytes([payload[20], payload[21], payload[22], payload[23]]),
+            total_objects: u32::from_le_bytes([payload[24], payload[25], payload[26], payload[27]]),
+            active_arena: u32::from_le_bytes([payload[28], payload[29], payload[30], payload[31]]),
+        })
+    }
+
+    #[cfg(test)]
+    mod gc_volume_reply_tests {
+        use super::*;
+
+        #[test]
+        fn gc_compact_and_volume_usage_replies_roundtrip_all_fields() {
+            let mut payload = [0xAAu8; 32];
+            let gc = GcCompactInfo {
+                reclaimed_objects: 19,
+                reclaimed_bytes: 12_345,
+                sectors_before: 420,
+                sectors_after: 180,
+                live_objects: 64,
+                active_arena: 1,
+            };
+            encode_gc_compact_reply(&mut payload, CMD_GC_COMPACT, ERR_SUCCESS, Some(&gc));
+            assert_eq!(decode_gc_compact_reply(&payload, CMD_GC_COMPACT), Ok(gc));
+            encode_gc_compact_reply(&mut payload, CMD_GC_COMPACT, ERR_CAP_DENIED, None);
+            assert_eq!(
+                decode_gc_compact_reply(&payload, CMD_GC_COMPACT),
+                Err(ERR_CAP_DENIED)
+            );
+            assert_eq!(decode_gc_compact_reply(&payload, 0), Err(ERR_INVALID_ARG));
+
+            let vol = VolumeUsageInfo {
+                used_sectors: 180,
+                arena_sectors: 49_151,
+                total_sectors: 98_304,
+                live_objects: 64,
+                total_objects: 64,
+                active_arena: 1,
+            };
+            encode_volume_usage_reply(&mut payload, CMD_VOLUME_USAGE, ERR_SUCCESS, Some(&vol));
+            assert_eq!(decode_volume_usage_reply(&payload, CMD_VOLUME_USAGE), Ok(vol));
+            encode_volume_usage_reply(&mut payload, CMD_VOLUME_USAGE, ERR_CAP_DENIED, None);
+            assert_eq!(
+                decode_volume_usage_reply(&payload, CMD_VOLUME_USAGE),
+                Err(ERR_CAP_DENIED)
+            );
+            assert_eq!(decode_volume_usage_reply(&payload, 0), Err(ERR_INVALID_ARG));
+        }
+    }
 
     pub const INIT_MODE_FULL_COPY: u32 = 0;
     pub const INIT_MODE_SHARED_BASE: u32 = 1;
@@ -901,8 +1187,8 @@ pub mod shell_protocol {
         assert_eq!(workspace_init(&image, 0), None);
     }
 
-    /// `/bin/shell` 常驻交互 REPL 进程的固定 PID。
-    pub const SHELL_PID: usize = 8;
+    /// `/bin/shell` 常驻交互 REPL 进程的固定 PID（紧随常驻系统服务 `1..=8` 之后）。
+    pub const SHELL_PID: usize = 9;
     /// `hello` 包镜像在共享只读包缓存区的 VA（`0x8900_0000 + 0x80_0000`）。
     pub const HELLO_CACHE_VA: usize = 0x8980_0000;
     /// `hello` 包提交长度（32KiB 上限）。
@@ -1088,6 +1374,8 @@ pub mod bin_protocol {
     pub const TAG_MORE: u32 = 0x6572_6F6D; // "more"
     /// **Batch UX-3**：edit（第 44 槽；"edit"）。
     pub const TAG_EDIT: u32 = 0x7469_6465; // "edit"
+    /// **Foundation 3**：kill（第 45 槽；"kill"）。
+    pub const TAG_KILL: u32 = 0x6C6C_696B; // "kill"
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -1288,6 +1576,10 @@ pub mod bin_protocol {
             tag: TAG_EDIT,
             name: "edit",
         },
+        BinApp {
+            tag: TAG_KILL,
+            name: "kill",
+        },
     ];
 }
 
@@ -1458,8 +1750,8 @@ mod blk_disk_id_tests {
 /// 数学见 service_pm h_scenario 头注释）；boot 注册 IPC-REG 进程 provider
 /// 「net 」；退出走 pm 协议（批准时撤销 watch → 无死亡记录）。
 pub mod net_protocol {
-    /// service-net 按需启动时的槽位（0..=8 常驻，`/bin/run` 占 9，net 落 10）。
-    pub const NET_PID: usize = 10;
+    /// service-net 常驻受监督网络渠道服务的固定 PID。
+    pub const NET_PID: usize = 8;
     /// net 映像在共享只读包缓存区的 GPA/VA（`0x8900_0000 + 0xC0_0000`）。
     pub const NET_CACHE_HPA: usize = 0x89C0_0000;
     /// 命令 1：send（帧从客户端块 → 渠道 TX）。
@@ -1545,6 +1837,8 @@ pub mod net_protocol {
     pub const NET_SCRATCH_VA: usize = 0x40C0_0000;
     /// `service-net` 私有 VirtIO-net MMIO 映射 VA（1×4KiB 页，由 PM 经 `KCAP_DEV_MAP` 仅映射进 `service-net`）。
     pub const NET_MMIO_VA: usize = 0x40E0_0000;
+    /// `service-net` 按需经 `MM` `CMD_MAP` 瞬时映射任意调用方共享工作块的 VA（2MiB 对齐）。
+    pub const NET_CLIENT_SCRATCH_VA: usize = 0x50E0_0000;
     /// net-test app 可写块 VA（MM alloc 区块，pm 经 map_block 映射进 app 根）：
     /// 栈 0x40400000..0x40404000、recv/reply 缓冲、帧缓冲 0x40408000
     /// （发送区）/ 0x4040A000（接收区）。
@@ -1561,6 +1855,8 @@ pub mod net_protocol {
     pub const FRAME_LEN: usize = 1024;
     /// EtherType（POC 私有 L2 协议标签，Deferred ③：真实 IP 栈另立）。
     pub const ETHERTYPE_POC: u16 = 0x88B5;
+    /// EtherType（跨 QEMU L2/UDP Lore 增量 CAS 同步帧协议标签）。
+    pub const ETHERTYPE_LORE_SYNC: u16 = 0x88B6;
     /// 服务错误码（0=Success；结构化）。
     pub const ERR_SUCCESS: u32 = 0;
     /// 帧未就绪（recv 无帧/限速未到——调用方重试）。
@@ -1804,6 +2100,15 @@ pub mod vfs_protocol {
     pub const CMD_SYNC_DELTA_FROM_WANT: u8 = 33;
     /// D3 跨 VM 增量同步：直接从 `DATA_OFF` 读取原始 `SOSDLT\0\x01` 增量包校验并导入至目标分支或 `shadow/<peer>`（需 `CAP_FS_WRITE`；val0=imported_new, val1=skipped_existing）。
     pub const CMD_SYNC_APPLY_RAW_DELTA: u8 = 34;
+    /// Mark-and-Sweep CAS 垃圾回收与崩溃安全双区压缩透传（需 `CAP_FS_WRITE`）。
+    pub const CMD_GC_COMPACT: u8 = 35;
+    /// 查询 Lore 卷动态容量与双区使用率透传（需 `CAP_FS_READ`）。
+    pub const CMD_VOLUME_USAGE: u8 = 36;
+
+    pub use super::store_protocol::{
+        decode_gc_compact_reply, decode_volume_usage_reply, encode_gc_compact_reply,
+        encode_volume_usage_reply, GcCompactInfo, VolumeUsageInfo,
+    };
     // ---- 错误码 ----
     pub const ERR_SUCCESS: u32 = 0;
     pub const ERR_NOENT: u32 = 1;
@@ -2145,6 +2450,96 @@ pub mod syscall {
             }
         }
         Error::Success
+    }
+
+    /// 查询或调节目标进程注意力权重（`SYSCALL_PROC_ATTENTION = 24`，需 `KCAP_PROC`）：
+    /// `weight == 0` 查询生效权重，`1..=10_000` 设置基础权重；返回 `(Error, eff_weight)`。
+    #[inline]
+    pub fn proc_attention(pid: usize, weight: usize) -> (Error, usize) {
+        let (err, eff): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") pid => err,
+                inlateout("a1") weight => eff,
+                in("a7") shared::SYSCALL_PROC_ATTENTION,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), eff)
+    }
+
+    /// 创建内核流式环形管道（`SYSCALL_PIPE = 25`, `PIPE_OP_CREATE`，需 `KCAP_PROC`）：
+    /// 绑定 `(reader_pid, writer_pid)`，返回 `(Error, pipe_id)`（`1..=MAX_PIPES`）。
+    #[inline]
+    pub fn pipe_create(reader_pid: usize, writer_pid: usize) -> (Error, usize) {
+        let (err, pipe_id): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::PIPE_OP_CREATE as usize => err,
+                inlateout("a1") reader_pid => pipe_id,
+                in("a2") writer_pid,
+                in("a7") shared::SYSCALL_PIPE,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), pipe_id)
+    }
+
+    /// 从内核流式管道阻塞读取至 `dst`（`SYSCALL_PIPE = 25`, `PIPE_OP_READ`）：
+    /// 返回 `(Error, bytes_read)`；`0` 表示写端已全部关闭且缓冲排空（EOF）。
+    #[inline]
+    pub fn pipe_read(pipe_id: usize, dst: &mut [u8]) -> (Error, usize) {
+        let (err, count): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::PIPE_OP_READ as usize => err,
+                inlateout("a1") pipe_id => count,
+                in("a2") dst.as_mut_ptr() as usize,
+                in("a3") dst.len(),
+                in("a7") shared::SYSCALL_PIPE,
+                options(preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), count)
+    }
+
+    /// 向内核流式管道阻塞写入 `src`（`SYSCALL_PIPE = 25`, `PIPE_OP_WRITE`）：
+    /// 返回 `(Error, bytes_written)`；所有读端已关闭时返回 `(Error::BrokenPipe, 0)`。
+    #[inline]
+    pub fn pipe_write(pipe_id: usize, src: &[u8]) -> (Error, usize) {
+        let (err, count): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::PIPE_OP_WRITE as usize => err,
+                inlateout("a1") pipe_id => count,
+                in("a2") src.as_ptr() as usize,
+                in("a3") src.len(),
+                in("a7") shared::SYSCALL_PIPE,
+                options(preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), count)
+    }
+
+    /// 关闭内核流式管道的一端（`SYSCALL_PIPE = 25`, `PIPE_OP_CLOSE`）。
+    #[inline]
+    pub fn pipe_close(pipe_id: usize, end: u32) -> Error {
+        let err: usize;
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::PIPE_OP_CLOSE as usize => err,
+                in("a1") pipe_id,
+                in("a2") end as usize,
+                in("a7") shared::SYSCALL_PIPE,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        err_of(err)
     }
 
     /// 铸造指向存活目标进程的防 ABA 能力句柄（SYSCALL_HANDLE_MINT）：a0=target_pid、a1=rights。
@@ -2553,12 +2948,18 @@ pub mod bump {
 
     /// 可用 payload arena 容量：原 1MiB + 128KiB，另有对齐余量和独立 metadata。
     pub const HEAP_SIZE: usize = 0x12_0000; // 1 MiB + 128 KiB
+    /// `riscv64` 4 KiB PIE 服务（`store`/`vfs`）经 `service-mm` 按需映射的 2 MiB 堆区虚拟基址：
+    /// `[0x5800_0000..0x5812_0000)` 承载 `mem::Heap`，`[0x5812_0000..0x5820_0000)` 留给服务侧暂存/DMA 跳板。
+    pub const HEAP_ARENA_VA: usize = 0x5800_0000;
 
-    // Derive the aligned window explicitly: some host linkers cap BSS alignment.
+    // Derive the aligned window explicitly on host targets: some host linkers cap BSS alignment.
+    #[cfg(not(target_arch = "riscv64"))]
     #[repr(align(16))]
     struct Arena([u8; HEAP_SIZE + PAGE - 1]);
 
+    #[cfg(not(target_arch = "riscv64"))]
     struct ArenaCell(UnsafeCell<Arena>);
+    #[cfg(not(target_arch = "riscv64"))]
     /// SAFETY：非 pub、单 hart 顺序执行（VU 进程无并发路径）。
     unsafe impl Sync for ArenaCell {}
 
@@ -2566,29 +2967,105 @@ pub mod bump {
     /// SAFETY：同 ArenaCell。
     unsafe impl Sync for HeapCell {}
 
-    // Independent bootstrap control storage; never allocated from ARENA.
+    // Independent bootstrap control storage; never allocated from payload [0..HEAP_SIZE).
     const HEAP_PAGES: usize = HEAP_SIZE / PAGE;
+    const _: () = {
+        assert!(HEAP_SIZE + core::mem::size_of::<[Page; HEAP_PAGES]>() <= 0x18_0000);
+    };
+
+    #[cfg(not(target_arch = "riscv64"))]
     struct ControlCell(UnsafeCell<[Page; HEAP_PAGES]>);
+    #[cfg(not(target_arch = "riscv64"))]
     /// SAFETY: this legacy bootstrap backend has one serial owner.
     unsafe impl Sync for ControlCell {}
+    #[cfg(not(target_arch = "riscv64"))]
     static CONTROL: ControlCell = ControlCell(UnsafeCell::new([const { Page::EMPTY }; HEAP_PAGES]));
 
+    #[cfg(not(target_arch = "riscv64"))]
     static ARENA: ArenaCell = ArenaCell(UnsafeCell::new(Arena([0; HEAP_SIZE + PAGE - 1])));
     static HEAP: HeapCell = HeapCell(UnsafeCell::new(None));
+
+    #[cfg(target_arch = "riscv64")]
+    static mut ARENA_BLOCK_GPA: usize = 0;
+
+    /// 在 `riscv64` 目标机向 `service-mm` 申请并映射 `HEAP_ARENA_VA`（2 MiB RW 块），消除静态大 `.bss`。
+    #[cfg(target_arch = "riscv64")]
+    pub fn ensure_arena_block() -> usize {
+        unsafe {
+            if ARENA_BLOCK_GPA != 0 {
+                return ARENA_BLOCK_GPA;
+            }
+            let mut req = shared::Message::new();
+            req.payload[0] = crate::mm_protocol::CMD_ALLOC;
+            req.payload[8..16].copy_from_slice(&(HEAP_ARENA_VA as u64).to_le_bytes());
+            req.payload[16..20].copy_from_slice(&(crate::mm_protocol::PERM_RW as u32).to_le_bytes());
+            if crate::syscall::ipc_send(crate::pm_protocol::MM_PID, &req) != shared::Error::Success {
+                return 0;
+            }
+            let mut rep = shared::Message::new();
+            loop {
+                if crate::syscall::ipc_recv(&mut rep) != shared::Error::Success {
+                    return 0;
+                }
+                if rep.sender == crate::pm_protocol::MM_PID as u32
+                    && rep.payload[0] == crate::mm_protocol::CMD_ALLOC
+                {
+                    let err = u32::from_le_bytes([
+                        rep.payload[4],
+                        rep.payload[5],
+                        rep.payload[6],
+                        rep.payload[7],
+                    ]);
+                    if err != 0 {
+                        return 0;
+                    }
+                    let gpa = u64::from_le_bytes([
+                        rep.payload[16],
+                        rep.payload[17],
+                        rep.payload[18],
+                        rep.payload[19],
+                        rep.payload[20],
+                        rep.payload[21],
+                        rep.payload[22],
+                        rep.payload[23],
+                    ]) as usize;
+                    ARENA_BLOCK_GPA = gpa;
+                    return gpa;
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    #[inline]
+    pub fn arena_block_gpa() -> usize {
+        unsafe { ARENA_BLOCK_GPA }
+    }
 
     fn heap() -> Option<&'static mut Heap<'static>> {
         // SAFETY：单 hart；本函数是 alloc/dealloc 的唯一入口。
         unsafe {
             let slot = &mut *HEAP.0.get();
             if slot.is_none() {
-                let storage = (*ARENA.0.get()).0.as_mut_ptr();
-                let padding = (PAGE - storage as usize % PAGE) % PAGE;
-                let base = storage.add(padding);
+                #[cfg(target_arch = "riscv64")]
+                let (base, control) = {
+                    if ensure_arena_block() == 0 {
+                        return None;
+                    }
+                    let ctrl = (HEAP_ARENA_VA + HEAP_SIZE) as *mut [Page; HEAP_PAGES];
+                    (HEAP_ARENA_VA as *mut u8, &mut *ctrl)
+                };
+                #[cfg(not(target_arch = "riscv64"))]
+                let (base, control) = {
+                    let storage = (*ARENA.0.get()).0.as_mut_ptr();
+                    let padding = (PAGE - storage as usize % PAGE) % PAGE;
+                    (storage.add(padding), &mut *CONTROL.0.get())
+                };
                 // Local bootstrap identities, not kernel Thread/capability facts.
                 *slot = Heap::new(
                     base,
                     HEAP_SIZE,
-                    &mut *CONTROL.0.get(),
+                    control,
                     Owner {
                         thread: 1,
                         epoch: 1,
@@ -2655,14 +3132,14 @@ pub mod bump {
 mod bin_table_tests {
     use super::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG, TAG_EDIT,
-        TAG_FREE, TAG_LORE, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME,
-        TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
+        TAG_FREE, TAG_KILL, TAG_LORE, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_SORT, TAG_TOP, TAG_TR,
+        TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
-    fn bin_table_has_44_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 44);
+    fn bin_table_has_45_unique_entries() {
+        assert_eq!(BIN_APPS.len(), 45);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
         assert_eq!(BIN_APPS[23].name, "mv");
@@ -2703,6 +3180,8 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[42].tag, TAG_MORE);
         assert_eq!(BIN_APPS[43].name, "edit");
         assert_eq!(BIN_APPS[43].tag, TAG_EDIT);
+        assert_eq!(BIN_APPS[44].name, "kill");
+        assert_eq!(BIN_APPS[44].tag, TAG_KILL);
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(
                 a.tag,

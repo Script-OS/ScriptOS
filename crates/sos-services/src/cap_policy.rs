@@ -683,7 +683,7 @@ pub fn decode_tmpl_get_reply(payload: &[u8; 32]) -> Option<(Error, u8, CapTempla
         return None;
     }
     let status_code = (payload[1] & 0x0F) as usize;
-    if status_code > Error::Io as usize {
+    if status_code > Error::BrokenPipe as usize {
         return None;
     }
     let status = shared::error_from_code(status_code);

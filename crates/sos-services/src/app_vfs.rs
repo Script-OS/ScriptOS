@@ -422,6 +422,16 @@ impl Client {
         Ok((value64(&reply, 8), value64(&reply, 16)))
     }
 
+    pub fn gc_compact(&mut self) -> Result<GcCompactInfo, u32> {
+        let reply = self.request(CMD_GC_COMPACT, b"/", &[], 0, 0)?;
+        decode_gc_compact_reply(&reply.payload, CMD_GC_COMPACT).map_err(|_| ERR_STORE)
+    }
+
+    pub fn volume_usage(&mut self) -> Result<VolumeUsageInfo, u32> {
+        let reply = self.request(CMD_VOLUME_USAGE, b"/", &[], 0, 0)?;
+        decode_volume_usage_reply(&reply.payload, CMD_VOLUME_USAGE).map_err(|_| ERR_STORE)
+    }
+
     fn fetch(
         &mut self,
         op: u8,
@@ -479,7 +489,16 @@ impl Client {
         msg.payload[16..20].copy_from_slice(&(path.len() as u32).to_le_bytes());
         msg.payload[24..28].copy_from_slice(&len.to_le_bytes());
         msg.payload[28..32].copy_from_slice(&offset.to_le_bytes());
-        check(syscall::handle_send(slot, &msg))?;
+        let mut send_err = syscall::handle_send(slot, &msg);
+        if send_err == Error::InvalidPid {
+            let _ = syscall::handle_drop(slot);
+            self.slot = None;
+            let (merr, fresh) = syscall::handle_mint(VFS_PID, HANDLE_RIGHT_SEND);
+            check(merr)?;
+            self.slot = Some(fresh);
+            send_err = syscall::handle_send(fresh, &msg);
+        }
+        check(send_err)?;
         let reply = receive(VFS_PID, op)?;
         match status(&reply) {
             0 => Ok(reply),

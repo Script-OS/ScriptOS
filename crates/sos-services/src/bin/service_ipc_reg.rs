@@ -9,11 +9,8 @@
 #![no_std]
 #![no_main]
 
-use core::arch::global_asm;
 use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
-
-global_asm!(include_str!("../../entry.S"));
 
 use shared::{Error, Message, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND};
 use sos_services::asm_protocol::{
@@ -22,7 +19,7 @@ use sos_services::asm_protocol::{
 use sos_services::console::{audit_bytes, audit_str, klog, klog_dec, putdec, putstr};
 use sos_services::cordis::{self, PkgDesc, EMPTY_ENTRY};
 use sos_services::package_image::{boot_catalog, ActiveSelection};
-use sos_services::pm_protocol::{IP_PID, PM_PID};
+use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::{
     CMD_BIND_DEP, CMD_DEREG_ASM, CMD_DEREG_PROC, CMD_LOOKUP, CMD_QUERY_SCHEMA, CMD_REGISTER,
@@ -33,8 +30,14 @@ use sos_services::schema::{
     decode_reg_op, encode_call_reply, encode_query_reply, InterfaceChannel, OpcodeSpec, QUERY_CALL,
     REG_OPS, SCHEMA_VERSION,
 };
-use sos_services::syscall;
 use sos_services::store_protocol::{ASM_PID, CMD_SAVE_PACKAGES, ST_PID};
+use sos_services::syscall;
+
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+#[export_name = "_start"]
+pub extern "C" fn __service_entry() -> ! {
+    rust_main()
+}
 
 const REG_CAP: usize = 32;
 
@@ -134,6 +137,9 @@ fn seed_self_schema() {
 
 fn dispatch(msg: &Message, inbox: &mut Inbox) {
     match msg.payload[0] {
+        CMD_INJECT_FAULT if msg.sender as usize == PM_PID => unsafe {
+            let _ = core::ptr::read_volatile(shared::USER_STACK_GUARD_VA as *const u8);
+        },
         CMD_ACTIVE_PACKAGES => {
             let active = cordis::active_selection(unsafe { &*GRAPH.0.get() });
             reply(CMD_ACTIVE_PACKAGES, Error::Success, active.to_u64(), 0);
@@ -143,7 +149,9 @@ fn dispatch(msg: &Message, inbox: &mut Inbox) {
             let sel = ActiveSelection::from_u64(u64::from_le_bytes(
                 msg.payload[8..16].try_into().unwrap(),
             ));
-            let result = if msg.sender as usize == ASM_PID {
+            let result = if msg.sender as usize == ASM_PID
+                || (cmd == CMD_BOOT_GRAPH && msg.sender as usize == PM_PID)
+            {
                 apply_selection(sel, cmd == CMD_APPLY_GRAPH, inbox)
             } else {
                 Err(Error::CapDenied)
@@ -229,7 +237,7 @@ fn wait_exit_approval(inbox: &mut Inbox) -> ! {
 fn handle_register(msg: &Message) {
     let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
     let cmd = msg.payload[0];
-    let (kind, realm) = if cmd == CMD_REGISTER_ASM {
+    let (owner, kind, realm) = if cmd == CMD_REGISTER_ASM {
         if msg.sender as usize != ASM_PID {
             reply(cmd, Error::CapDenied, 0, 0);
             return;
@@ -240,16 +248,17 @@ fn handle_register(msg: &Message) {
             reply(cmd, Error::InvalidArg, 0, 0);
             return;
         }
-        (KIND_ASM_ENTRY, realm)
+        (msg.sender, KIND_ASM_ENTRY, realm)
     } else {
-        if u32::from_le_bytes(msg.payload[8..12].try_into().unwrap()) != msg.sender {
+        let req_owner = u32::from_le_bytes(msg.payload[8..12].try_into().unwrap());
+        if req_owner == 0 || (req_owner != msg.sender && msg.sender as usize != PM_PID) {
             reply(cmd, Error::CapDenied, 0, 0);
             return;
         }
-        (KIND_PROC, 0)
+        (req_owner, KIND_PROC, 0)
     };
     let regs = unsafe { &mut *REGS.0.get() };
-    let err = Entry::update_in_realm(regs, name, realm, msg.sender, kind, |_| Ok(()))
+    let err = Entry::update_in_realm(regs, name, realm, owner, kind, |_| Ok(()))
         .err()
         .unwrap_or(Error::Success);
     reply(cmd, err, 0, 0);
@@ -263,10 +272,10 @@ fn handle_reg_op(msg: &Message) {
         return;
     };
     let regs = unsafe { &mut *REGS.0.get() };
-    let result = if owner != msg.sender {
+    let result = if owner == 0 || (owner != msg.sender && msg.sender as usize != PM_PID) {
         Err(Error::CapDenied)
     } else {
-        Entry::update(regs, name, msg.sender, KIND_PROC, |entry| {
+        Entry::update(regs, name, owner, KIND_PROC, |entry| {
             publish_ops(entry, version, &specs[..count])
         })
     };

@@ -48,11 +48,14 @@
 
 extern crate alloc;
 
-use core::arch::global_asm;
 use core::cell::{Cell, RefCell, UnsafeCell};
 use core::panic::PanicInfo;
 
-global_asm!(include_str!("../../entry.S"));
+#[cfg(all(target_arch = "riscv64", target_os = "none"))]
+#[export_name = "_start"]
+pub extern "C" fn __service_entry() -> ! {
+    rust_main()
+}
 
 use alloc::string::String;
 use alloc::vec;
@@ -92,7 +95,7 @@ use sos_services::console::{
 use sos_services::mm_protocol::{CMD_MAP, PERM_RW};
 use sos_services::package_image::boot_catalog;
 use spaces::{space, PackageOwner, PackageTemps, Space};
-use sos_services::pm_protocol::{IP_PID, MM_PID, PM_PID};
+use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::quiet;
 use sos_services::reg_protocol::CMD_REGISTER;
@@ -100,7 +103,8 @@ use sos_services::store_protocol::{
     BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT_FS_ROOT,
     CMD_CREATE_BRANCH_ROOT, CMD_CURRENT_BRANCH, CMD_DELETE_BRANCH as STORE_CMD_DELETE_BRANCH,
     CMD_EXPORT_ARCHIVE as STORE_CMD_EXPORT_ARCHIVE, CMD_FS_ROOT,
-    CMD_GET_SYNC_CLASS as STORE_CMD_GET_SYNC_CLASS, CMD_IMPORT_ARCHIVE as STORE_CMD_IMPORT_ARCHIVE,
+    CMD_GC_COMPACT as STORE_CMD_GC_COMPACT, CMD_GET_SYNC_CLASS as STORE_CMD_GET_SYNC_CLASS,
+    CMD_IMPORT_ARCHIVE as STORE_CMD_IMPORT_ARCHIVE,
     CMD_INIT_TEMPLATE as STORE_CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES as STORE_CMD_LIST_BRANCHES,
     CMD_LIST_SYNC_MARKERS as STORE_CMD_LIST_SYNC_MARKERS, CMD_PURGE_TRASH as STORE_CMD_PURGE_TRASH,
     CMD_PUT_DETACHED, CMD_RESTORE_TRASH as STORE_CMD_RESTORE_TRASH,
@@ -110,20 +114,21 @@ use sos_services::store_protocol::{
     CMD_SYNC_DELTA_FROM_WANT as STORE_CMD_SYNC_DELTA_FROM_WANT,
     CMD_SYNC_EXPORT_DELTA as STORE_CMD_SYNC_EXPORT_DELTA,
     CMD_SYNC_WANT_BUILD as STORE_CMD_SYNC_WANT_BUILD,
-    CMD_TRASH_BRANCH as STORE_CMD_TRASH_BRANCH, ERR_BRANCH_EXISTS as STORE_ERR_BRANCH_EXISTS,
+    CMD_TRASH_BRANCH as STORE_CMD_TRASH_BRANCH, CMD_VOLUME_USAGE as STORE_CMD_VOLUME_USAGE,
+    ERR_BRANCH_EXISTS as STORE_ERR_BRANCH_EXISTS,
     ERR_BRANCH_NOT_FOUND as STORE_ERR_BRANCH_NOT_FOUND, ERR_INVALID_ARG as STORE_ERR_INVALID_ARG,
     ERR_NO_SPACE as STORE_ERR_NO_SPACE, ERR_SUCCESS as STORE_ERR_SUCCESS, ST_PID,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
     read_buffer_len, write_apply, CMD_ARCHIVE_EXPORT, CMD_ARCHIVE_IMPORT, CMD_COMMIT_OVERLAY,
-    CMD_DISCARD_OVERLAY, CMD_DROP_SHADOW, CMD_FORK_CHILD, CMD_GET_SYNC_CLASS, CMD_HANDOFF_FILE,
-    CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS, CMD_LS, CMD_MERGE_BRANCH,
-    CMD_MKDIR, CMD_MOUNTS, CMD_OVERLAY_STATUS, CMD_PURGE_TRASH, CMD_READ, CMD_RELEASE_PKG_TMP,
-    CMD_RESTORE_TRASH, CMD_RM, CMD_ROLLBACK, CMD_SET_SYNC_CLASS, CMD_SHUTDOWN, CMD_SNAPSHOT,
-    CMD_STAT, CMD_SYNC_ADV_BUILD, CMD_SYNC_APPLY_RAW_DELTA, CMD_SYNC_DELTA_FROM_WANT,
+    CMD_DISCARD_OVERLAY, CMD_DROP_SHADOW, CMD_FORK_CHILD, CMD_GC_COMPACT, CMD_GET_SYNC_CLASS,
+    CMD_HANDOFF_FILE, CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS, CMD_LS,
+    CMD_MERGE_BRANCH, CMD_MKDIR, CMD_MOUNTS, CMD_OVERLAY_STATUS, CMD_PURGE_TRASH, CMD_READ,
+    CMD_RELEASE_PKG_TMP, CMD_RESTORE_TRASH, CMD_RM, CMD_ROLLBACK, CMD_SET_SYNC_CLASS, CMD_SHUTDOWN,
+    CMD_SNAPSHOT, CMD_STAT, CMD_SYNC_ADV_BUILD, CMD_SYNC_APPLY_RAW_DELTA, CMD_SYNC_DELTA_FROM_WANT,
     CMD_SYNC_EXPORT_DELTA, CMD_SYNC_IMPORT_DELTA, CMD_SYNC_WANT_BUILD, CMD_TRASH_BRANCH,
-    CMD_WRITE, DATA_OFF,
+    CMD_VOLUME_USAGE, CMD_WRITE, DATA_OFF,
     ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
     ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC,
     MOUNT_DISK, MOUNT_ROOT, MOUNT_SHADOW, MOUNT_TMP, MOUNT_TRASH, NAME_VFS, SCRATCH_VA,
@@ -167,22 +172,12 @@ static CLIENT_HPA: ClientHpa = ClientHpa(UnsafeCell::new(0));
 /// execute_line（实测 sepc=0x4000100c，stval = echo@0x1000 的
 /// `"[sos-services] apps"`）。操作前把该区搬到本进程 .bss，store 往返后
 /// 写回。普通 app 的 W 块本区本就可破坏，save/restore 语义等价。
-struct StoreIoSave(UnsafeCell<[u8; STORE_IO_SIZE]>);
-/// SAFETY：同 RecvBuf。
-unsafe impl Sync for StoreIoSave {}
-static STORE_IO_SAVE: StoreIoSave = StoreIoSave(UnsafeCell::new([0; STORE_IO_SIZE]));
-
-/// FAT 扇区 bounce（运行映像 .bss，住在 VFS_HPA 池块内，不是 stash）。
-#[repr(align(512))]
-struct FatBounce([u8; 512]);
-struct FatBounceCell(UnsafeCell<FatBounce>);
-unsafe impl Sync for FatBounceCell {}
-static FAT_BOUNCE: FatBounceCell = FatBounceCell(UnsafeCell::new(FatBounce([0; 512])));
-
-/// vfs GO `[4..12]` = 运行期池块 GPA（`j_mm_alloc` / `vfs_materialize`）。
-struct VfsPoolHpa(UnsafeCell<usize>);
-unsafe impl Sync for VfsPoolHpa {}
-static VFS_POOL_HPA: VfsPoolHpa = VfsPoolHpa(UnsafeCell::new(0));
+/// 位于 `HEAP_ARENA_VA` (`0x5800_0000..0x5820_0000`) 动态 2MiB 堆块高位的专用暂存与 FAT32 DMA 跳板窗口：
+/// - `[0x5818_0000..0x5818_C000)`：48 KiB `STORE_IO_SAVE`；
+/// - `[0x581F_0000..0x581F_0200)`：512 B `FAT_BOUNCE`（由 `service-blk` 经 `MM` `CMD_MAP` 访问同一块 GPA + `0x1F_0000`）。
+const VFS_STORE_IO_SAVE_VA: usize = sos_services::bump::HEAP_ARENA_VA + 0x18_0000;
+const VFS_FAT_BOUNCE_OFF: usize = 0x1F_0000;
+const VFS_FAT_BOUNCE_VA: usize = sos_services::bump::HEAP_ARENA_VA + VFS_FAT_BOUNCE_OFF;
 
 struct FatSlot(UnsafeCell<Option<FatFs>>);
 unsafe impl Sync for FatSlot {}
@@ -774,18 +769,18 @@ fn block_read(off: usize, out: &mut [u8]) {
 
 /// 保存/恢复客户端块 `[0, STORE_IO_SIZE)`，包住 store 往返（AD-3 镜像块）。
 fn with_store_io<T>(f: impl FnOnce() -> T) -> T {
-    // SAFETY：请求处理期 SCRATCH_VA 已映射；单 hart 顺序执行。
+    // SAFETY：请求处理期 SCRATCH_VA 与 VFS_STORE_IO_SAVE_VA 均已映射；单 hart 顺序执行。
     unsafe {
-        let save = &mut *STORE_IO_SAVE.0.get();
         for i in 0..STORE_IO_SIZE {
-            save[i] = core::ptr::read_volatile((SCRATCH_VA + i) as *const u8);
+            let b = core::ptr::read_volatile((SCRATCH_VA + i) as *const u8);
+            core::ptr::write_volatile((VFS_STORE_IO_SAVE_VA + i) as *mut u8, b);
         }
     }
     let r = f();
     unsafe {
-        let save = &*STORE_IO_SAVE.0.get();
         for i in 0..STORE_IO_SIZE {
-            core::ptr::write_volatile((SCRATCH_VA + i) as *mut u8, save[i]);
+            let b = core::ptr::read_volatile((VFS_STORE_IO_SAVE_VA + i) as *const u8);
+            core::ptr::write_volatile((SCRATCH_VA + i) as *mut u8, b);
         }
     }
     r
@@ -1291,11 +1286,11 @@ impl FileSystem for FatMount {
 }
 
 fn bounce_off() -> u32 {
-    (core::ptr::addr_of!(FAT_BOUNCE) as usize - 0x4000_0000) as u32
+    VFS_FAT_BOUNCE_OFF as u32
 }
 
 fn vfs_pool_hpa() -> usize {
-    unsafe { *VFS_POOL_HPA.0.get() }
+    sos_services::bump::arena_block_gpa()
 }
 
 fn fat_read512(lba: u64, buf: &mut [u8]) -> Result<(), BlkIoError> {
@@ -1321,9 +1316,8 @@ fn fat_read512(lba: u64, buf: &mut [u8]) -> Result<(), BlkIoError> {
     if payload_u32(&reply, 4) != BLK_OK {
         return Err(BlkIoError::Io);
     }
-    // SAFETY：bounce 在本映像 .bss（VFS_HPA 池块）；blk DMA 已完成。
-    let src = unsafe { &*FAT_BOUNCE.0.get() };
-    buf.copy_from_slice(&src.0);
+    let src = unsafe { core::slice::from_raw_parts(VFS_FAT_BOUNCE_VA as *const u8, BLOCK_SIZE) };
+    buf.copy_from_slice(src);
     Ok(())
 }
 
@@ -1335,10 +1329,9 @@ fn fat_write512(lba: u64, buf: &[u8]) -> Result<(), BlkIoError> {
     if hpa == 0 || hpa == VFS_CACHE_VA {
         return Err(BlkIoError::Io);
     }
-    // SAFETY：bounce 在本映像 .bss（VFS_HPA 池块）。
     {
-        let dst = unsafe { &mut *FAT_BOUNCE.0.get() };
-        dst.0.copy_from_slice(buf);
+        let dst = unsafe { core::slice::from_raw_parts_mut(VFS_FAT_BOUNCE_VA as *mut u8, BLOCK_SIZE) };
+        dst.copy_from_slice(buf);
     }
     let msg = send_msg_mut();
     *msg = Message::new();
@@ -1439,12 +1432,13 @@ pub extern "C" fn rust_main() -> ! {
         let err = syscall::ipc_recv(msg);
         let magic = unsafe { core::ptr::read_volatile(msg.payload.as_ptr() as *const u32) };
         if err == Error::Success && magic == GO_MAGIC {
-            let hpa = payload_u64(msg, 4) as usize;
-            // SAFETY：GO 后单次写入；禁止 stash / 零。
-            unsafe { *VFS_POOL_HPA.0.get() = hpa };
             break;
         }
     }
+    assert!(
+        sos_services::bump::ensure_arena_block() != 0,
+        "vfs heap arena alloc failed"
+    );
     putstr("[service-vfs] ready (mounts: /, /tmp, /disk, /bin, /pkg, /trash, /shadow)\n");
     let tmpfs = ramfs::RamFs::new();
     register_as_provider();
@@ -1478,6 +1472,9 @@ pub extern "C" fn rust_main() -> ! {
         };
         let cmd = msg.payload[0];
         match cmd {
+            CMD_INJECT_FAULT if msg.sender as usize == PM_PID => unsafe {
+                let _ = core::ptr::read_volatile(shared::USER_STACK_GUARD_VA as *const u8);
+            },
             CMD_MOUNTS => handle_mounts(),
             CMD_RELEASE_PKG_TMP => release_package_tmp(msg.sender as usize, payload_u32(&msg, 8)),
             CMD_LS | CMD_STAT | CMD_READ | CMD_WRITE | CMD_MKDIR | CMD_RM | CMD_SNAPSHOT
@@ -1487,7 +1484,8 @@ pub extern "C" fn rust_main() -> ! {
             | CMD_SET_SYNC_CLASS | CMD_GET_SYNC_CLASS | CMD_LIST_SYNC_MARKERS
             | CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA
             | CMD_SYNC_IMPORT_DELTA | CMD_DROP_SHADOW | CMD_SYNC_ADV_BUILD
-            | CMD_SYNC_WANT_BUILD | CMD_SYNC_DELTA_FROM_WANT | CMD_SYNC_APPLY_RAW_DELTA => {
+            | CMD_SYNC_WANT_BUILD | CMD_SYNC_DELTA_FROM_WANT | CMD_SYNC_APPLY_RAW_DELTA
+            | CMD_GC_COMPACT | CMD_VOLUME_USAGE => {
                 handle_fs(cmd, &msg, &tmpfs)
             }
             CMD_SHUTDOWN => {
@@ -1596,7 +1594,8 @@ fn wait_exit_approval() -> ! {
             | CMD_SET_SYNC_CLASS | CMD_GET_SYNC_CLASS | CMD_LIST_SYNC_MARKERS
             | CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA
             | CMD_SYNC_IMPORT_DELTA | CMD_DROP_SHADOW | CMD_SYNC_ADV_BUILD
-            | CMD_SYNC_WANT_BUILD | CMD_SYNC_DELTA_FROM_WANT | CMD_SYNC_APPLY_RAW_DELTA => {
+            | CMD_SYNC_WANT_BUILD | CMD_SYNC_DELTA_FROM_WANT | CMD_SYNC_APPLY_RAW_DELTA
+            | CMD_GC_COMPACT | CMD_VOLUME_USAGE => {
                 reply(cmd, ERR_STORE, 0, 0)
             }
             CMD_SHUTDOWN => {
@@ -1652,7 +1651,8 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         | CMD_LIST_SYNC_MARKERS
         | CMD_SYNC_ADV_BUILD
         | CMD_SYNC_WANT_BUILD
-        | CMD_SYNC_DELTA_FROM_WANT => CAP_FS_READ,
+        | CMD_SYNC_DELTA_FROM_WANT
+        | CMD_VOLUME_USAGE => CAP_FS_READ,
         _ => CAP_FS_WRITE,
     };
     let (cap_err, package_id) = pm_cap_query(requester, needed);
@@ -1727,6 +1727,8 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
                 | CMD_SYNC_WANT_BUILD
                 | CMD_SYNC_DELTA_FROM_WANT
                 | CMD_SYNC_APPLY_RAW_DELTA
+                | CMD_GC_COMPACT
+                | CMD_VOLUME_USAGE
         ))
         || path_len > shared::app_fs::PATH_MAX
         || data_len > FS_CONTENT_MAX
@@ -1908,6 +1910,14 @@ fn dispatch(
         }
         CMD_SYNC_APPLY_RAW_DELTA => {
             fs_sync_apply_raw_delta(path, data_off, data_len);
+            return;
+        }
+        CMD_GC_COMPACT => {
+            fs_store_passthrough(CMD_GC_COMPACT, STORE_CMD_GC_COMPACT);
+            return;
+        }
+        CMD_VOLUME_USAGE => {
+            fs_store_passthrough(CMD_VOLUME_USAGE, STORE_CMD_VOLUME_USAGE);
             return;
         }
         _ => {}
@@ -3334,6 +3344,29 @@ fn fs_overlay_status(data_off: usize) {
     ]);
     let dirty = st.overlay.dirty_count() as u64;
     reply(CMD_OVERLAY_STATUS, ERR_SUCCESS, dirty, prefix);
+}
+
+fn fs_store_passthrough(vfs_cmd: u8, store_cmd: u8) {
+    let req = send_msg_mut();
+    *req = Message::new();
+    req.payload[0] = store_cmd;
+    if syscall::ipc_send(ST_PID, req) != Error::Success {
+        reply(vfs_cmd, ERR_STORE, 0, 0);
+        return;
+    }
+    let st_reply = wait_service_reply(ST_PID, store_cmd);
+    let code = payload_u32(&st_reply, 4);
+    if code != STORE_ERR_SUCCESS {
+        reply(vfs_cmd, store_code_to_vfs(code), 0, 0);
+        return;
+    }
+    reply_mtime(
+        vfs_cmd,
+        ERR_SUCCESS,
+        payload_u64(&st_reply, 8),
+        payload_u64(&st_reply, 16),
+        payload_u64(&st_reply, 24),
+    );
 }
 
 // ---- WorkspaceOverlay 文件写入实现 ----

@@ -512,6 +512,7 @@ pub const CORE_DEFAULTS: &[(u32, usize, &[OpcodeSpec])] = &[
     (NAME_STOR, ST_PID, STORE_OPS),
     (NAME_BLK, BLK_PID, BLK_OPS),
     (NAME_VFS, VFS_PID, VFS_OPS),
+    (NAME_NET, net_protocol::NET_PID, NET_OPS),
 ];
 
 #[cfg(test)]
