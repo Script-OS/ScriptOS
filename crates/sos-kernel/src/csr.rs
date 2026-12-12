@@ -41,7 +41,6 @@ define_csr_read!(read_sie, "sie");
 define_csr_write!(write_sie, "sie");
 define_csr_write!(write_stvec, "stvec");
 define_csr_read!(read_sip, "sip");
-define_csr_write!(write_sip, "sip");
 define_csr_read!(read_satp, "satp");
 define_csr_write!(write_satp, "satp");
 

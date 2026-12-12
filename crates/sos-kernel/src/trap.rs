@@ -106,7 +106,6 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
     if scause >> (usize::BITS - 1) == 1 {
         let cause = scause & !INTR_BIT;
         if cause == INTR_CAUSE_VSTIMER {
-            csr::write_sip(csr::read_sip() & !(1 << 6));
             PENDING_WAKE_HINT.store(true, Ordering::Relaxed);
             if (csr::read_sip() & SIP_SEIP) != 0 {
                 let _ = dispatch_vsext_irqs();

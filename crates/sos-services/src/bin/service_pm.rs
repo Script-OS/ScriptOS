@@ -1083,14 +1083,21 @@ fn reseed_ip_after_respawn() {
     restore_cordis_graph_in_ip();
 }
 
-/// 清零共享 DMA 块前先复位 VirtIO legacy MMIO 设备并解绑 QueuePFN，杜绝宿主设备悬空游标越界读零描述符。
+/// 清零共享 DMA 块前先复位 VirtIO legacy MMIO 设备、确认残留中断线并解绑 QueuePFN，杜绝宿主设备悬空游标越界读零描述符。
 fn quiesce_virtio_mmio(mmio_gpa: usize, queue_count: u32) {
     const REG_QUEUE_SEL: usize = 0x030;
     const REG_QUEUE_PFN: usize = 0x040;
+    const REG_INTERRUPT_STATUS: usize = 0x060;
+    const REG_INTERRUPT_ACK: usize = 0x064;
     const REG_STATUS: usize = 0x070;
     if syscall::map_page(PM_PID, PAGE_SCRATCH_VA_PM, mmio_gpa, PAGE_PERM_RW) == Error::Success {
         unsafe {
             core::ptr::write_volatile((PAGE_SCRATCH_VA_PM + REG_STATUS) as *mut u32, 0);
+            let st =
+                core::ptr::read_volatile((PAGE_SCRATCH_VA_PM + REG_INTERRUPT_STATUS) as *const u32);
+            if st != 0 {
+                core::ptr::write_volatile((PAGE_SCRATCH_VA_PM + REG_INTERRUPT_ACK) as *mut u32, st);
+            }
             for q in 0..queue_count {
                 core::ptr::write_volatile((PAGE_SCRATCH_VA_PM + REG_QUEUE_SEL) as *mut u32, q);
                 core::ptr::write_volatile((PAGE_SCRATCH_VA_PM + REG_QUEUE_PFN) as *mut u32, 0);
@@ -1855,13 +1862,7 @@ fn teardown_shell_session_children(si: usize) {
         return;
     }
     let owner_pid = s_snap.pid;
-    let clear_staging = unsafe {
-        let st = &*PIPE_STAGING.0.get();
-        st.active && st.owner_shell_pid == owner_pid
-    };
-    if clear_staging {
-        abort_pipe_staging();
-    }
+    abort_pipe_staging_for(owner_pid);
 
     if s_snap.active_pipeline.active {
         unsafe {
@@ -4022,6 +4023,16 @@ fn abort_pipe_staging() {
     }
 }
 
+fn abort_pipe_staging_for(owner_pid: usize) {
+    let matches = unsafe {
+        let st = &*PIPE_STAGING.0.get();
+        st.active && st.owner_shell_pid == owner_pid
+    };
+    if matches {
+        abort_pipe_staging();
+    }
+}
+
 /// 分阶段装载并发内核流式管道的单个 4KiB W^X PIE 阶段（`CMD_PIPE_STAGE`，仅限活跃 `ShellSession`）。
 fn handle_pipe_stage(sender: usize, msg: &Message) {
     let Some(sess_idx) = session_idx_by_pid(sender) else {
@@ -4032,11 +4043,22 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
     let si = msg.payload[1] as usize;
     let total = msg.payload[2] as usize;
     if !(2..=PIPE_STAGES_MAX).contains(&total) || si >= total {
-        abort_pipe_staging();
+        abort_pipe_staging_for(sender);
         launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
         return;
     }
     if si == 0 {
+        // 若另一个存活 Shell 会话正处于多级管道瞬时装配窗口中，绝不踩踏对方状态，返回 InvalidArg 使本会话透明回落顺序管道。
+        let busy_by_other = unsafe {
+            let st = &*PIPE_STAGING.0.get();
+            st.active
+                && st.owner_shell_pid != sender
+                && session_idx_by_pid(st.owner_shell_pid).is_some()
+        };
+        if busy_by_other {
+            launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
+            return;
+        }
         abort_pipe_staging();
         unsafe {
             let st = &mut *PIPE_STAGING.0.get();
@@ -4051,7 +4073,7 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
             st.active && st.owner_shell_pid == sender && st.total == total && st.staged == si
         };
         if !valid {
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
             return;
         }
@@ -4060,7 +4082,7 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
     let path_len = payload_u32(msg, 4) as usize;
     let mut path_buf = [0u8; 128];
     let Some(path_bytes) = path_buf.get_mut(..path_len) else {
-        abort_pipe_staging();
+        abort_pipe_staging_for(sender);
         launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
         return;
     };
@@ -4068,26 +4090,26 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
         *byte = vread8(sess_va + PATH_OFF + i);
     }
     let Ok(path) = core::str::from_utf8(path_bytes) else {
-        abort_pipe_staging();
+        abort_pipe_staging_for(sender);
         launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
         return;
     };
     if !path.starts_with('/') {
-        abort_pipe_staging();
+        abort_pipe_staging_for(sender);
         launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
         return;
     }
     let argv_len = payload_u32(msg, 8) as usize;
     let argv_off = payload_u32(msg, 12) as usize;
     if argv_len > ARGV_MAX || argv_scan(sess_va, argv_off, argv_len).is_none() {
-        abort_pipe_staging();
+        abort_pipe_staging_for(sender);
         launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
         return;
     }
     let flags = payload_u32(msg, 24);
     let stdin_len = payload_u32(msg, 28) as usize;
     if stdin_len > stdin::CAPACITY {
-        abort_pipe_staging();
+        abort_pipe_staging_for(sender);
         launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
         return;
     }
@@ -4095,14 +4117,14 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
     let (tag, stage_block, elf_bytes, package) = match load_elf_image_for(sender, path) {
         Ok(v) => v,
         Err(err) => {
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_STAGE, err, 0);
             return;
         }
     };
     if tag == TAG_RUN {
         free_elf_stage(stage_block);
-        abort_pipe_staging();
+        abort_pipe_staging_for(sender);
         launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
         return;
     }
@@ -4124,7 +4146,7 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
         }
         _ => {
             free_elf_stage(stage_block);
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
             return;
         }
@@ -4133,7 +4155,7 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
     let (cerr, pid) = create_app(sender, 0, 0, plan.entry_va, package);
     if cerr != Error::Success || pid == 0 {
         free_elf_stage(stage_block);
-        abort_pipe_staging();
+        abort_pipe_staging_for(sender);
         launch_reply(
             sender,
             CMD_PIPE_STAGE,
@@ -4151,13 +4173,13 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
     for spec in plan.pages() {
         if plan.fill_page(elf_bytes, spec.va, &mut page_buf).is_err() {
             abort_suspended_elf(pid, stage_block);
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
             return;
         }
         let Some(page_gpa) = mm_alloc_page(pid, spec.va, PAGE_SCRATCH_VA_PM) else {
             abort_suspended_elf(pid, stage_block);
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_STAGE, Error::NoFreeSlot, 0);
             return;
         };
@@ -4171,7 +4193,7 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
         let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
         if syscall::map_page(pid, spec.va, page_gpa, spec.perm) != Error::Success {
             abort_suspended_elf(pid, stage_block);
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
             return;
         }
@@ -4181,13 +4203,13 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
         let sva = STACK_BOTTOM_VA + i * ELF_PAGE_SIZE;
         let Some(sgpa) = mm_alloc_page(pid, sva, 0) else {
             abort_suspended_elf(pid, stage_block);
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_STAGE, Error::NoFreeSlot, 0);
             return;
         };
         if syscall::map_page(pid, sva, sgpa, PAGE_PERM_RW) != Error::Success {
             abort_suspended_elf(pid, stage_block);
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_STAGE, Error::InvalidArg, 0);
             return;
         }
@@ -4233,7 +4255,7 @@ fn handle_pipe_go(sender: usize, msg: &Message) {
             && (2..=PIPE_STAGES_MAX).contains(&st.total)
     };
     if !valid || env_len > startup::ENV_SIZE || env_off + env_len > MEGAPAGE {
-        abort_pipe_staging();
+        abort_pipe_staging_for(sender);
         launch_reply(sender, CMD_PIPE_GO, Error::InvalidArg, 0);
         return;
     }
@@ -4248,7 +4270,7 @@ fn handle_pipe_go(sender: usize, msg: &Message) {
         };
         let (perr, pipe_id) = syscall::pipe_create(reader, writer);
         if perr != Error::Success || pipe_id == 0 {
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(
                 sender,
                 CMD_PIPE_GO,
@@ -4290,7 +4312,7 @@ fn handle_pipe_go(sender: usize, msg: &Message) {
         };
 
         let Some(argv_gpa) = mm_alloc_page(pid, startup::NATIVE_VA, PAGE_SCRATCH_VA_PM) else {
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_GO, Error::NoFreeSlot, 0);
             return;
         };
@@ -4310,19 +4332,19 @@ fn handle_pipe_go(sender: usize, msg: &Message) {
         vwrite32(PAGE_SCRATCH_VA_PM + startup::STDOUT_PIPE_OFF, stdout_pipe);
         let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
         if syscall::map_page(pid, startup::NATIVE_VA, argv_gpa, PAGE_PERM_R) != Error::Success {
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_GO, Error::InvalidArg, 0);
             return;
         }
         let merr = map_elf_stdio(sess_idx, pid, stdin_len, capture, false);
         if merr != Error::Success {
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_GO, merr, 0);
             return;
         }
         let werr = syscall::watch(pid, WATCH_OP_REGISTER as usize);
         if werr != Error::Success {
-            abort_pipe_staging();
+            abort_pipe_staging_for(sender);
             launch_reply(sender, CMD_PIPE_GO, werr, 0);
             return;
         }

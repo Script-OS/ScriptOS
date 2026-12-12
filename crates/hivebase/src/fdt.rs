@@ -211,14 +211,80 @@ pub fn uart_mmio_base() -> usize {
     topology().uart_base
 }
 
-#[inline]
-pub fn primary_net_mmio_base() -> usize {
+/// 返回指定 Workspace 获配的 VirtIO-net MMIO 物理页基址（未分配物理网卡的工作区返回 `None`）。
+pub fn ws_net_mmio_base(ws_id: usize) -> Option<usize> {
+    if ws_id >= WS_MAX {
+        return None;
+    }
     let topo = topology();
-    let idx = topo.ws_assign[0].net_idx;
+    let idx = topo.ws_assign[ws_id].net_idx;
     if idx != DEV_IDX_NONE && (idx as usize) < topo.dev_count {
-        topo.devs[idx as usize].mmio_base
+        let base = topo.devs[idx as usize].mmio_base;
+        (base != 0).then_some(base)
     } else {
-        shared::virt_mmio::NET
+        None
+    }
+}
+
+/// 在销毁或重启指定 Workspace、清零/归还其物理内存前静默复位其获配的全部 VirtIO MMIO 外设并重同步 PLIC 状态：
+/// - 写 `REG_STATUS = 0`、确认 `REG_INTERRUPT_STATUS -> REG_INTERRUPT_ACK`、解绑 `REG_QUEUE_PFN = 0`；
+/// - 清空 `WS_PENDING_IRQS[ws_id]` 并在 `init_hart` PLIC 上下文恢复外设中断使能，防止设备越界读零描述符或中断永久遮罩。
+pub fn quiesce_ws_devices(ws_id: usize) {
+    if ws_id >= WS_MAX {
+        return;
+    }
+    #[cfg(target_arch = "riscv64")]
+    {
+        use shared::dev_info::{DEV_CLASS_VIRTIO_BLK, DEV_CLASS_VIRTIO_NET};
+        const REG_QUEUE_SEL: usize = 0x030;
+        const REG_QUEUE_PFN: usize = 0x040;
+        const REG_INTERRUPT_STATUS: usize = 0x060;
+        const REG_INTERRUPT_ACK: usize = 0x064;
+        const REG_STATUS: usize = 0x070;
+
+        let topo = topology();
+        let mut touched_mmio = false;
+        for i in 0..topo.dev_count {
+            let d = topo.devs[i];
+            if d.owner_ws as usize != ws_id || d.mmio_base == 0 {
+                continue;
+            }
+            if d.dev_class == DEV_CLASS_VIRTIO_BLK || d.dev_class == DEV_CLASS_VIRTIO_NET {
+                let q_count: u32 = if d.dev_class == DEV_CLASS_VIRTIO_NET { 2 } else { 1 };
+                unsafe {
+                    core::ptr::write_volatile((d.mmio_base + REG_STATUS) as *mut u32, 0);
+                    let st =
+                        core::ptr::read_volatile((d.mmio_base + REG_INTERRUPT_STATUS) as *const u32);
+                    if st != 0 {
+                        core::ptr::write_volatile(
+                            (d.mmio_base + REG_INTERRUPT_ACK) as *mut u32,
+                            st,
+                        );
+                    }
+                    for q in 0..q_count {
+                        core::ptr::write_volatile((d.mmio_base + REG_QUEUE_SEL) as *mut u32, q);
+                        core::ptr::write_volatile((d.mmio_base + REG_QUEUE_PFN) as *mut u32, 0);
+                    }
+                }
+                touched_mmio = true;
+            }
+        }
+        if touched_mmio {
+            unsafe {
+                core::arch::asm!("fence rw, io", options(nostack));
+            }
+        }
+        crate::plic::clear_ws_irqs(ws_id);
+        for i in 0..topo.dev_count {
+            let d = topo.devs[i];
+            if d.owner_ws as usize == ws_id && d.irq != 0 {
+                crate::plic::unmask_device_irq(d.irq as u32);
+            }
+        }
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    {
+        crate::plic::clear_ws_irqs(ws_id);
     }
 }
 

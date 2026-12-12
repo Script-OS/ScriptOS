@@ -3400,9 +3400,13 @@ fn ws_create() -> u32 {
         return 1;
     };
     if let Some(name) = name_opt {
-        if resolve_ws_ref(name.as_bytes()).is_some() {
-            putstr("ws: create -> InvalidArg (name already in use)\n");
-            return 1;
+        if let Some(existing) = resolve_ws_ref(name.as_bytes()) {
+            let (lerr, ldata) = syscall::workspace(WS_OP_LIST as usize, 0, 0);
+            let occupied = lerr == Error::Success && (((ldata >> 8) & 0xff) & (1 << existing)) != 0;
+            if occupied {
+                putstr("ws: create -> InvalidArg (name already in use)\n");
+                return 1;
+            }
         }
     }
     let (err, id) = pm_ws_op(WS_OP_CREATE, mode, 0);
@@ -3415,9 +3419,8 @@ fn ws_create() -> u32 {
     if let Some(name) = name_opt {
         let nerr = pm_ws_set_name(id, name.as_bytes());
         if nerr != Error::Success {
-            putstr("ws: rename ");
-            putdec(id);
-            putstr(" -> ");
+            let _ = pm_ws_op(WS_OP_DESTROY, id, 0);
+            putstr("ws: create -> ");
             putstr(ws_err_name(nerr));
             putstr("\n");
             return 1;

@@ -248,6 +248,7 @@ fn commit_reserved(ws_id: usize, handle: usize, interactive: bool) {
     crate::channel::reset_ws(ws_id);
     crate::vcon::clear(ws_id);
     crate::console::clear_intr(ws_id);
+    crate::plic::clear_ws_irqs(ws_id);
     crate::mp::with_hs_lock(|| unsafe {
         let slot = &mut (&mut *WS.0.get())[ws_id];
         assert!(slot.handle == WS_RESERVED && slot.generation != 0);
@@ -734,16 +735,24 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(
             let Some(caller_ws) = current_ws_id() else {
                 return Some((ERR_INVALID_ARG, 0));
             };
+            // 先清 `HVIP_VSEIP_BIT` 再原子交换挂起位并在尾声复检，彻底消除多核并发投递下的丢唤醒窗口。
+            let g_ptr = current_guest_ptr();
+            if g_ptr != 0 {
+                unsafe {
+                    (*(g_ptr as *mut GuestContext)).saved_hvip &= !crate::HVIP_VSEIP_BIT;
+                }
+            }
+            #[cfg(target_arch = "riscv64")]
+            crate::csr::write_hvip(crate::csr::read_hvip() & !crate::HVIP_VSEIP_BIT);
             let mask = crate::plic::take_pending_ws_irqs(caller_ws);
-            if !crate::plic::has_pending_ws_irqs(caller_ws) {
-                let g_ptr = current_guest_ptr();
+            if crate::plic::has_pending_ws_irqs(caller_ws) {
                 if g_ptr != 0 {
                     unsafe {
-                        (*(g_ptr as *mut GuestContext)).saved_hvip &= !crate::HVIP_VSEIP_BIT;
+                        (*(g_ptr as *mut GuestContext)).saved_hvip |= crate::HVIP_VSEIP_BIT;
                     }
                 }
                 #[cfg(target_arch = "riscv64")]
-                crate::csr::write_hvip(crate::csr::read_hvip() & !crate::HVIP_VSEIP_BIT);
+                crate::csr::write_hvip(crate::csr::read_hvip() | crate::HVIP_VSEIP_BIT);
             }
             Some((ERR_SUCCESS, mask as usize))
         }
@@ -1363,6 +1372,8 @@ fn ws_destroy_impl(id: usize) -> Result<(), usize> {
         }
     }
 
+    // 在释放或清零工作区物理内存前先复位其获配的 VirtIO MMIO 外设并恢复 PLIC 使能位。
+    crate::fdt::quiesce_ws_devices(id);
     crate::lifecycle::destroy(handle).map_err(|_| ERR_INVALID_ARG)?;
     release(id);
     Ok(())

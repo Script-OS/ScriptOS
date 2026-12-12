@@ -161,23 +161,30 @@ pub unsafe fn build_bramdisk_map(root: usize, mid: usize) {
     build_ramdisk_offset_map(root, mid, crate::context::B_RAMDISK_START);
 }
 
-pub unsafe fn build_mmio_map(root: usize, mid: usize, blk: Option<[usize; 2]>) {
-    let uart = crate::fdt::uart_mmio_base();
-    let net = crate::fdt::primary_net_mmio_base();
+/// 构建交互式 Workspace 的 G 阶段外设窄映射：
+/// 严格仅暴露分配给该 Workspace 的 VirtIO-blk / VirtIO-net 4 KiB 页，
+/// 永久不向任何客户机 G 阶段页表暴露 HS 独占的 UART0（`0x1000_0000`）、PLIC（`0x0C00_0000`）或其他工作区外设。
+pub unsafe fn build_mmio_map(
+    root: usize,
+    mid: usize,
+    blk: Option<[usize; 2]>,
+    net: Option<usize>,
+) {
+    let mmio_win = crate::context::MMIO_START;
     let l1 = mid + MID_BYTES;
     let l0 = l1 + MID_BYTES;
     // A reused page-table slot may have belonged to another Workspace.
     core::ptr::write_bytes(l0 as *mut u8, 0, MID_BYTES);
     (root as *mut usize)
-        .add(uart >> 30)
+        .add(mmio_win >> 30)
         .write((l1 >> 2) | PTE_V);
     (l1 as *mut usize)
-        .add((uart >> 21) & 511)
+        .add((mmio_win >> 21) & 511)
         .write((l0 >> 2) | PTE_V);
-    for address in [uart, net] {
+    if let Some(net_addr) = net {
         (l0 as *mut usize)
-            .add((address >> 12) & 511)
-            .write((address >> 2) | PTE_MMIO_LEAF_FLAGS);
+            .add((net_addr >> 12) & 511)
+            .write((net_addr >> 2) | PTE_MMIO_LEAF_FLAGS);
     }
     if let Some([fat, cas]) = blk {
         for address in [fat, cas] {
@@ -234,13 +241,15 @@ mod tests {
         unsafe {
             build_offset_map(root, mid, 0x8500_0000, 0x8E00_0000, 0x0200_0000);
             map_frame(root, mid, 0x8700_0000, 0x9420_0000);
-            build_mmio_map(root, mid, Some([0x1000_6000, 0x1000_7000]));
+            build_mmio_map(root, mid, Some([0x1000_6000, 0x1000_7000]), None);
 
             assert_eq!(translate_gpa(root, 0x8520_1234), Some(0x8E20_1234));
             assert_eq!(translate_gpa(root, 0x871F_FFF0), Some(0x943F_FFF0));
             assert_eq!(translate_gpa(root, 0x8720_0000), None);
             assert_eq!(translate_gpa(root, 0x1000_6ABC), Some(0x1000_6ABC));
+            assert_eq!(translate_gpa(root, 0x1000_0000), None);
             assert_eq!(translate_gpa(root, 0x1000_4000), None);
+            assert_eq!(translate_gpa(root, 0x1000_8000), None);
 
             unmap_frame(mid, 0x8700_0000);
             assert_eq!(translate_gpa(root, 0x8700_0000), None);
@@ -253,7 +262,8 @@ mod tests {
         let root = slot.0.as_mut_ptr() as usize;
         let mid = root + PT_GROUP_MID_OFF;
         for ws in [0usize, 1, 2, 0] {
-            let blk = shared::virt_mmio::BLOCK.get(ws).copied();
+            let blk = crate::fdt::ws_blk_mmio_pair(ws);
+            let net = crate::fdt::ws_net_mmio_base(ws);
             unsafe {
                 build_offset_map(
                     root,
@@ -262,7 +272,7 @@ mod tests {
                     0x8500_0000 + ws * 0x200_0000,
                     MEGAPAGE,
                 );
-                build_mmio_map(root, mid, blk);
+                build_mmio_map(root, mid, blk, net);
             }
             let l1 = mid + MID_BYTES;
             let l0 = l1 + MID_BYTES;
@@ -271,9 +281,9 @@ mod tests {
             for i in 0..512 {
                 let address = 0x1000_0000 + i * 4096;
                 let has_page = match ws {
-                    0 => [0, 4, 5, 8].contains(&i),
-                    1 => [0, 6, 7, 8].contains(&i),
-                    _ => [0, 8].contains(&i),
+                    0 => [4, 5, 8].contains(&i),
+                    1 => [6, 7].contains(&i),
+                    _ => false,
                 };
                 let expected = if has_page {
                     (address >> 2) | PTE_MMIO_LEAF_FLAGS
