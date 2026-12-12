@@ -62,6 +62,9 @@ fn idle_wfi(target_wake: u64) -> bool {
         return false;
     }
     if PENDING_WAKE_HINT.swap(false, Ordering::Relaxed) || (sip_before & SIP_STIP) != 0 {
+        if (csr::read_sip() & SIP_SEIP) != 0 {
+            let _ = dispatch_vsext_irqs();
+        }
         arm_next_slice();
         return true;
     }
@@ -105,6 +108,9 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
         if cause == INTR_CAUSE_VSTIMER {
             csr::write_sip(csr::read_sip() & !(1 << 6));
             PENDING_WAKE_HINT.store(true, Ordering::Relaxed);
+            if (csr::read_sip() & SIP_SEIP) != 0 {
+                let _ = dispatch_vsext_irqs();
+            }
             let _ = check_foreground_interrupt();
             let cur = proc::current_pid();
             let now = csr::rdtime() as u64;

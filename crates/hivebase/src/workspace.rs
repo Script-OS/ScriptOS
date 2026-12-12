@@ -431,7 +431,9 @@ pub fn wake_workspace_for_irq(ws_id: usize, self_hart: usize) -> IrqWakeOutcome 
         match ctx.state {
             GuestState::Ready => {
                 crate::sched::on_wakeup_vtime_locked(ctx);
-                ctx.timer_deadline = 0;
+                if !is_interactive(ws_id) {
+                    ctx.timer_deadline = 0;
+                }
                 ctx.saved_hvip |= crate::HVIP_VSEIP_BIT;
                 let pref = if ctx.last_hart != u32::MAX {
                     Some(ctx.last_hart as usize)
@@ -874,8 +876,7 @@ unsafe fn thaw_ctx_locked(ctx: &mut GuestContext, ws_id: usize, now: u64) {
         if matches!(ctx.state, GuestState::Ready) {
             if !is_interactive(ws_id) {
                 ctx.timer_deadline = 0;
-            } else if crate::plic::has_pending_ws_irqs(ws_id)
-                || ctx.timer_deadline != u64::MAX
+            } else if ctx.timer_deadline != u64::MAX
                 || (ctx.vsie != 0 && ctx.saved_hvip == 0)
             {
                 ctx.timer_deadline = now;

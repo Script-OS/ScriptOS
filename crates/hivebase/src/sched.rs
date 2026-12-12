@@ -487,7 +487,6 @@ pub fn release_guest(
                             ctx.saved_hvip |= crate::HVIP_VSTIP_BIT;
                         }
                         if crate::plic::has_pending_ws_irqs(ws_id) {
-                            ctx.timer_deadline = 0;
                             ctx.saved_hvip |= crate::HVIP_VSEIP_BIT;
                         }
                     }
