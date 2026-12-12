@@ -27,11 +27,12 @@ use apps::client;
 #[cfg(target_arch = "riscv64")]
 use apps::cmd::{
     classify, command_path, conditional_chain, encode_exec_argv, env_get, env_set,
-    env_unset, exit_protocol, expand_line, has_unclosed_quote, is_help_opt_bytes, join_tokens,
-    parse_fg_arg, parse_jobs_arg, parse_stage, path_next, plan_cd, resolve_path, split_background,
-    split_cmd, split_pipes, unquote_single, vfs_err_msg, CdErr, CdPlan, CommandStage, FgCmd,
-    ShellCmd, ABOUT_BODY, ABOUT_TAIL, ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES,
-    NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF, PKG_HELP, SHELL_PATH_MAX,
+    env_unset, expand_line, has_unclosed_quote, is_help_opt_bytes, join_tokens,
+    parse_fg_arg, parse_jobs_arg, parse_shell_args, parse_stage, path_next, plan_cd, resolve_path,
+    split_background, split_cmd, split_pipes, unquote_single, vfs_err_msg, CdErr, CdPlan,
+    CommandStage, FgCmd, ShellArgErr, ShellCliMode, ShellCmd, ABOUT_BODY, ABOUT_TAIL, ARGC_MAX,
+    ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES, NORMAL_BANNER, PIPELINE_MAX,
+    PIPE_BUF_OFF, PKG_HELP, SHELL_HELP, SHELL_PATH_MAX,
 };
 #[cfg(target_arch = "riscv64")]
 use apps::line_edit::{self, decode, Esc, Key, HIST_CAP};
@@ -42,7 +43,9 @@ use sos_services::asm_protocol::{CMD_PKG_APPLY, CMD_PKG_EXPORT, CMD_PKG_LIST};
 #[cfg(target_arch = "riscv64")]
 use sos_services::bin_protocol::{sealed_bin_app, CMD_EXEC};
 #[cfg(target_arch = "riscv64")]
-use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CMD_CAP_GRANT};
+use sos_services::cap_protocol::{
+    CAP_FS_READ, CAP_FS_WRITE, CAP_TARGET_CALLER_SHELL, CMD_CAP_GRANT,
+};
 #[cfg(target_arch = "riscv64")]
 use sos_services::console::{decimal_bytes, putdec, putstr};
 #[cfg(target_arch = "riscv64")]
@@ -50,13 +53,13 @@ use sos_services::demo_protocol::DEMO_FS_REGRANT_TICKS;
 #[cfg(target_arch = "riscv64")]
 use sos_services::pm_protocol::{
     decode_job_info_reply, JobInfo, CMD_EXEC_BG, CMD_LIST_JOBS, CMD_PIPE_GO, CMD_PIPE_STAGE,
-    CMD_WAIT_JOB, JOB_STATE_DONE, JOB_STATE_RUNNING, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP,
-    MAX_JOBS, PM_PID,
+    CMD_SHELL_INIT, CMD_WAIT_JOB, JOB_STATE_DONE, JOB_STATE_RUNNING, LIST_JOBS_OP_GET,
+    LIST_JOBS_OP_REAP, MAX_JOBS, PM_PID, SHELL_INIT_FLAG_FIRST_BOOT, SHELL_INIT_FLAG_TOP_LEVEL,
 };
 #[cfg(target_arch = "riscv64")]
 use sos_services::shell_protocol::{
-    script_offset, LAST_STATUS_OFF, SCRIPT_DEPTH_MAX, SHELL_ARGV_MAX, SHELL_ARGV_OFF, SHELL_PID,
-    SHELL_W_VA,
+    script_offset, LAST_STATUS_OFF, SCRIPT_DEPTH_MAX, SHELL_ARGV_MAX, SHELL_ARGV_OFF,
+    SHELL_CWD_OFF, SHELL_CWD_SLOT_SIZE, SHELL_W_VA,
 };
 #[cfg(target_arch = "riscv64")]
 use sos_services::store_protocol::ASM_PID;
@@ -127,6 +130,8 @@ static OLDPWD: CwdBuf = CwdBuf(core::cell::UnsafeCell::new([0; SHELL_PATH_MAX]))
 
 #[cfg(target_arch = "riscv64")]
 static WS_ID: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+#[cfg(target_arch = "riscv64")]
+static SESSION_SHOULD_EXIT: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
 
 #[cfg(target_arch = "riscv64")]
 struct ExecScratch {
@@ -266,20 +271,204 @@ fn cur_fg_epoch() -> usize {
 }
 
 #[cfg(target_arch = "riscv64")]
-fn shell_main() -> u32 {
-    // GO 载荷 W HPA = 共享数据面块 HPA（Task B boot exec 同款 EXEC_GO_MAGIC）。
-    client::receive_go();
-    unsafe {
-        core::ptr::write_volatile((SELF_BASE + LAST_STATUS_OFF) as *mut u32, 0);
+fn negotiate_shell_session() -> Result<(usize, u32), u32> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_SHELL_INIT;
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        putstr("shell: session init send failed\n");
+        return Err(serr as u32);
     }
-    init_three_tier_env();
+    let reply = client::wait_reply(PM_PID, CMD_SHELL_INIT);
+    let err = client::vu32(&reply, 4);
+    if err != 0 {
+        if err == Error::NoFreeSlot as u32 {
+            putstr("shell: maximum concurrent shell sessions (4) reached\n");
+        } else {
+            putstr("shell: session init failed (err ");
+            putdec(err as usize);
+            putstr(")\n");
+        }
+        return Err(err);
+    }
+    let hpa = client::vu64(&reply, 8) as usize;
+    let flags = client::vu32(&reply, 16);
+    client::set_w_hpa(hpa);
+    Ok((hpa, flags))
+}
 
-    // cwd 初始 = "/"。
+#[cfg(target_arch = "riscv64")]
+fn sync_cwd_to_shared_slot() {
+    let mut buf = [0u8; SHELL_PATH_MAX];
+    let n = cwd_copy(&mut buf).min(SHELL_CWD_SLOT_SIZE.saturating_sub(4));
+    let base = SELF_BASE + SHELL_CWD_OFF;
+    unsafe {
+        for (i, &b) in (n as u32).to_le_bytes().iter().enumerate() {
+            core::ptr::write_volatile((base + i) as *mut u8, b);
+        }
+        for (i, &b) in buf[..n].iter().enumerate() {
+            core::ptr::write_volatile((base + 4 + i) as *mut u8, b);
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn init_session_cwd(is_top_level: bool) {
+    if !is_top_level {
+        let base = SELF_BASE + SHELL_CWD_OFF;
+        let mut lb = [0u8; 4];
+        for (i, slot) in lb.iter_mut().enumerate() {
+            *slot = unsafe { core::ptr::read_volatile((base + i) as *const u8) };
+        }
+        let len = u32::from_le_bytes(lb) as usize;
+        if (1..=SHELL_PATH_MAX.min(SHELL_CWD_SLOT_SIZE - 4)).contains(&len) {
+            let first = unsafe { core::ptr::read_volatile((base + 4) as *const u8) };
+            if first == b'/' {
+                for i in 0..len {
+                    let b = unsafe { core::ptr::read_volatile((base + 4 + i) as *const u8) };
+                    unsafe { core::ptr::write_volatile((CWD.0.get() as *mut u8).add(i), b) };
+                }
+                unsafe { core::ptr::write_volatile(CWD_LEN.0.get(), len as u32) };
+                return;
+            }
+        }
+    }
     unsafe {
         core::ptr::write_volatile(CWD.0.get() as *mut u8, b'/');
         core::ptr::write_volatile(CWD_LEN.0.get(), 1);
     }
-    let mut initialized = false;
+    sync_cwd_to_shared_slot();
+}
+
+#[cfg(target_arch = "riscv64")]
+fn pack_positional_args(args: &[&str], out: &mut [u8]) -> usize {
+    let mut pos = 0usize;
+    for (idx, &s) in args.iter().enumerate() {
+        let bytes = s.as_bytes();
+        let sep = usize::from(idx > 0);
+        if pos + sep + bytes.len() > out.len() {
+            break;
+        }
+        if sep != 0 {
+            out[pos] = b' ';
+            pos += 1;
+        }
+        out[pos..pos + bytes.len()].copy_from_slice(bytes);
+        pos += bytes.len();
+    }
+    pos
+}
+
+#[cfg(target_arch = "riscv64")]
+fn forward_captured_pipe_to_stdout() {
+    let base = SELF_BASE + PIPE_BUF_OFF;
+    let len = unsafe { core::ptr::read_volatile(base as *const u32) } as usize;
+    let n = len.min(shared::stdout::CAPACITY);
+    if n > 0 {
+        let bytes = unsafe { core::slice::from_raw_parts((base + 8) as *const u8, n) };
+        sos_app::write(bytes);
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn shell_main() -> u32 {
+    let mut argv = [""; ARGC_MAX];
+    let mut argc = 0usize;
+    while argc < argv.len() {
+        let Some(raw) = sos_app::arg(argc) else {
+            break;
+        };
+        let Ok(s) = core::str::from_utf8(raw) else {
+            putstr("shell: invalid UTF-8 argument\n");
+            return 2;
+        };
+        argv[argc] = s;
+        argc += 1;
+    }
+
+    let mode = match parse_shell_args(&argv[..argc]) {
+        Ok(ShellCliMode::Help) => {
+            sos_app::write(SHELL_HELP.as_bytes());
+            return 0;
+        }
+        Ok(m) => m,
+        Err(ShellArgErr::MissingCommandString) => {
+            putstr("shell: -c: option requires an argument\n");
+            return 2;
+        }
+        Err(ShellArgErr::UnknownOption) => {
+            putstr("shell: unknown option (try 'shell --help')\n");
+            return 2;
+        }
+    };
+
+    let (_w_hpa, init_flags) = match negotiate_shell_session() {
+        Ok(v) => v,
+        Err(_) => return 126,
+    };
+    let is_top_level = (init_flags & SHELL_INIT_FLAG_TOP_LEVEL) != 0;
+    let is_first_boot = (init_flags & SHELL_INIT_FLAG_FIRST_BOOT) != 0;
+
+    unsafe {
+        core::ptr::write_volatile((SELF_BASE + LAST_STATUS_OFF) as *mut u32, 0);
+        core::ptr::write_volatile(SESSION_SHOULD_EXIT.0.get(), 0);
+    }
+    init_three_tier_env();
+    init_session_cwd(is_top_level);
+    if !is_top_level {
+        inherit_parent_startup_env();
+    }
+
+    match mode {
+        ShellCliMode::Help => 0,
+        ShellCliMode::Command {
+            script,
+            args_start,
+        } => {
+            let mut pos_buf = [0u8; LINE_CAP];
+            let pos_len = pack_positional_args(&argv[args_start..argc], &mut pos_buf);
+            eval_script(script.as_bytes(), 0, &pos_buf[..pos_len]);
+            read_last_status()
+        }
+        ShellCliMode::ScriptFile { path, args_start } => {
+            let mut cwd_buf = [0u8; SHELL_PATH_MAX];
+            let mut resolved = [0u8; SHELL_PATH_MAX];
+            let cn = cwd_copy(&mut cwd_buf);
+            let rn = resolve_path(&cwd_buf[..cn], path.as_bytes(), &mut resolved);
+            let off = script_offset(0).unwrap_or(0x4_0000);
+            let (err, len, _) = vfs_request(CMD_READ, &resolved[..rn], off, 0, 0);
+            if err != 0 {
+                putstr("shell: ");
+                put_bytes(&resolved[..rn]);
+                putstr(": ");
+                putstr(vfs_err_msg(err));
+                putstr("\n");
+                return if err == ERR_NOENT { 127 } else { 126 };
+            }
+            let mut pos_buf = [0u8; LINE_CAP];
+            let pos_len = pack_positional_args(&argv[args_start..argc], &mut pos_buf);
+            let script_bytes = unsafe {
+                core::slice::from_raw_parts((SELF_BASE + off) as *const u8, len as usize)
+            };
+            eval_script(script_bytes, 1, &pos_buf[..pos_len]);
+            read_last_status()
+        }
+        ShellCliMode::Interactive => run_interactive_repl(is_top_level, is_first_boot),
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn run_interactive_repl(is_top_level: bool, is_first_boot: bool) -> u32 {
+    let mut initialized = !is_top_level;
+    if !is_top_level {
+        let (err, state) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
+        if err == Error::Success {
+            unsafe { core::ptr::write_volatile(WS_ID.0.get(), (state & 0xff) as u32) };
+        }
+        hist_load_file();
+        line_reset();
+    }
     let mut foreground = false;
     let mut last_fg_epoch = cur_fg_epoch();
     let mut idle_polls: usize = 0;
@@ -294,22 +483,29 @@ fn shell_main() -> u32 {
                 if !initialized {
                     let id = state & 0xff;
                     unsafe { core::ptr::write_volatile(WS_ID.0.get(), id as u32) };
-                    putstr(NORMAL_BANNER);
-                    putstr("Workspace ");
-                    let mut name_buf = [0u8; 16];
-                    let nlen = syscall::ws_get_name(id, &mut name_buf);
-                    if nlen > 0 {
-                        put_bytes(&name_buf[..nlen]);
+                    if is_first_boot {
+                        putstr(NORMAL_BANNER);
+                        putstr("Workspace ");
+                        let mut name_buf = [0u8; 16];
+                        let nlen = syscall::ws_get_name(id, &mut name_buf);
+                        if nlen > 0 {
+                            put_bytes(&name_buf[..nlen]);
+                        } else {
+                            putstr("ws");
+                            putdec(id);
+                        }
+                        putstr(" ready — type 'help' for commands, 'dmesg' for boot log.\n");
+                        initialize_session(id);
+                        initialized = true;
+                        last_fg_epoch = cur_fg_epoch();
+                        // 初始化脚本也可以切换工作区。
+                        continue;
                     } else {
-                        putstr("ws");
-                        putdec(id);
+                        sync_workspace_base_env();
+                        hist_load_file();
+                        line_reset();
+                        initialized = true;
                     }
-                    putstr(" ready — type 'help' for commands, 'dmesg' for boot log.\n");
-                    initialize_session(id);
-                    initialized = true;
-                    last_fg_epoch = cur_fg_epoch();
-                    // 初始化脚本也可以切换工作区。
-                    continue;
                 }
                 last_fg_epoch = cur_fg_epoch();
                 print_prompt();
@@ -357,6 +553,11 @@ fn shell_main() -> u32 {
         if key != Key::Tab {
             tab_again = false;
         }
+        if ch == 0x04 && key == Key::Delete && line_len() == 0 {
+            putstr("\n");
+            hist_flush_if_dirty();
+            return read_last_status();
+        }
         match key {
             Key::Enter => {
                 putstr("\n");
@@ -364,6 +565,10 @@ fn shell_main() -> u32 {
                 hist_nav = 0;
                 execute_line();
                 line_reset();
+                if unsafe { core::ptr::read_volatile(SESSION_SHOULD_EXIT.0.get()) } != 0 {
+                    hist_flush_if_dirty();
+                    return read_last_status();
+                }
                 // 前台子命令可能刚把键盘交给另一个 Shell；同步当前前台代次，避免切回时重复打印提示符。
                 last_fg_epoch = cur_fg_epoch();
                 foreground = false;
@@ -956,22 +1161,23 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
             kind = ShellCmd::Call;
         }
         let input = io.stdin.or_else(|| (si > 0).then_some(pipe_file(si - 1)));
-        let capture = io.stdout.is_some() || si + 1 < ns;
-        if capture
-            && !matches!(
-                kind,
-                ShellCmd::Path
-                    | ShellCmd::Call
-                    | ShellCmd::History
-                    | ShellCmd::Alias
-                    | ShellCmd::Jobs
-            )
-            && !(kind == ShellCmd::Pkg && arg == b"list")
-        {
+        let explicit_capture = io.stdout.is_some() || si + 1 < ns;
+        let can_capture_to_pipe_buf = matches!(
+            kind,
+            ShellCmd::Path
+                | ShellCmd::Call
+                | ShellCmd::History
+                | ShellCmd::Alias
+                | ShellCmd::Jobs
+        ) || (kind == ShellCmd::Pkg && arg == b"list");
+        if explicit_capture && !can_capture_to_pipe_buf {
             putstr("shell: builtin output capture unsupported\n");
             set_last_status(2);
             break;
         }
+        let forward_parent_stdout =
+            !explicit_capture && sos_app::is_stdout_captured() && can_capture_to_pipe_buf;
+        let capture = explicit_capture || forward_parent_stdout;
         if capture {
             unsafe {
                 core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF) as *mut u32, 0);
@@ -982,10 +1188,6 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
             ShellCmd::Empty => {}
             ShellCmd::Cd => set_last_status(cd_cmd(arg)),
             ShellCmd::Exit => {
-                if depth == 0 {
-                    hist_flush_if_dirty();
-                    exit_protocol()
-                }
                 if !arg.is_empty() {
                     let code = core::str::from_utf8(arg)
                         .ok()
@@ -993,10 +1195,16 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
                     let Some(code) = code else {
                         putstr("shell: exit expects a numeric status\n");
                         set_last_status(2);
+                        if depth == 0 {
+                            unsafe { core::ptr::write_volatile(SESSION_SHOULD_EXIT.0.get(), 1) };
+                        }
                         keep_running = false;
                         break;
                     };
                     set_last_status(code);
+                }
+                if depth == 0 {
+                    unsafe { core::ptr::write_volatile(SESSION_SHOULD_EXIT.0.get(), 1) };
                 }
                 keep_running = false;
                 break;
@@ -1076,7 +1284,7 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
                         false
                     }
                 }
-            } else {
+            } else if si + 1 < ns {
                 let target = pipe_file(si);
                 if si % 2 == 0 {
                     pipe0_used = true;
@@ -1092,6 +1300,9 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
                         false
                     }
                 }
+            } else {
+                forward_captured_pipe_to_stdout();
+                true
             };
             if !saved {
                 set_last_status(1);
@@ -1172,22 +1383,22 @@ fn eval_script(script: &[u8], depth: usize, args: &[u8]) {
 #[inline(never)]
 fn help_grouped() {
     for line in HELP_LINES {
-        putstr(line);
+        sos_app::write(line.as_bytes());
     }
 }
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
 fn about_cmd() {
-    putstr(ABOUT_BODY);
-    putstr(ABOUT_TAIL);
+    sos_app::write(ABOUT_BODY.as_bytes());
+    sos_app::write(ABOUT_TAIL.as_bytes());
 }
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
 fn feat_cmd() {
     for line in FEAT_LINES {
-        putstr(line);
+        sos_app::write(line.as_bytes());
     }
 }
 
@@ -1213,6 +1424,7 @@ fn write_cwd_and_oldpwd(prev_cwd: &[u8], new_cwd: &[u8]) {
         unsafe { core::ptr::write_volatile((CWD.0.get() as *mut u8).add(i), b) };
     }
     unsafe { core::ptr::write_volatile(CWD_LEN.0.get(), nn as u32) };
+    sync_cwd_to_shared_slot();
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -1538,6 +1750,12 @@ fn try_eval_native_pipeline(
                     core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF) as *mut u32, 0);
                     core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF + 4) as *mut u32, 0);
                 }
+            } else if sos_app::is_stdout_captured() {
+                flags |= EXEC_FLAG_CAPTURE;
+                unsafe {
+                    core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF) as *mut u32, 0);
+                    core::ptr::write_volatile((SELF_BASE + PIPE_BUF_OFF + 4) as *mut u32, 0);
+                }
             }
         }
 
@@ -1622,6 +1840,8 @@ fn try_eval_native_pipeline(
             putstr("\n");
             set_last_status(1);
         }
+    } else if sos_app::is_stdout_captured() {
+        forward_captured_pipe_to_stdout();
     }
     true
 }
@@ -1882,10 +2102,10 @@ Usage: fg [job_id | %job_id]\n",
 #[inline(never)]
 fn shell_fs_regrant() -> bool {
     let mut failed = 0usize;
-    if !grant_one(SHELL_PID, CAP_FS_READ) {
+    if !grant_one(CAP_TARGET_CALLER_SHELL as usize, CAP_FS_READ) {
         failed += 1;
     }
-    if !grant_one(SHELL_PID, CAP_FS_WRITE) {
+    if !grant_one(CAP_TARGET_CALLER_SHELL as usize, CAP_FS_WRITE) {
         failed += 1;
     }
     if !grant_one(PM_PID, CAP_FS_READ) {
@@ -2384,7 +2604,7 @@ fn cmd_may_mutate_base_env(cmd: &[u8]) -> bool {
     let base = cmd.strip_prefix(b"/bin/").unwrap_or(cmd);
     matches!(
         base,
-        b"env" | b"rollback" | b"lore" | b"snapshot" | b"caps" | b"run"
+        b"env" | b"rollback" | b"lore" | b"snapshot" | b"caps" | b"run" | b"shell"
     )
 }
 
@@ -2414,6 +2634,85 @@ fn init_three_tier_env() {
         let tlen = encode_canonical(&[], &mut *OVERLAY_TOMB.0.get()).unwrap_or(4);
         core::ptr::write_volatile(BASE_ENV_LEN.0.get(), blen as u32);
         core::ptr::write_volatile(BASE_REV.0.get(), 0);
+        core::ptr::write_volatile(OVERLAY_SET_LEN.0.get(), slen as u32);
+        core::ptr::write_volatile(OVERLAY_TOMB_LEN.0.get(), tlen as u32);
+    }
+    let _ = rebuild_effective_env();
+}
+
+/// ADR-T1 + ADR-T6：嵌套子 Shell 启动时先同步 `/pkg/@env` 作为 `Workspace Base`，
+/// 再将父进程通过只读启动页传入的环境快照与 `Base` 求差注入本子会话独立 `Session Overlay`，
+/// 确保子会话完整继承父会话未提交的 `export`/`unset`，同时子会话内的修改绝不反向污染父会话。
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn inherit_parent_startup_env() {
+    sync_workspace_base_env();
+    let env_va = shared::startup::NATIVE_VA + shared::startup::ARGV_SIZE;
+    let mut raw = [0u8; ENV_MAX];
+    for (i, slot) in raw.iter_mut().enumerate() {
+        *slot = unsafe { core::ptr::read_volatile((env_va + i) as *const u8) };
+    }
+    let cnt = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    let mut pos = 4usize;
+    let mut seen = 0usize;
+    while seen < cnt && pos < ENV_MAX {
+        if raw[pos] == 0 {
+            seen += 1;
+        }
+        pos += 1;
+    }
+    if seen != cnt || validate_canonical(&raw[..pos]).is_err() {
+        return;
+    }
+    let parent_env = &raw[..pos];
+    unsafe {
+        let blen = (core::ptr::read_volatile(BASE_ENV_LEN.0.get()) as usize).min(ENV_MAX);
+        let mut slen = encode_canonical(&[], &mut *OVERLAY_SET.0.get()).unwrap_or(4);
+        let mut tlen = encode_canonical(&[], &mut *OVERLAY_TOMB.0.get()).unwrap_or(4);
+        let base = &(&*BASE_ENV.0.get())[..blen];
+
+        // 1. 父快照新增或覆盖的键值写入 OVERLAY_SET。
+        let mut p_off = 4usize;
+        for _ in 0..cnt {
+            let start = p_off;
+            while p_off < parent_env.len() && parent_env[p_off] != 0 {
+                p_off += 1;
+            }
+            let entry = &parent_env[start..p_off];
+            p_off += 1;
+            if let Some(eq) = entry.iter().position(|&b| b == b'=') {
+                let k = &entry[..eq];
+                let v = &entry[eq + 1..];
+                if env_get(base, k) != Some(v) {
+                    if let Ok(ns) = canonical_set(&mut *OVERLAY_SET.0.get(), slen, k, v) {
+                        slen = ns;
+                    }
+                }
+            }
+        }
+
+        // 2. Base 存在但已被父会话 unset 遮蔽的键写入 OVERLAY_TOMB。
+        if blen >= 4 {
+            let b_cnt = u32::from_le_bytes([base[0], base[1], base[2], base[3]]) as usize;
+            let mut b_off = 4usize;
+            for _ in 0..b_cnt {
+                let start = b_off;
+                while b_off < base.len() && base[b_off] != 0 {
+                    b_off += 1;
+                }
+                let entry = &base[start..b_off];
+                b_off += 1;
+                if let Some(eq) = entry.iter().position(|&b| b == b'=') {
+                    let k = &entry[..eq];
+                    if env_get(parent_env, k).is_none() {
+                        if let Ok(nt) = canonical_set(&mut *OVERLAY_TOMB.0.get(), tlen, k, b"") {
+                            tlen = nt;
+                        }
+                    }
+                }
+            }
+        }
+
         core::ptr::write_volatile(OVERLAY_SET_LEN.0.get(), slen as u32);
         core::ptr::write_volatile(OVERLAY_TOMB_LEN.0.get(), tlen as u32);
     }
@@ -2603,11 +2902,12 @@ fn printenv_cmd(arg: &[u8]) -> u32 {
         let cnt = u32::from_le_bytes([packed[0], packed[1], packed[2], packed[3]]) as usize;
         let mut i = 4usize;
         for _ in 0..cnt {
+            let start = i;
             while i < plen && packed[i] != 0 {
-                syscall::putchar(packed[i]);
                 i += 1;
             }
-            putstr("\n");
+            sos_app::write(&packed[start..i]);
+            sos_app::write(b"\n");
             if i < plen {
                 i += 1;
             }
@@ -2619,10 +2919,8 @@ fn printenv_cmd(arg: &[u8]) -> u32 {
         i += 1;
     }
     if let Some(v) = env_get(&packed[..plen], &arg[..i]) {
-        for &b in v {
-            syscall::putchar(b);
-        }
-        putstr("\n");
+        sos_app::write(v);
+        sos_app::write(b"\n");
         0
     } else {
         1

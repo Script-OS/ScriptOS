@@ -9,8 +9,8 @@ use core::cell::UnsafeCell;
 use shared::sched::{self, SchedState};
 use shared::{
     Error, Message, FAULT_ACTION_KILL, FAULT_ACTION_RESUME, HANDLE_RIGHTS_ALL, HANDLE_RIGHT_GRANT,
-    HANDLE_RIGHT_SEND, WATCH_OP_CLEAR, WATCH_OP_REGISTER, WEIGHT_PROC_MAX, WEIGHT_PROC_MIN,
-    WEIGHT_PROC_NORMAL,
+    HANDLE_RIGHT_SEND, WATCH_OP_CLEAR, WATCH_OP_REGISTER, WEIGHT_PROC_FG, WEIGHT_PROC_MAX,
+    WEIGHT_PROC_MIN,
 };
 
 use crate::console::{klog_dec, klog_str};
@@ -779,7 +779,7 @@ pub fn abort_process(pid: usize) -> Error {
     }
 }
 
-/// 若存在受监控的非根前台用户子进程（`pid > FIRST_NON_SERVICE_PID`，即 `pid >= 10`，且基础权重 `>= WEIGHT_PROC_NORMAL`，不含后台 `&` 作业），
+/// 若存在受监控的非根前台用户子进程（`pid > FIRST_NON_SERVICE_PID`，即 `pid >= 10`，且基础权重 `>= WEIGHT_PROC_FG`，不含后台 `&` 作业与嵌套子 Shell），
 /// 返回其存活观察者 PID（用于投递前台 `Ctrl-C` 中断）。
 pub fn watched_child_watcher() -> Option<usize> {
     for pid in (shared::FIRST_NON_SERVICE_PID + 1)..MAX_PROCS {
@@ -788,7 +788,7 @@ pub fn watched_child_watcher() -> Option<usize> {
         }
         unsafe {
             let p = proc_ptr(pid);
-            if (*p).kernel_caps != 0 || (*p).sched.base_weight < WEIGHT_PROC_NORMAL {
+            if (*p).kernel_caps != 0 || (*p).sched.base_weight < WEIGHT_PROC_FG {
                 continue;
             }
             let w = (*p).watcher;

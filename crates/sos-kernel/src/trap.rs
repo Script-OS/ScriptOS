@@ -10,7 +10,7 @@ use shared::{
     SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PROCESS_START, SYSCALL_PROC_ATTENTION,
     SYSCALL_PROC_METRICS, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_UNMAP_PAGE, SYSCALL_WATCH,
     SYSCALL_WORKSPACE, SYSCALL_YIELD, USER_STACK_ELASTIC_MIN_VA, USER_STACK_TOP_VA,
-    WEIGHT_PROC_NORMAL,
+    WEIGHT_PROC_FG,
 };
 
 use crate::console::{
@@ -361,7 +361,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 }
                 SYSCALL_GETCHAR => {
                     if cur >= shared::FIRST_NON_SERVICE_PID + 1
-                        && proc::base_weight(cur) >= WEIGHT_PROC_NORMAL
+                        && proc::base_weight(cur) >= WEIGHT_PROC_FG
                         && check_foreground_interrupt()
                     {
                         let ctx = unsafe { proc::frame_mut(cur) };

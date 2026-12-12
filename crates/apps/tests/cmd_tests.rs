@@ -232,10 +232,12 @@ fn bin_table_tags_are_unique() {
     use sos_services::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CURL, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG,
         TAG_DNS, TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_MORE, TAG_MV,
-        TAG_NETSTAT, TAG_PING, TAG_SHELL, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ,
-        TAG_UPTIME, TAG_WC, TAG_WHICH,
+        TAG_NETSTAT, TAG_PING, TAG_SHELL, TAG_SHUTDOWN, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME,
+        TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
     };
-    assert_eq!(BIN_APPS.len(), 50);
+    assert_eq!(BIN_APPS.len(), 51);
+    assert_eq!(BIN_APPS[50].name, "shutdown");
+    assert_eq!(BIN_APPS[50].tag, TAG_SHUTDOWN);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -292,7 +294,7 @@ fn bin_table_tags_are_unique() {
     assert_eq!(BIN_APPS[49].name, "curl");
     assert_eq!(BIN_APPS[49].tag, TAG_CURL);
     assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX);
-    let mut seen = [0u32; 50];
+    let mut seen = [0u32; BIN_APPS.len()];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.tag, tag_from_name(a.name));
         for t in seen.iter() {
@@ -2517,4 +2519,65 @@ fn adr_t1_and_net_tools_cli_parsers_and_help_widths() {
     assert_eq!(parse_netstat_args(&[]), Ok(NetstatCmd::Compact));
     assert_eq!(parse_netstat_args(&["-a"]), Ok(NetstatCmd::Full));
     assert_eq!(parse_netstat_args(&["-i"]), Ok(NetstatCmd::Full));
+}
+
+#[test]
+fn adr_t6_shell_and_shutdown_cli_parsers_and_help_width() {
+    use apps::cmd::{
+        parse_shell_args, parse_shutdown_args, ShellArgErr, ShellCliMode, ShutdownCmd, HELP_LINES,
+        SHELL_HELP, SHUTDOWN_HELP,
+    };
+
+    for (label, text) in [("SHELL_HELP", SHELL_HELP), ("SHUTDOWN_HELP", SHUTDOWN_HELP)] {
+        for line in text.lines() {
+            assert!(
+                line.len() <= 78,
+                "{label} line exceeds 78 cols ({}): {line}",
+                line.len()
+            );
+        }
+    }
+    for block in HELP_LINES {
+        for line in block.lines() {
+            assert!(
+                line.len() <= 78,
+                "HELP_LINES exceeds 78 cols ({}): {line}",
+                line.len()
+            );
+        }
+    }
+
+    assert_eq!(parse_shell_args(&[]), Ok(ShellCliMode::Interactive));
+    assert_eq!(parse_shell_args(&["-i"]), Ok(ShellCliMode::Interactive));
+    assert_eq!(parse_shell_args(&["-h"]), Ok(ShellCliMode::Help));
+    assert_eq!(parse_shell_args(&["--help"]), Ok(ShellCliMode::Help));
+    assert_eq!(
+        parse_shell_args(&["-c", "echo a; echo b", "x", "y"]),
+        Ok(ShellCliMode::Command {
+            script: "echo a; echo b",
+            args_start: 2,
+        })
+    );
+    assert_eq!(
+        parse_shell_args(&["/tmp/test.sos", "p1"]),
+        Ok(ShellCliMode::ScriptFile {
+            path: "/tmp/test.sos",
+            args_start: 1,
+        })
+    );
+    assert_eq!(
+        parse_shell_args(&["-c"]),
+        Err(ShellArgErr::MissingCommandString)
+    );
+    assert_eq!(
+        parse_shell_args(&["-z"]),
+        Err(ShellArgErr::UnknownOption)
+    );
+
+    assert_eq!(parse_shutdown_args(&[]), Ok(ShutdownCmd::PowerOff));
+    assert_eq!(parse_shutdown_args(&["now"]), Ok(ShutdownCmd::PowerOff));
+    assert_eq!(parse_shutdown_args(&["-h"]), Ok(ShutdownCmd::Help));
+    assert_eq!(parse_shutdown_args(&["--help"]), Ok(ShutdownCmd::Help));
+    assert_eq!(parse_shutdown_args(&["help"]), Ok(ShutdownCmd::Help));
+    assert!(parse_shutdown_args(&["later"]).is_err());
 }

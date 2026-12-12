@@ -86,9 +86,20 @@ pub mod pm_protocol {
     /// pm 命令：F5 服务监督树故障注入与自动恢复自检（仅限 `SHELL_PID` 或封存 `/bin/caps`；`[1] = target_pid (3..=8)`）。
     /// 回复：`[0]=0x1B, [4..8]=err u32 LE, [8..12]=respawn_count u32 LE, [12..16]=aba_expired_ok u32 LE`。
     pub const CMD_SUPERVISE_FAULT: u8 = 0x1B;
+    /// pm 命令：`/bin/shell` 会话注册与 2MiB 会话工作块协商（ADR-T6；仅接受 `TAG_SHELL` 进程）。
+    /// 回复：`[0]=0x1C, [4..8]=err u32 LE, [8..16]=w_hpa u64 LE, [16..20]=flags u32 LE`。
+    pub const CMD_SHELL_INIT: u8 = 0x1C;
+    /// `CMD_SHELL_INIT` 回复标志：当前实例是顶层登录交互 Shell（槽位 0）。
+    pub const SHELL_INIT_FLAG_TOP_LEVEL: u32 = 1 << 0;
+    /// `CMD_SHELL_INIT` 回复标志：本次是系统冷启动首轮顶层 Shell（需执行一次 `init.sos`）。
+    pub const SHELL_INIT_FLAG_FIRST_BOOT: u32 = 1 << 1;
+    /// pm 命令：独立显式关机编排（ADR-T6；仅限封存 `/bin/shutdown` 或活跃 Shell 会话）。
+    pub const CMD_SYSTEM_SHUTDOWN: u8 = 0x1D;
     /// PM -> 受监督服务（`3..=8`）内部硬件护栏页故障触发指令（仅接受 `sender == PM_PID`）。
     pub const CMD_INJECT_FAULT: u8 = 0xFE;
 
+    /// 并发可重入 `/bin/shell` 会话表槽位上限（ADR-T6：1 顶层 + 最多 3 层嵌套子 Shell）。
+    pub const MAX_SHELL_SESSIONS: usize = 4;
     /// 并发 Shell 作业表上限（1 个前台 + 最多 7 个后台 `&` 作业）。
     pub const MAX_JOBS: usize = 8;
     /// 作业表中保存的命令名最大字节数（紧凑装入 32B IPC 消息）。
@@ -347,6 +358,8 @@ pub mod cap_protocol {
 
     /// 单用户标签（同一 Workspace 内共享用户身份）。
     pub const USER_ID: u32 = 0x7573_6572; // "user"
+    /// 指向发起调用的工具所属父 Shell 会话 PID 的动态目标哨兵（ADR-T6：供嵌套 Shell 下 `/bin/caps` 定位当前会话）。
+    pub const CAP_TARGET_CALLER_SHELL: u32 = 0xFFFF_FFFE;
     /// cap_revoke 的用户级目标哨兵（只影响此后新创建的进程快照，不影响已建进程）。
     pub const CAP_TARGET_USER: u32 = 0xFFFF_FFFF;
 }
@@ -1225,6 +1238,10 @@ pub mod shell_protocol {
     pub const SHELL_ARGV_OFF: usize = 0x1_C000;
     pub const SHELL_ARGV_MAX: usize = 1024;
 
+    /// 当前会话工作目录镜像槽偏移（ADR-T6：`[0..4]=len u32 LE, [4..132]=cwd bytes`，供新派生子 Shell 继承初始 `cwd`）。
+    pub const SHELL_CWD_OFF: usize = 0x13F00;
+    pub const SHELL_CWD_SLOT_SIZE: usize = 132;
+
     /// 最近一次子命令退出码在 shell 块内的偏移。
     pub const LAST_STATUS_OFF: usize = 0x13FF8;
     pub const LAST_STATUS_FAULT: u32 = 255;
@@ -1264,6 +1281,10 @@ pub mod shell_protocol {
     pub const SHELL_W_VA: usize = 0x4040_0000;
     pub const SHELL_STACK_TOP: usize = SHELL_W_VA + 0xC000;
     pub const SHELL_W_VA_PM: usize = 0x5060_0000;
+    /// PM 映射各 `ShellSession` 2MiB 工作块的互不重叠 VA 基址（槽 `s` -> `0x5400_0000 + s * 0x20_0000`）。
+    pub const SHELL_SESS_W_VA_PM_BASE: usize = 0x5400_0000;
+    /// PM 映射各 `ShellSession` WASM/J-track 执行块的互不重叠 VA 基址（槽 `s` -> `0x5480_0000 + s * 0x20_0000`）。
+    pub const SHELL_SESS_EXEC_VA_PM_BASE: usize = 0x5480_0000;
     pub const APP_VA_PM: usize = 0x5080_0000;
     pub const APP_VA_ASM: usize = 0x5060_0000;
 }
@@ -1387,6 +1408,8 @@ pub mod bin_protocol {
     pub const TAG_DNS: u32 = 0x2073_6E64; // "dns "
     /// **Net Tools**：curl（第 50 槽；"curl"）。
     pub const TAG_CURL: u32 = 0x6C72_7563; // "curl"
+    /// **ADR-T6**：shutdown（第 51 槽；"shut"）。
+    pub const TAG_SHUTDOWN: u32 = 0x7475_6873; // "shut"
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -1610,6 +1633,10 @@ pub mod bin_protocol {
         BinApp {
             tag: TAG_CURL,
             name: "curl",
+        },
+        BinApp {
+            tag: TAG_SHUTDOWN,
+            name: "shutdown",
         },
     ];
 }
@@ -3320,14 +3347,14 @@ mod bin_table_tests {
     use super::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CURL, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG, TAG_DNS,
         TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_MORE, TAG_MV,
-        TAG_NETSTAT, TAG_PING, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC,
-        TAG_WHICH,
+        TAG_NETSTAT, TAG_PING, TAG_SHUTDOWN, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ,
+        TAG_UPTIME, TAG_WC, TAG_WHICH,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
-    fn bin_table_has_50_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 50);
+    fn bin_table_has_51_unique_entries() {
+        assert_eq!(BIN_APPS.len(), 51);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
         assert_eq!(BIN_APPS[23].name, "mv");
@@ -3380,6 +3407,8 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[48].tag, TAG_DNS);
         assert_eq!(BIN_APPS[49].name, "curl");
         assert_eq!(BIN_APPS[49].tag, TAG_CURL);
+        assert_eq!(BIN_APPS[50].name, "shutdown");
+        assert_eq!(BIN_APPS[50].tag, TAG_SHUTDOWN);
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(
                 a.tag,

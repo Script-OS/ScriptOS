@@ -264,3 +264,8 @@ required-features = ["sos-app"]
 name = "curl"
 path = "src/bin/curl.rs"
 required-features = ["sos-app"]
+
+[[bin]]
+name = "shutdown"
+path = "src/bin/shutdown.rs"
+required-features = ["sos-app"]

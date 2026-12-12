@@ -332,6 +332,8 @@ pub fn subcommands_for(cmd: &[u8]) -> &'static [&'static [u8]] {
         b"netstat" => &[b"-a", b"--all", b"-i", b"--help"],
         b"ping" => &[b"-c", b"-W", b"-s", b"--help"],
         b"curl" => &[b"-s", b"-i", b"-I", b"-f", b"-m", b"-o", b"--help"],
+        b"shell" => &[b"-c", b"-i", b"--help"],
+        b"shutdown" => &[b"now", b"--help"],
         _ => &[],
     }
 }

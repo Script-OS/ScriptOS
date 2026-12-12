@@ -259,7 +259,7 @@ pub mod cmd {
         if !quiet() {
             putstr("[sos-services] apps: exit granted by service-pm — kernel exit (pm protocol final step)\n");
         }
-        syscall::process_exit();
+        syscall::process_exit_with_status(code);
     }
 
     /// RESULT-1：status → 载荷 `[4..8]` 四字节（host 可测）。
@@ -1158,11 +1158,13 @@ Workspaces & Monitor:
   top [-b|-n|-d]      Live 80x24 workspace & process telemetry monitor
   ps [ipc|stats]      List processes, IPC schemas, or kernel telemetry
   kill <pid|%job>     Terminate a user process or background job
+  shutdown [now]      Drain sessions, stop services & power off ScriptOS
   dmesg [-c]          Print or clear boot, kernel & service log
   df / free / uptime  Show space table, MM memory pools, or system uptime
   uname [-a|-s|-r|-m] Print OS name, version, architecture, or full info
   which <cmd...>      Locate builtins, /bin PIEs, or active /pkg packages
   env [subcmd]        Inspect or commit 3-tier versioned workspace env
+  shell [-c|file]     Spawn nested interactive subshell or run command/script
 
 Networking (service-net):
   ifconfig [subcmd]   Inspect or configure eth0, channel, IPv4/GW/DNS & ARP
@@ -1203,7 +1205,7 @@ Shell Builtins:
   alias / unalias     List, define, or remove service aliases (with call)
   history [-w|-c]     Show, save (/disk/.history), or clear history
   feat / about        Show ScriptOS capabilities and system overview
-  help / exit         Show this reference or shut down cleanly
+  help / exit [code]  Show this reference or exit current shell session
 
 Shell Syntax & Hotkeys:
   a | b | c | d       Concurrent 4-stage streaming pipes; < in, > / >> out
@@ -1832,6 +1834,110 @@ Examples:
   netstat                Print compact throughput summary
   netstat -a             Inspect full eth0, ICMP/DNS/TCP & cache tables
 ";
+
+    /// `/bin/shell` 80 列分组帮助菜单（ADR-T6 可重入多会话 Shell）。
+    pub const SHELL_HELP: &str = "\
+shell - Reentrant ScriptOS interactive & script command interpreter
+
+Usage:
+  shell [-i]
+  shell -c <command> [args...]
+  shell <script.sos> [args...]
+  shell -h | --help
+
+Options:
+  -i                     Start an interactive subshell session (default)
+  -c <command>           Execute command string in isolated child session
+  -h | --help            Show this help message
+
+Notes:
+  Up to 4 concurrent shell sessions (1 top-level + 3 nested subshells).
+  Child shells inherit cwd & env snapshot into an isolated Session Overlay.
+  Use 'exit [code]' or Ctrl-D to leave current session; 'shutdown' halts OS.
+";
+
+    /// `/bin/shutdown` 80 列分组帮助菜单（ADR-T6 显式整机关机工具）。
+    pub const SHUTDOWN_HELP: &str = "\
+shutdown - Orderly system service teardown and SBI SRST poweroff
+
+Usage: shutdown [now | -h | --help]
+
+Options:
+  (none) | now           Drain user sessions, stop services & power off
+  -h | --help | help     Show this help message
+";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ShellCliMode<'a> {
+        Help,
+        Interactive,
+        Command {
+            script: &'a str,
+            args_start: usize,
+        },
+        ScriptFile {
+            path: &'a str,
+            args_start: usize,
+        },
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ShellArgErr {
+        MissingCommandString,
+        UnknownOption,
+    }
+
+    /// 解析 `/bin/shell` 启动参数切片（不含 `argv[0]` 程序名；纯 `no_std`，host 可测）。
+    pub fn parse_shell_args<'a>(args: &[&'a str]) -> Result<ShellCliMode<'a>, ShellArgErr> {
+        if args.is_empty() {
+            return Ok(ShellCliMode::Interactive);
+        }
+        match args[0] {
+            "-h" | "--help" => {
+                if args.len() == 1 {
+                    Ok(ShellCliMode::Help)
+                } else {
+                    Err(ShellArgErr::UnknownOption)
+                }
+            }
+            "-i" => {
+                if args.len() == 1 {
+                    Ok(ShellCliMode::Interactive)
+                } else {
+                    Err(ShellArgErr::UnknownOption)
+                }
+            }
+            "-c" => {
+                let Some(&cmd_str) = args.get(1) else {
+                    return Err(ShellArgErr::MissingCommandString);
+                };
+                Ok(ShellCliMode::Command {
+                    script: cmd_str,
+                    args_start: 2,
+                })
+            }
+            s if s.starts_with('-') => Err(ShellArgErr::UnknownOption),
+            path => Ok(ShellCliMode::ScriptFile {
+                path,
+                args_start: 1,
+            }),
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ShutdownCmd {
+        Help,
+        PowerOff,
+    }
+
+    /// 解析 `/bin/shutdown` 参数切片（不含 `argv[0]`；注意 `-h` 固定为帮助而非 halt，避免误关机）。
+    pub fn parse_shutdown_args(args: &[&str]) -> Result<ShutdownCmd, ()> {
+        match args {
+            [] | ["now"] => Ok(ShutdownCmd::PowerOff),
+            ["-h"] | ["--help"] | ["help"] => Ok(ShutdownCmd::Help),
+            _ => Err(()),
+        }
+    }
 
     /// 解析点分十进制 IPv4 地址（严格 4 段 `0..=255`，拒绝前导零歧义外空段，host 可测）。
     pub fn parse_ipv4_addr(s: &str) -> Option<[u8; 4]> {
@@ -3938,11 +4044,18 @@ pub mod client {
         unsafe { &mut *RECV.0.get() }
     }
 
-    /// 本进程 W 块 HPA（GO 时缓存；M1 汇编器 launch 路径 = 0）。
+    /// 本进程 W 块 HPA（GO 或 `CMD_SHELL_INIT` 时缓存）。
     #[inline]
     pub fn w_hpa() -> usize {
         // SAFETY：单 hart 顺序执行。
         unsafe { *W_HPA.0.get() }
+    }
+
+    /// 由 `/bin/shell` 在 `CMD_SHELL_INIT` 握手后写入会话专属 2MiB 工作块 HPA 并预热服务句柄。
+    #[inline]
+    pub fn set_w_hpa(hpa: usize) {
+        unsafe { *W_HPA.0.get() = hpa };
+        init_service_handles();
     }
 
     /// 等 pm 的 GO（EXEC_GO_MAGIC + [4..12]=W 块 HPA u64 LE +
@@ -4142,8 +4255,8 @@ pub mod client {
         (vu32(&reply, 4), vu64(&reply, 8), vu64(&reply, 16))
     }
 
-    /// pm cap_query 单次（Success = 快照含权或授权有效；其余 → 不含权）。
-    pub fn pm_cap_query(target: usize, cap: u32) -> bool {
+    /// pm cap_query 单次（返回 `(是否持权, PM 解析后的真实目标 PID)`；支持 `CAP_TARGET_CALLER_SHELL`）。
+    pub fn pm_cap_query_target(target: usize, cap: u32) -> (bool, usize) {
         let msg = send_msg_mut();
         *msg = Message::new();
         msg.payload[0] = CMD_CAP_QUERY;
@@ -4154,10 +4267,19 @@ pub mod client {
             putstr("[sos-services] apps: cap query send failed err ");
             putdec(serr as usize);
             putstr("\n");
-            return false;
+            return (false, target);
         }
         let reply = wait_reply(PM_PID, CMD_CAP_QUERY);
-        vu32(&reply, 4) == Error::Success as u32
+        let resolved = vu32(&reply, 20) as usize;
+        (
+            vu32(&reply, 4) == Error::Success as u32,
+            if resolved != 0 { resolved } else { target },
+        )
+    }
+
+    /// pm cap_query 单次（Success = 快照含权或授权有效；其余 → 不含权）。
+    pub fn pm_cap_query(target: usize, cap: u32) -> bool {
+        pm_cap_query_target(target, cap).0
     }
 
     /// blk read/write 请求（运行时 hpa/offset 参数）→ 回复 err。

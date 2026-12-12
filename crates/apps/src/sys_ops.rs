@@ -7,12 +7,13 @@ use crate::client;
 use crate::cmd::{
     classify, decode_net_sync_frame, disk_capacity_kib, encode_net_sync_frame, format_uname,
     format_uptime_hms, is_help_flag, is_help_opt, launch_target, parse_handoff_src,
-    parse_kill_args, parse_lore_init_mode, parse_pid, parse_supervised_service, parse_sync_class,
-    parse_uname_args, parse_ws_attention, parse_ws_create_args, vfs_err_name, ws_state_name,
-    FreeSummary, KillCmd, KillTarget, ShellCmd, UnameCmd, ARGC_MAX, CAPS_HELP, DF_HELP,
-    DMESG_HELP, FREE_HELP, KILL_HELP, LORE_HELP, NET_SYNC_FRAME_LEN, NET_SYNC_PKT_ACK,
-    NET_SYNC_PKT_DATA, NET_SYNC_PKT_HELLO, NET_SYNC_ROLE_CLIENT, NET_SYNC_ROLE_SERVER, PS_HELP,
-    RUN_HELP, SHELL_PATH_MAX, UNAME_HELP, UPTIME_HELP, WHICH_HELP, WS_HELP,
+    parse_kill_args, parse_lore_init_mode, parse_pid, parse_shutdown_args,
+    parse_supervised_service, parse_sync_class, parse_uname_args, parse_ws_attention,
+    parse_ws_create_args, vfs_err_name, ws_state_name, FreeSummary, KillCmd, KillTarget,
+    ShellCmd, ShutdownCmd, UnameCmd, ARGC_MAX, CAPS_HELP, DF_HELP, DMESG_HELP, FREE_HELP,
+    KILL_HELP, LORE_HELP, NET_SYNC_FRAME_LEN, NET_SYNC_PKT_ACK, NET_SYNC_PKT_DATA,
+    NET_SYNC_PKT_HELLO, NET_SYNC_ROLE_CLIENT, NET_SYNC_ROLE_SERVER, PS_HELP, RUN_HELP,
+    SHELL_PATH_MAX, SHUTDOWN_HELP, UNAME_HELP, UPTIME_HELP, WHICH_HELP, WS_HELP,
 };
 use shared::{
     Error, Message, FAULT_ACTION_RESUME, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND,
@@ -36,10 +37,11 @@ use sos_services::cap_policy::{
     parse_template, parse_u32_mask, ALL_USER_CAP_MASK, BASE_CAP_MASK, MAX_TEMPLATE_NAME,
 };
 use sos_services::cap_protocol::{
-    CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_SAFE_ACCESS, CAP_STORE_READ, CAP_TARGET_USER,
-    CMD_CAP_GRANT, CMD_CAP_REVOKE, CMD_CAP_TEMPLATE, CMD_PKG_SAFE, CMD_SYSTEM_POLICY,
-    CMD_SYSTEM_REQUEST, CMD_SYSTEM_TICKET, PKG_SAFE_GRANT, PKG_SAFE_NAME_MAX, PKG_SAFE_REVOKE,
-    SYS_OP_SET_EXPERIMENTAL, SYS_OP_SET_MAX_SAFE_TTL, SYS_OP_SET_USER_CAPS, SYS_OP_SET_WS_QUOTA,
+    CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_SAFE_ACCESS, CAP_STORE_READ,
+    CAP_TARGET_CALLER_SHELL, CAP_TARGET_USER, CMD_CAP_GRANT, CMD_CAP_REVOKE, CMD_CAP_TEMPLATE,
+    CMD_PKG_SAFE, CMD_SYSTEM_POLICY, CMD_SYSTEM_REQUEST, CMD_SYSTEM_TICKET, PKG_SAFE_GRANT,
+    PKG_SAFE_NAME_MAX, PKG_SAFE_REVOKE, SYS_OP_SET_EXPERIMENTAL, SYS_OP_SET_MAX_SAFE_TTL,
+    SYS_OP_SET_USER_CAPS, SYS_OP_SET_WS_QUOTA,
 };
 use sos_services::chan_frame::{
     encode_frame, frame_count, FrameAssembler, FrameError, CHAN_FRAME_MAGIC, CHAN_FRAME_MAX,
@@ -54,7 +56,8 @@ use sos_services::net_protocol::{
 use sos_services::package_image::ActiveSelection;
 use sos_services::pm_protocol::{
     decode_proc_stats_reply, ProcStats, CMD_CHECK_HANDLE, CMD_KILL_JOB, CMD_PROC_STATS,
-    CMD_SUPERVISE_FAULT, CMD_WS_OP, IP_PID, KILL_TARGET_JOB, KILL_TARGET_PID, MM_PID, PM_PID,
+    CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_WS_OP, IP_PID, KILL_TARGET_JOB, KILL_TARGET_PID,
+    MM_PID, PM_PID,
 };
 use sos_services::reg_protocol::CMD_QUERY_SCHEMA;
 use sos_services::schema::{decode_query_reply, encode_query_req, OpcodeSpec, DRIVER_CONTRACTS};
@@ -2106,7 +2109,7 @@ fn grant_safe(ms: u64) -> u32 {
     let msg = client::send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = CMD_CAP_GRANT;
-    msg.payload[4..12].copy_from_slice(&(SHELL_PID as u64).to_le_bytes());
+    msg.payload[4..12].copy_from_slice(&(CAP_TARGET_CALLER_SHELL as u64).to_le_bytes());
     msg.payload[12..16].copy_from_slice(&CAP_SAFE_ACCESS.to_le_bytes());
     msg.payload[16..24].copy_from_slice(&deadline.to_le_bytes());
     if syscall::ipc_send(PM_PID, msg) != Error::Success {
@@ -2118,8 +2121,9 @@ fn grant_safe(ms: u64) -> u32 {
         putstr("caps: grant-safe rejected\n");
         return 1;
     }
+    let resolved_pid = client::vu32(&reply, 8) as usize;
     putstr("caps: granted timeboxed SAFE_ACCESS to shell (pid ");
-    putdec(SHELL_PID);
+    putdec(if resolved_pid != 0 { resolved_pid } else { SHELL_PID });
     putstr(", ");
     putdec(ms as usize);
     putstr(" ms)\n");
@@ -2130,7 +2134,7 @@ fn revoke_safe() -> u32 {
     let msg = client::send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = CMD_CAP_REVOKE;
-    msg.payload[4..12].copy_from_slice(&(SHELL_PID as u64).to_le_bytes());
+    msg.payload[4..12].copy_from_slice(&(CAP_TARGET_CALLER_SHELL as u64).to_le_bytes());
     msg.payload[12..16].copy_from_slice(&CAP_SAFE_ACCESS.to_le_bytes());
     if syscall::ipc_send(PM_PID, msg) != Error::Success {
         putstr("caps: revoke-safe send failed\n");
@@ -2141,8 +2145,9 @@ fn revoke_safe() -> u32 {
         putstr("caps: revoke-safe rejected\n");
         return 1;
     }
+    let resolved_pid = client::vu32(&reply, 8) as usize;
     putstr("caps: revoked SAFE_ACCESS from shell (pid ");
-    putdec(SHELL_PID);
+    putdec(if resolved_pid != 0 { resolved_pid } else { SHELL_PID });
     putstr(")\n");
     0
 }
@@ -2512,11 +2517,13 @@ fn caps_template_apply(name: &str, pid: usize) -> u32 {
     let reply = client::wait_reply(PM_PID, CMD_CAP_TEMPLATE);
     let err = syscall::err_of(client::vu32(&reply, 4) as usize);
     let eff_caps = client::vu32(&reply, 8);
+    let resolved_pid = client::vu32(&reply, 12) as usize;
+    let shown_pid = if resolved_pid != 0 { resolved_pid } else { pid };
     if err != Error::Success {
         putstr("caps template apply ");
         putstr(name);
         putstr(" pid ");
-        putdec(pid);
+        putdec(shown_pid);
         putstr(" -> ");
         putstr(pm_err_name(err));
         putstr("\n");
@@ -2525,7 +2532,7 @@ fn caps_template_apply(name: &str, pid: usize) -> u32 {
     putstr("caps template apply ");
     putstr(name);
     putstr(" pid ");
-    putdec(pid);
+    putdec(shown_pid);
     putstr(" -> ok (caps=");
     puthex8(eff_caps as usize);
     putstr(")\n");
@@ -2555,7 +2562,7 @@ fn caps_template() -> u32 {
                         return 1;
                     }
                 },
-                None => SHELL_PID,
+                None => CAP_TARGET_CALLER_SHELL as usize,
             };
             caps_template_apply(name, pid)
         }
@@ -2997,17 +3004,17 @@ pub fn caps() -> u32 {
         putstr(CAPS_HELP);
         return 1;
     } else {
-        SHELL_PID
+        CAP_TARGET_CALLER_SHELL as usize
     };
 
-    let store_read = client::pm_cap_query(pid, CAP_STORE_READ);
-    let ipc_use = client::pm_cap_query(pid, CAP_IPC_USE);
-    let fs_read = client::pm_cap_query(pid, CAP_FS_READ);
-    let fs_write = client::pm_cap_query(pid, CAP_FS_WRITE);
-    let safe_access = client::pm_cap_query(pid, CAP_SAFE_ACCESS);
+    let (store_read, shown_pid) = client::pm_cap_query_target(pid, CAP_STORE_READ);
+    let ipc_use = client::pm_cap_query(shown_pid, CAP_IPC_USE);
+    let fs_read = client::pm_cap_query(shown_pid, CAP_FS_READ);
+    let fs_write = client::pm_cap_query(shown_pid, CAP_FS_WRITE);
+    let safe_access = client::pm_cap_query(shown_pid, CAP_SAFE_ACCESS);
 
     putstr("caps ");
-    putdec(pid);
+    putdec(shown_pid);
     putstr(" -> {");
     let mut first = true;
     for (enabled, label) in [
@@ -4801,4 +4808,56 @@ pub fn kill() -> u32 {
             1
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 17. shutdown ([now | -h | --help])
+// ---------------------------------------------------------------------------
+
+pub fn shutdown() -> u32 {
+    let mut argv = [""; ARGC_MAX];
+    let mut argc = 0usize;
+    while argc < argv.len() {
+        let Some(raw) = sos_app::arg(argc) else {
+            break;
+        };
+        let Ok(s) = core::str::from_utf8(raw) else {
+            putstr("shutdown: usage: shutdown [now | -h | --help]\n");
+            return 2;
+        };
+        argv[argc] = s;
+        argc += 1;
+    }
+
+    match parse_shutdown_args(&argv[..argc]) {
+        Ok(ShutdownCmd::Help) => {
+            out_str(SHUTDOWN_HELP);
+            return 0;
+        }
+        Ok(ShutdownCmd::PowerOff) => {}
+        Err(()) => {
+            putstr("shutdown: usage: shutdown [now | -h | --help]\n");
+            return 2;
+        }
+    }
+
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_SYSTEM_SHUTDOWN;
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        putstr("shutdown: pm send failed\n");
+        return 1;
+    }
+    // PM 收到 CMD_SYSTEM_SHUTDOWN 后直接中止所有用户进程并启动服务有序关机级联；
+    // 若权限被拒则会收到错误回复。
+    let reply = client::wait_reply(PM_PID, CMD_SYSTEM_SHUTDOWN);
+    let err = syscall::err_of(client::vu32(&reply, 4) as usize);
+    if err != Error::Success {
+        putstr("shutdown: ");
+        putstr(pm_err_name(err));
+        putstr("\n");
+        return 1;
+    }
+    0
 }
