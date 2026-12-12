@@ -15,9 +15,9 @@ Shell 将选中的完整路径交给 `service-pm`，VFS 根据发起进程的权
 
 | 维度 | RISC-V Native PIE ELF 轨道（`\x7fELF`） | WASM IR 轨道（`\0asm`） |
 |---|---|---|
-| **典型负载** | 全部 9 个系统服务、全部 45 个 `/bin` 系统工具、独立编译的原生位置无关程序 | 跨架构可移植脚本、轻量插件、确定性沙盒函数 |
-| **装载与重定位** | `sos-services::elf::ElfPlan` 解析 `ET_EXEC`/`ET_DYN`、校验段级与页级 W^X、按 `PIE_DEFAULT_BASE` (`0x4010_0000`) 应用 `R_RISCV_RELATIVE` 动态重定位 | 将任意 VFS `.wasm` 模块载入按需 4 KiB W^X PIE `service-exec` 模块窗口，经 `no_std` MVP 解释器校验并执行 |
-| **硬件隔离保护** | 4KiB 独立叶页表：代码段 `PAGE_PERM_RX`、只读数据与 `ARGV` 页 `PAGE_PERM_R`、数据/弹性栈页 `PAGE_PERM_RW`（初始 8KiB `0x402F_E000..0x4030_0000`，按需扩容至 64KiB `0x402F_0000..0x4030_0000`）+ 永久未映射硬件 Guard Page (`0x402E_F000`) | 64KiB 线性内存显式边界检查 + 受控宿主系统调用桥接（原生 `env.*` 与可选 `wasi_snapshot_preview1.*` 适配器） |
+| **典型负载** | 全部 9 个系统服务、全部 52 个 `/bin` 系统工具、独立编译的原生位置无关程序 | 跨架构可移植脚本、轻量插件、确定性沙盒函数 |
+| **装载与重定位** | `sos-services::elf::ElfPlan` 解析 `ET_EXEC`/`ET_DYN`、校验段级与页级 W^X；运行期 PIE 进程由 `sos-services::aslr::AslrRng` 在 `0x4400_0000..0x4FE0_0000`（`48,513` 个 4 KiB 页槽）按进程随机化基址并应用 `R_RISCV_RELATIVE`（引导包 `PM`/`MM` 固定于 `0x4010_0000` `FixedBoot`） | 将任意 VFS `.wasm` 模块载入按需 4 KiB W^X PIE `service-exec` 模块窗口，经 `no_std` MVP 解释器校验并执行 |
+| **硬件隔离保护** | 4KiB 独立叶页表：代码段 `PAGE_PERM_RX`、只读数据与 `ARGV` 页 `PAGE_PERM_R`、数据/弹性栈页 `PAGE_PERM_RW`（初始 8KiB `0x402F_E000..0x4030_0000`，准入期预承诺 14 页懒加载配额按需扩容至 64KiB `0x402F_0000..0x4030_0000`）+ 永久未映射硬件 Guard Page (`0x402E_F000`) | 64KiB 线性内存显式边界检查 + 受控宿主系统调用桥接（原生 `env.*` 与可选 `wasi_snapshot_preview1.*` 适配器） |
 
 ### 可选 WASI Preview 1 沙盒兼容层（A4）
 
@@ -57,8 +57,8 @@ RUSTFLAGS="-C panic=abort -C opt-level=s" \
 
 ### 进程装配态启动与故障隔离闭环
 
-- **两阶段无竞态启动与失败回收**：装载 4KiB ELF 时，`service-pm` 先调用 `process_create(0, 0, entry_va)` 创建处于 `Suspended` 装配态的空地址空间进程，完成全部 4KiB W^X 页映射、流式管道绑定、注意力权重设置与 `watch` 注册后，再调用 `process_start(pid, entry_va, STACK_TOP_VA)` 原子切换至 `Ready`。若任一装配或启动步骤失败，`service-pm` 回收权限、4KiB 页与 `watch` 并调用 `process_abort(pid)`（`SYSCALL_PROCESS_ABORT`）静默释放进程槽位。
-- **K2 弹性用户栈按需扩容（微内核零分配上调）**：全部 61 个 4KiB PIE（含 9 个系统服务与 52 个 `/bin` 命令）初始仅映射顶部 2 页 RW 栈（`0x402F_E000..0x4030_0000`，8 KiB）。当栈访问落入未映射弹性窗口 `0x402F_0000..0x4030_0000` 时，`sos-kernel` 保留 `sepc` 与全部寄存器并将进程挂起为 `ProcState::Faulted`，向 `service-pm` 投递 `sender = 0` 的 `MAGIC_PAGE_FAULT` 消息；`service-pm` 向 `service-mm` 申请 1 页清零 4KiB 物理页映射为 RW 后经 `SYSCALL_FAULT_REPLY(21, FAULT_ACTION_RESUME)` 无损恢复；进程退出或受监督服务崩溃重生时，所有动态扩容栈页随 `service-mm::CMD_RECLAIM` 自动归还统一页帧池。
+- **两阶段无竞态启动、按进程 PIE ASLR 与预承诺准入（ADR-T7）**：装载运行期 4KiB PIE ELF 时，`service-pm` 先从 `AslrRng` 抽取 `0x4400_0000..0x4FE0_0000` 内的 4KiB 对齐随机装载基址（无硬件 TRNG 时显式标记 `EntropyQuality::DegradedNoEntropy`），调用 `process_create(0, 0, entry_va)` 创建处于 `Suspended` 装配态的空地址空间进程，并通过 `MM::CMD_MM_COMMIT(COMMIT_OP_SET, pid, 14)` 预先锁定 K2 弹性栈懒加载物理承诺页（配额不足立即拒绝准入并回滚）；完成全部 4KiB W^X 页重定位映射、流式管道绑定、注意力权重设置与 `watch` 注册后，再调用 `process_start(pid, entry_va, STACK_TOP_VA)` 原子切换至 `Ready`。若任一装配或预承诺步骤失败，`service-pm` 调用 `MM::CMD_RECLAIM` 回收已映射页与承诺配额，并经 `process_abort(pid)`（`SYSCALL_PROCESS_ABORT`）静默释放进程槽位。
+- **K2 弹性用户栈按需物化（微内核零分配上调 + 零无担保 Overcommit）**：全部运行期 4KiB PIE 初始映射顶部 2 页 RW 栈（`0x402F_E000..0x4030_0000`，8 KiB）并持有 14 页未物化弹性栈物理承诺。当栈访问落入未映射弹性窗口 `0x402F_0000..0x4030_0000` 时，`sos-kernel` 保留 `sepc` 与全部寄存器并将进程挂起为 `ProcState::Faulted`，向 `service-pm` 投递 `sender = 0` 的 `MAGIC_PAGE_FAULT` 消息；`service-pm` 以 `ALLOC_PAGE_CONSUME_COMMIT` 标志向 `service-mm` 申请 1 页清零 4KiB 物理页（同时从该进程 `committed_reserve` 扣减 1 页，保持全工作区总承诺页 `occupied + reserved` 恒定不变），映射为 RW 后经 `SYSCALL_FAULT_REPLY(21, FAULT_ACTION_RESUME)` 无损恢复；进程退出或受监督服务崩溃重生时，所有已物化页与剩余承诺配额随 `service-mm::CMD_RECLAIM` 一并归还。
 - **硬件异常遏制、前台精准 `Ctrl-C` 中断与自动回收**：若进程尝试改写自身 `RX` 代码页或下溢触碰 Guard Page（`0x402E_F000`），微内核不触发上调，立即销毁故障进程并通知 `service-pm`（用户进程自动回收槽位，受监督系统服务触发确定性原槽自愈重启）。运行前台任务或管道期间按下 `Ctrl-C` (`0x03`) 时，`service-pm` 仅精准中止前台进程/管道组并以退出码 `130` 恢复 Shell（后台 `&` 作业不受干扰，Shell 自动发射 `\x1b[?25h\x1b[?1049l\x1b[0m` 恢复光标与主屏）。
 
 ### Shell 脚本与 Workspace 初始化
@@ -74,7 +74,7 @@ RUSTFLAGS="-C panic=abort -C opt-level=s" \
 2. **VS 态页表原语与硬件隔离层（`sos-kernel::mmu`）**
    同时支持服务大块零拷贝数据面所需的 2MiB 大页原语（`map_block` / `unmap_block`）与全系统服务/应用细粒度隔离所需的 **4KiB L0 页表原语**（`map_page` / `unmap_page`，`L0_POOL_CAP = 192`）。内核在系统调用入口校验 `kernel_caps`、强制 `!(W && X)`、保护共享缓存区只读，并永久禁止将 QEMU 16550 UART `0x1000_0000` 以 `U=1` 映射给任何用户进程。
 3. **VU 态统一 4 KiB 页帧 / 2 MiB 块分配策略与监督编排层（`service-mm` + `service-pm` + `crates/mem`）**
-   - **`service-mm`（PID 2，4 KiB W^X PIE，持 `KCAP_MAP | KCAP_MINT_GRANT`）**：实现覆盖 `0x8520_0000..0x8900_0000` 的**统一 4 KiB 页帧与 2 MiB 区块分配器**（默认 `32 MiB` 配额下管理 `15 × 2 MiB = 30 MiB`，在线 `ws grow` 至 `64 MiB` 时无损扩展至 `31 × 2 MiB = 62 MiB / 15,872 × 4 KiB` 页）。完全空闲的 2 MiB 帧按需用作整块零拷贝数据面（`CMD_ALLOC` / `CMD_MAP`）或切分为 512 × 4 KiB 清零页（`CMD_ALLOC_PAGE` / `CMD_FREE_PAGE`）；一旦某帧内 512 个 4 KiB 页全部归还，该帧立即自动恢复为完整可用的 2 MiB 大块（**零永久 Slab 碎片**）。同时提供任意进程可读的 `CMD_MEM_INFO(10)`（供 `/bin/free` 实时展示）以及协同在线缩容门禁 `CMD_MM_SHRINK(11)`（校验高段待收缩帧 100% 空闲后原子锁止，拒绝一切在用帧缩容）。
+   - **`service-mm`（PID 2，4 KiB W^X PIE，持 `KCAP_MAP | KCAP_MINT_GRANT`）**：实现覆盖 `0x8520_0000..0x8900_0000` 的**统一 4 KiB 页帧、2 MiB 区块分配器与 ADR-T7 显式物理内存承诺账本**（默认 `32 MiB` 配额下管理 `15 × 2 MiB = 30 MiB / 7,680 × 4 KiB` 页，在线 `ws grow` 至 `64 MiB` 时无损扩展至 `31 × 2 MiB = 62 MiB / 15,872 × 4 KiB` 页）。完全空闲的 2 MiB 帧按需用作整块零拷贝数据面（`CMD_ALLOC` / `CMD_MAP`）或切分为 512 × 4 KiB 清零页（`CMD_ALLOC_PAGE` / `CMD_FREE_PAGE`）；一旦某帧内 512 个 4 KiB 页全部归还，该帧立即自动恢复为完整可用的 2 MiB 大块（**零永久 Slab 碎片**）。通过 `CMD_MM_COMMIT(12)`（`COMMIT_OP_SET/ADD/SUB/QUERY`，单进程上限 `MAX_PROC_COMMIT_PAGES = 512`）维护每进程未物化物理页承诺 `committed_reserve[pid]`，在 2 MiB 块分配、4 KiB 页分配、显式预承诺与在线缩容 `CMD_MM_SHRINK(11)` 全路径强制校验 `occupied_pages + reserved_pages <= capacity_pages`（超额立即返回 `Error::NoSpace`，杜绝无交换区环境下的匿名可写 Overcommit 崩溃），并通过 `CMD_MEM_INFO(10)` 向 `/bin/free [-c]` 实时暴露 `(reserved_pages, committed_pages, capacity_pages)`。
    - **`service-pm`（PID 1，4 KiB W^X PIE，持 `KCAP_PROC | KCAP_MAP | KCAP_DEV_MAP | KCAP_MINT_GRANT`）**：作为特权进程/设备/Workspace 变更原语与常驻服务监督树（`PID 3..=8`）的唯一用户态编排者。
    - **`crates/mem`**：为服务内部堆提供带外 `Page` 描述符与分级（Size-Class）分配器，杜绝块头越界写破坏堆元数据。
 

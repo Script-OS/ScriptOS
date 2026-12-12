@@ -22,6 +22,7 @@ pub const fn clean() -> bool {
 #[path = "bin/store/history.rs"]
 mod store_history;
 pub mod ansi_fb;
+pub mod aslr;
 pub mod cap_policy;
 pub mod chan_frame;
 pub mod cordis;
@@ -100,6 +101,9 @@ pub mod pm_protocol {
     pub const CMD_DEV_LIST: u8 = 0x1E;
     pub const DEV_LIST_OP_SUMMARY: u8 = 0;
     pub const DEV_LIST_OP_ENTRY: u8 = 1;
+    /// pm 命令：查询进程 PIE ASLR 虚拟装载基址、弹性栈预留与显式物理承诺快照（ADR-T7；仅限封存 `/bin/ps`、`/bin/caps` 或活跃 Shell 会话）。
+    /// 请求：`[0]=0x1F, [4..8]=pid u32 LE`。
+    pub const CMD_PROC_MAPS: u8 = 0x1F;
     /// PM -> 受监督服务（`3..=8`）内部硬件护栏页故障触发指令（仅接受 `sender == PM_PID`）。
     pub const CMD_INJECT_FAULT: u8 = 0xFE;
 
@@ -354,6 +358,70 @@ pub mod pm_protocol {
         Ok((shared::dev_info::DevEntryInfo::unpack(w0, w1), payload[24]))
     }
 
+    /// ADR-T7 单进程 Sv39 虚拟装载布局与显式物理页承诺快照（32B IPC 紧凑编解码，供 `ps maps` 查询）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct ProcMapInfo {
+        pub pie_base: usize,
+        pub mapped_pages: u16,
+        pub reserved_pages: u16,
+        pub stack_grows: u16,
+        pub tag: u32,
+        pub entropy: u8,
+        pub is_pie: bool,
+    }
+
+    pub fn encode_proc_maps_reply(
+        payload: &mut [u8; 32],
+        status: shared::Error,
+        info: Option<&ProcMapInfo>,
+    ) {
+        *payload = [0u8; 32];
+        payload[0] = CMD_PROC_MAPS;
+        payload[1] = status as u8;
+        if let Some(m) = info {
+            payload[2] = m.entropy;
+            payload[3] = u8::from(m.is_pie);
+            payload[4..8].copy_from_slice(&m.tag.to_le_bytes());
+            payload[8..16].copy_from_slice(&(m.pie_base as u64).to_le_bytes());
+            payload[16..18].copy_from_slice(&m.mapped_pages.to_le_bytes());
+            payload[18..20].copy_from_slice(&m.reserved_pages.to_le_bytes());
+            payload[20..22].copy_from_slice(&m.stack_grows.to_le_bytes());
+        }
+    }
+
+    pub fn decode_proc_maps_reply(payload: &[u8; 32]) -> Result<ProcMapInfo, shared::Error> {
+        if payload[0] != CMD_PROC_MAPS {
+            return Err(shared::Error::InvalidArg);
+        }
+        let code = payload[1] as usize;
+        if code > shared::Error::BrokenPipe as usize {
+            return Err(shared::Error::InvalidArg);
+        }
+        let status = shared::error_from_code(code);
+        if status != shared::Error::Success {
+            return Err(status);
+        }
+        let pie_base = u64::from_le_bytes([
+            payload[8],
+            payload[9],
+            payload[10],
+            payload[11],
+            payload[12],
+            payload[13],
+            payload[14],
+            payload[15],
+        ]) as usize;
+        Ok(ProcMapInfo {
+            pie_base,
+            mapped_pages: u16::from_le_bytes([payload[16], payload[17]]),
+            reserved_pages: u16::from_le_bytes([payload[18], payload[19]]),
+            stack_grows: u16::from_le_bytes([payload[20], payload[21]]),
+            tag: u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]),
+            entropy: payload[2],
+            is_pie: payload[3] != 0,
+        })
+    }
+
     #[cfg(test)]
     mod proc_stats_tests {
         use super::*;
@@ -435,6 +503,29 @@ pub mod pm_protocol {
             encode_dev_list_entry_reply(&mut payload, shared::Error::CapDenied, None);
             assert_eq!(decode_dev_list_entry_reply(&payload), Err(shared::Error::CapDenied));
         }
+
+        #[test]
+        fn proc_maps_reply_roundtrips_all_fields_and_errors() {
+            let mut payload = [0xEEu8; 32];
+            let m = ProcMapInfo {
+                pie_base: 0x48c8_0000,
+                mapped_pages: 17,
+                reserved_pages: 13,
+                stack_grows: 1,
+                tag: u32::from_le_bytes(*b"shel"),
+                entropy: crate::aslr::EntropyQuality::DegradedNoEntropy as u8,
+                is_pie: true,
+            };
+            encode_proc_maps_reply(&mut payload, shared::Error::Success, Some(&m));
+            assert_eq!(payload[0], CMD_PROC_MAPS);
+            assert_eq!(decode_proc_maps_reply(&payload), Ok(m));
+
+            encode_proc_maps_reply(&mut payload, shared::Error::CapDenied, None);
+            assert_eq!(decode_proc_maps_reply(&payload), Err(shared::Error::CapDenied));
+
+            payload[0] = 0;
+            assert_eq!(decode_proc_maps_reply(&payload), Err(shared::Error::InvalidArg));
+        }
     }
 }
 
@@ -502,10 +593,13 @@ pub mod mm_protocol {
     pub const CMD_RECLAIM: u8 = 5;
     pub const CMD_SHUTDOWN: u8 = 6;
     /// 分配单个已清零 4KiB 物理页：
-    /// 请求：`payload[4..8]=target_pid u32 LE`、`payload[8..16]=target_va u64 LE`、
-    /// `payload[16..24]=caller_scratch_va u64 LE`（非 0 时将该页 RW 映射至调用者的 `caller_scratch_va` 以便填页）。
+    /// 请求：`payload[1]=flags (ALLOC_PAGE_CONSUME_COMMIT)`、`payload[4..8]=target_pid u32 LE`、
+    /// `payload[8..16]=target_va u64 LE`、`payload[16..24]=caller_scratch_va u64 LE`
+    /// （非 0 时将该页 RW 映射至调用者的 `caller_scratch_va` 以便填页）。
     /// 回复：`payload[0]=7`、`payload[4..8]=err u32`、`payload[8..16]=target_va u64`、`payload[16..24]=page_gpa u64`。
     pub const CMD_ALLOC_PAGE: u8 = 7;
+    /// `CMD_ALLOC_PAGE` 标志：优先从 `target_pid` 已承诺的未物化页配额（`committed_reserve`）扣减物化（用于 K2 弹性栈按需缺页）。
+    pub const ALLOC_PAGE_CONSUME_COMMIT: u8 = 1 << 0;
     /// 释放单个 4KiB 物理页（按 `page_gpa`）：
     /// 请求：`payload[4..12]=page_gpa u64 LE`。
     /// 回复：`payload[0]=8`、`payload[4..8]=err u32`。
@@ -515,15 +609,33 @@ pub mod mm_protocol {
     pub const CMD_MM_STATS: u8 = 9;
     /// 查询内存池详细遥测（只读，任意调用方可读）：
     /// 回复 32 字节紧凑编码（见 [`MemInfo`] 与 [`encode_mem_info_reply`] / [`decode_mem_info_reply`]）：
-    /// `[0]=CMD_MEM_INFO`、`[1]=status as u8`、`[4..8]=block_total`、`[8..12]=block_used`、
-    /// `[12..16]=page_total`、`[16..20]=page_used`、`[20..24]=block_bytes_kib (2048)`、
-    /// `[24..28]=page_bytes_kib (4)`。
+    /// `[0]=CMD_MEM_INFO`、`[1]=status as u8`、`[2..4]=reserved_pages u16 LE`、`[4..8]=block_total`、
+    /// `[8..12]=block_used`、`[12..16]=page_total`、`[16..20]=page_used`、`[20..24]=block_bytes_kib (2048)`、
+    /// `[24..28]=page_bytes_kib (4)`、`[28..30]=committed_pages u16 LE`、`[30..32]=capacity_pages u16 LE`。
     pub const CMD_MEM_INFO: u8 = 10;
-    /// 协同在线缩容（仅限 `PM_PID`）：校验当前活动尾部 `units` 个 2MiB 帧完全空闲（无 2MiB 块、无 4KiB 页）并下线。
+    /// 协同在线缩容（仅限 `PM_PID`）：校验当前活动尾部 `units` 个 2MiB 帧完全空闲且缩容后仍能兑现全部已承诺页。
     /// 请求：`[4..8] = units u32 LE`；回复：`[0]=11, [4..8]=err u32 LE, [8..16]=active_frames u64 LE`。
     pub const CMD_MM_SHRINK: u8 = 11;
+    /// ADR-T7 显式物理内存承诺账本操作（拒绝无担保匿名可写 Overcommit）：
+    /// 请求：`[0]=12, [1]=op (COMMIT_OP_*), [4..8]=target_pid u32 LE, [8..12]=pages u32 LE`；
+    /// 回复：`[0]=12, [4..8]=err u32 LE, [8..16]=proc_reserved u64 LE, [16..24]= (committed_total | (capacity_total << 32)) u64 LE`。
+    pub const CMD_MM_COMMIT: u8 = 12;
+    /// 将目标进程未物化承诺页设为指定值（仅限 `PM_PID` 进程准入期调用）。
+    pub const COMMIT_OP_SET: u8 = 0;
+    /// 为自身（或 `PM_PID` 代为）追加未物化匿名可写页承诺（超出工作区空闲物理页时立即返回 `Error::NoSpace`）。
+    pub const COMMIT_OP_ADD: u8 = 1;
+    /// 释放自身（或 `PM_PID` 代为）尚未物化的承诺页配额。
+    pub const COMMIT_OP_SUB: u8 = 2;
+    /// 只读查询目标进程未物化承诺页与全工作区 `(committed_total, capacity_total)`。
+    pub const COMMIT_OP_QUERY: u8 = 3;
+    /// 单进程允许显式预承诺的最大未物化 4KiB 页数（`512 页 = 2 MiB`）。
+    pub const MAX_PROC_COMMIT_PAGES: usize = 512;
+    /// K2 弹性用户栈虚拟预留总页数（`64 KiB = 16 × 4 KiB`）与启动准入期需预承诺的懒加载页数（`16 - 2 = 14 页 = 56 KiB`）。
+    pub const ELASTIC_STACK_MAX_PAGES: usize = 16;
+    pub const ELASTIC_STACK_RESERVE_PAGES: usize =
+        ELASTIC_STACK_MAX_PAGES - crate::elf::INITIAL_STACK_PAGES;
 
-    /// `service-mm` 只读内存池遥测快照（供 `/bin/free` 等工具查询）。
+    /// `service-mm` 只读内存池与 ADR-T7 物理承诺遥测快照（供 `/bin/free` 等工具查询）。
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub struct MemInfo {
         pub block_total: u32,
@@ -532,6 +644,9 @@ pub mod mm_protocol {
         pub page_used: u32,
         pub block_bytes_kib: u32,
         pub page_bytes_kib: u32,
+        pub reserved_pages: u16,
+        pub committed_pages: u16,
+        pub capacity_pages: u16,
     }
 
     pub fn encode_mem_info_reply(
@@ -543,12 +658,15 @@ pub mod mm_protocol {
         payload[0] = CMD_MEM_INFO;
         payload[1] = status as u8;
         if let Some(m) = info {
+            payload[2..4].copy_from_slice(&m.reserved_pages.to_le_bytes());
             payload[4..8].copy_from_slice(&m.block_total.to_le_bytes());
             payload[8..12].copy_from_slice(&m.block_used.to_le_bytes());
             payload[12..16].copy_from_slice(&m.page_total.to_le_bytes());
             payload[16..20].copy_from_slice(&m.page_used.to_le_bytes());
             payload[20..24].copy_from_slice(&m.block_bytes_kib.to_le_bytes());
             payload[24..28].copy_from_slice(&m.page_bytes_kib.to_le_bytes());
+            payload[28..30].copy_from_slice(&m.committed_pages.to_le_bytes());
+            payload[30..32].copy_from_slice(&m.capacity_pages.to_le_bytes());
         }
     }
 
@@ -571,6 +689,9 @@ pub mod mm_protocol {
             page_used: u32::from_le_bytes([payload[16], payload[17], payload[18], payload[19]]),
             block_bytes_kib: u32::from_le_bytes([payload[20], payload[21], payload[22], payload[23]]),
             page_bytes_kib: u32::from_le_bytes([payload[24], payload[25], payload[26], payload[27]]),
+            reserved_pages: u16::from_le_bytes([payload[2], payload[3]]),
+            committed_pages: u16::from_le_bytes([payload[28], payload[29]]),
+            capacity_pages: u16::from_le_bytes([payload[30], payload[31]]),
         })
     }
 
@@ -588,6 +709,9 @@ pub mod mm_protocol {
                 page_used: 42,
                 block_bytes_kib: 2048,
                 page_bytes_kib: 4,
+                reserved_pages: 98,
+                committed_pages: 2188,
+                capacity_pages: 7680,
             };
             encode_mem_info_reply(&mut payload, shared::Error::Success, Some(&m));
             assert_eq!(payload[0], CMD_MEM_INFO);

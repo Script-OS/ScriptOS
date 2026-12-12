@@ -21,9 +21,10 @@ use shared::{Error, Message, PAGE_PERM_R};
 use sos_services::blk_protocol::BLK_PID;
 use sos_services::console::{klog, klog_dec, klog_hex, putdec, putstr};
 use sos_services::mm_protocol::{
-    encode_mem_info_reply, MemInfo, BLOCK_VA, CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE,
-    CMD_MAP, CMD_MEM_INFO, CMD_MM_SHRINK, CMD_MM_STATS, CMD_RECLAIM, CMD_SHUTDOWN, PAGE_SIZE,
-    PERM_RW,
+    encode_mem_info_reply, MemInfo, ALLOC_PAGE_CONSUME_COMMIT, BLOCK_VA, CMD_ALLOC,
+    CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_MAP, CMD_MEM_INFO, CMD_MM_COMMIT, CMD_MM_SHRINK,
+    CMD_MM_STATS, CMD_RECLAIM, CMD_SHUTDOWN, COMMIT_OP_ADD, COMMIT_OP_QUERY, COMMIT_OP_SET,
+    COMMIT_OP_SUB, MAX_PROC_COMMIT_PAGES, PAGE_SIZE, PERM_RW,
 };
 use sos_services::net_protocol::NET_PID;
 use sos_services::pm_protocol::{MM_PID, PM_PID};
@@ -90,6 +91,9 @@ impl FrameMeta {
 struct FramePool {
     active_frames: usize,
     boot_pages: usize,
+    /// ADR-T7 每进程已承诺但尚未物化的匿名可写 4KiB 页配额（如 K2 64KiB 弹性栈懒加载余量或运行堆预留），
+    /// 严格满足 `occupied_pages + sum(committed_reserve) <= active_frames * PAGES_PER_FRAME`（零无担保 Overcommit）。
+    committed_reserve: [u16; shared::MAX_PROCS],
     frames: [FrameMeta; MAX_FRAMES],
 }
 
@@ -98,8 +102,46 @@ impl FramePool {
         Self {
             active_frames: BASE_FRAMES,
             boot_pages: 0,
+            committed_reserve: [0; shared::MAX_PROCS],
             frames: [FrameMeta::EMPTY; MAX_FRAMES],
         }
+    }
+
+    #[inline]
+    fn capacity_pages(&self, active: usize) -> usize {
+        active * PAGES_PER_FRAME
+    }
+
+    fn occupied_pages(&self, active: usize) -> usize {
+        let mut used = 0usize;
+        for f in 0..active {
+            let fr = &self.frames[f];
+            if fr.block_owner != BLOCK_FREE {
+                used += PAGES_PER_FRAME;
+            } else {
+                used += fr.used_pages as usize;
+            }
+        }
+        used
+    }
+
+    fn reserved_pages(&self) -> usize {
+        let mut total = 0usize;
+        for pid in 1..shared::MAX_PROCS {
+            total += self.committed_reserve[pid] as usize;
+        }
+        total
+    }
+
+    #[inline]
+    fn committed_pages(&self, active: usize) -> usize {
+        self.occupied_pages(active).saturating_add(self.reserved_pages())
+    }
+
+    #[inline]
+    fn avail_commit_pages(&self, active: usize) -> usize {
+        self.capacity_pages(active)
+            .saturating_sub(self.committed_pages(active))
     }
 }
 
@@ -207,6 +249,7 @@ fn dispatch_cmd(sender: usize, msg: &Message) {
         CMD_MM_STATS => handle_mm_stats(sender),
         CMD_MEM_INFO => handle_mem_info(sender),
         CMD_MM_SHRINK => handle_mm_shrink(sender, msg),
+        CMD_MM_COMMIT => handle_mm_commit(sender, msg),
         CMD_SHUTDOWN => {
             if sender != PM_PID {
                 reply(sender, CMD_SHUTDOWN, Error::CapDenied, 0, 0);
@@ -267,10 +310,16 @@ fn handle_alloc(sender: usize, msg: &Message) {
     let active = refresh_active_frames();
     let idx = unsafe {
         let pool = &*POOL.0.get();
-        (1..active).find(|&f| pool.frames[f].block_owner == BLOCK_FREE && pool.frames[f].used_pages == 0)
+        if pool.avail_commit_pages(active) < PAGES_PER_FRAME {
+            None
+        } else {
+            (1..active).find(|&f| {
+                pool.frames[f].block_owner == BLOCK_FREE && pool.frames[f].used_pages == 0
+            })
+        }
     };
     let Some(f) = idx else {
-        klog("[service-mm] alloc denied: no free 2MiB frame\n");
+        klog("[service-mm] alloc denied: no uncommitted 2MiB frame\n");
         reply(sender, CMD_ALLOC, Error::NoFreeSlot, 0, 0);
         return;
     };
@@ -389,6 +438,7 @@ fn handle_alloc_page(sender: usize, msg: &Message) {
         reply(sender, CMD_ALLOC_PAGE, Error::CapDenied, 0, 0);
         return;
     }
+    let flags = msg.payload[1];
     let target_pid = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap()) as usize;
     let target_va = u64::from_le_bytes(msg.payload[8..16].try_into().unwrap()) as usize;
     let caller_va = u64::from_le_bytes(msg.payload[16..24].try_into().unwrap()) as usize;
@@ -405,25 +455,38 @@ fn handle_alloc_page(sender: usize, msg: &Message) {
     }
 
     let active = refresh_active_frames();
+    let use_reserved = unsafe {
+        let pool = &*POOL.0.get();
+        (flags & ALLOC_PAGE_CONSUME_COMMIT) != 0 && pool.committed_reserve[target_pid] > 0
+    };
     let found = unsafe {
         let pool = &*POOL.0.get();
-        // 优先从已有活跃 4KiB 页的半满帧分配，凝聚碎片以保留完整 2MiB 帧池。
-        let partial = (0..active).find_map(|f| {
-            let fr = &pool.frames[f];
-            if fr.block_owner == BLOCK_FREE && fr.used_pages > 0 && (fr.used_pages as usize) < PAGES_PER_FRAME {
-                fr.pages
-                    .iter()
-                    .position(|&e| page_owner(e) == PAGE_FREE)
-                    .map(|p| (f, p))
-            } else {
-                None
-            }
-        });
-        partial.or_else(|| {
-            (0..active)
-                .find(|&f| pool.frames[f].block_owner == BLOCK_FREE && pool.frames[f].used_pages == 0)
-                .map(|f| (f, 0))
-        })
+        if !use_reserved && pool.avail_commit_pages(active) < 1 {
+            None
+        } else {
+            // 优先从已有活跃 4KiB 页的半满帧分配，凝聚碎片以保留完整 2MiB 帧池。
+            let partial = (0..active).find_map(|f| {
+                let fr = &pool.frames[f];
+                if fr.block_owner == BLOCK_FREE
+                    && fr.used_pages > 0
+                    && (fr.used_pages as usize) < PAGES_PER_FRAME
+                {
+                    fr.pages
+                        .iter()
+                        .position(|&e| page_owner(e) == PAGE_FREE)
+                        .map(|p| (f, p))
+                } else {
+                    None
+                }
+            });
+            partial.or_else(|| {
+                (0..active)
+                    .find(|&f| {
+                        pool.frames[f].block_owner == BLOCK_FREE && pool.frames[f].used_pages == 0
+                    })
+                    .map(|f| (f, 0))
+            })
+        }
     };
 
     let Some((f, p)) = found else {
@@ -449,9 +512,14 @@ fn handle_alloc_page(sender: usize, msg: &Message) {
     }
 
     unsafe {
-        let fr = &mut (&mut *POOL.0.get()).frames[f];
+        let pool = &mut *POOL.0.get();
+        let fr = &mut pool.frames[f];
         fr.pages[p] = pack_page(target_pid as u8, (target_va >> 12) as u32);
         fr.used_pages = fr.used_pages.saturating_add(1);
+        if use_reserved {
+            pool.committed_reserve[target_pid] =
+                pool.committed_reserve[target_pid].saturating_sub(1);
+        }
     }
     reply(sender, CMD_ALLOC_PAGE, Error::Success, target_va, page_gpa);
 }
@@ -509,17 +577,88 @@ fn handle_mm_shrink(sender: usize, msg: &Message) {
         return;
     }
     let new_active = active - units;
-    let tail_free = unsafe {
+    let can_shrink = unsafe {
         let pool = &*POOL.0.get();
-        (new_active..active)
-            .all(|f| pool.frames[f].block_owner == BLOCK_FREE && pool.frames[f].used_pages == 0)
+        let tail_free = (new_active..active)
+            .all(|f| pool.frames[f].block_owner == BLOCK_FREE && pool.frames[f].used_pages == 0);
+        tail_free && pool.committed_pages(active) <= pool.capacity_pages(new_active)
     };
-    if !tail_free {
+    if !can_shrink {
         reply(sender, CMD_MM_SHRINK, Error::NoSpace, active, 0);
         return;
     }
     unsafe { (&mut *POOL.0.get()).active_frames = new_active };
     reply(sender, CMD_MM_SHRINK, Error::Success, new_active, 0);
+}
+
+fn handle_mm_commit(sender: usize, msg: &Message) {
+    let op = msg.payload[1];
+    let raw_pid = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap()) as usize;
+    let target_pid = if raw_pid == 0 { sender } else { raw_pid };
+    let pages = u32::from_le_bytes(msg.payload[8..12].try_into().unwrap()) as usize;
+    if target_pid == 0 || target_pid >= shared::MAX_PROCS {
+        reply(sender, CMD_MM_COMMIT, Error::InvalidPid, 0, 0);
+        return;
+    }
+    let active = refresh_active_frames();
+    unsafe {
+        let pool = &mut *POOL.0.get();
+        let cur = pool.committed_reserve[target_pid] as usize;
+        let err = match op {
+            COMMIT_OP_QUERY if pages == 0 => Error::Success,
+            COMMIT_OP_SET => {
+                if sender != PM_PID {
+                    Error::CapDenied
+                } else if pages > MAX_PROC_COMMIT_PAGES {
+                    Error::InvalidArg
+                } else if pages > cur && (pages - cur) > pool.avail_commit_pages(active) {
+                    Error::NoSpace
+                } else {
+                    pool.committed_reserve[target_pid] = pages as u16;
+                    Error::Success
+                }
+            }
+            COMMIT_OP_ADD => {
+                if sender != PM_PID && sender != target_pid {
+                    Error::CapDenied
+                } else {
+                    match cur.checked_add(pages) {
+                        Some(next) if next <= MAX_PROC_COMMIT_PAGES => {
+                            if pages > pool.avail_commit_pages(active) {
+                                Error::NoSpace
+                            } else {
+                                pool.committed_reserve[target_pid] = next as u16;
+                                Error::Success
+                            }
+                        }
+                        _ => {
+                            if pages > pool.avail_commit_pages(active) {
+                                Error::NoSpace
+                            } else {
+                                Error::InvalidArg
+                            }
+                        }
+                    }
+                }
+            }
+            COMMIT_OP_SUB => {
+                if sender != PM_PID && sender != target_pid {
+                    Error::CapDenied
+                } else if pages > cur {
+                    Error::InvalidArg
+                } else {
+                    pool.committed_reserve[target_pid] = (cur - pages) as u16;
+                    Error::Success
+                }
+            }
+            _ => Error::InvalidArg,
+        };
+        let proc_res = pool.committed_reserve[target_pid] as usize;
+        let committed = pool.committed_pages(active);
+        let capacity = pool.capacity_pages(active);
+        let packed = (committed & 0xFFFF_FFFF) | ((capacity & 0xFFFF_FFFF) << 32);
+        reply(sender, CMD_MM_COMMIT, err, proc_res, packed);
+    }
 }
 
 fn handle_mm_stats(sender: usize) {
@@ -552,6 +691,9 @@ fn handle_mem_info(sender: usize) {
             }
         }
         let block_total = active.saturating_sub(page_frames) as u32;
+        let reserved_pages = pool.reserved_pages().min(u16::MAX as usize) as u16;
+        let committed_pages = pool.committed_pages(active).min(u16::MAX as usize) as u16;
+        let capacity_pages = pool.capacity_pages(active).min(u16::MAX as usize) as u16;
         MemInfo {
             block_total,
             block_used,
@@ -559,6 +701,9 @@ fn handle_mem_info(sender: usize) {
             page_used,
             block_bytes_kib: (MEGAPAGE / 1024) as u32,
             page_bytes_kib: (PAGE_SIZE / 1024) as u32,
+            reserved_pages,
+            committed_pages,
+            capacity_pages,
         }
     };
     let rep = unsafe { &mut *REPLY.0.get() };
@@ -584,6 +729,7 @@ fn handle_reclaim(sender: usize, msg: &Message) {
 
     unsafe {
         let pool = &mut *POOL.0.get();
+        pool.committed_reserve[pid] = 0;
         for f in 0..active {
             let fr = &mut pool.frames[f];
             if fr.block_owner == target {

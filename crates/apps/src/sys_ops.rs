@@ -48,18 +48,24 @@ use sos_services::chan_frame::{
     encode_frame, frame_count, FrameAssembler, FrameError, CHAN_FRAME_MAGIC, CHAN_FRAME_MAX,
     MSG_ADVERTISE, MSG_DELTA, MSG_WANT,
 };
+use sos_services::aslr::{EntropyQuality, PIE_ASLR_MAX_VA, PIE_ASLR_MIN_VA};
 use sos_services::console::{putdec, puthex, puthex32, puthex8, putstr};
-use sos_services::mm_protocol::{decode_mem_info_reply, CMD_MEM_INFO, PERM_RW};
+use sos_services::elf::PIE_DEFAULT_BASE;
+use sos_services::mm_protocol::{
+    decode_mem_info_reply, CMD_MEM_INFO, CMD_MM_COMMIT, COMMIT_OP_ADD, COMMIT_OP_QUERY,
+    COMMIT_OP_SET, COMMIT_OP_SUB, PERM_RW,
+};
 use sos_services::net_protocol::{
     CHANNEL_VIRTIO, CMD_RECV as NET_CMD_RECV, CMD_SEND as NET_CMD_SEND,
     CMD_SWITCH as NET_CMD_SWITCH, ERR_SUCCESS as NET_ERR_SUCCESS, NET_PID,
 };
 use sos_services::package_image::ActiveSelection;
 use sos_services::pm_protocol::{
-    decode_dev_list_entry_reply, decode_dev_list_summary_reply, decode_proc_stats_reply,
-    ProcStats, CMD_CHECK_HANDLE, CMD_DEV_LIST, CMD_KILL_JOB, CMD_PROC_STATS, CMD_SUPERVISE_FAULT,
-    CMD_SYSTEM_SHUTDOWN, CMD_WS_OP, DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID,
-    KILL_TARGET_JOB, KILL_TARGET_PID, MM_PID, PM_PID,
+    decode_dev_list_entry_reply, decode_dev_list_summary_reply, decode_proc_maps_reply,
+    decode_proc_stats_reply, ProcMapInfo, ProcStats, CMD_CHECK_HANDLE, CMD_DEV_LIST,
+    CMD_KILL_JOB, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN,
+    CMD_WS_OP, DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID, KILL_TARGET_JOB, KILL_TARGET_PID,
+    MM_PID, PM_PID,
 };
 use sos_services::reg_protocol::CMD_QUERY_SCHEMA;
 use sos_services::schema::{decode_query_reply, encode_query_req, OpcodeSpec, DRIVER_CONTRACTS};
@@ -2062,6 +2068,132 @@ fn show_proc_stats() -> u32 {
     }
 }
 
+fn query_proc_maps(pid: usize) -> Result<ProcMapInfo, Error> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_PROC_MAPS;
+    msg.payload[4..8].copy_from_slice(&(pid as u32).to_le_bytes());
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        return Err(serr);
+    }
+    let reply = client::wait_reply(PM_PID, CMD_PROC_MAPS);
+    decode_proc_maps_reply(&reply.payload)
+}
+
+fn map_tag_name(pid: usize, tag: u32) -> &'static str {
+    match pid {
+        1 => "service-pm",
+        2 => "service-mm",
+        3 => "service-ipc-reg",
+        4 => "service-store",
+        5 => "service-blk",
+        6 => "service-vfs",
+        7 => "service-assembler",
+        8 => "service-net",
+        _ => {
+            for app in BIN_APPS {
+                if app.tag == tag {
+                    return app.name;
+                }
+            }
+            if tag == 0x7761_736D {
+                "service-exec"
+            } else {
+                "app"
+            }
+        }
+    }
+}
+
+fn print_proc_maps_row(pid: usize, m: &ProcMapInfo) {
+    out_pad_u64_unit(pid as u64, "", 5);
+    out_pad_str(map_tag_name(pid, m.tag), 19);
+    if m.is_pie && m.pie_base != 0 {
+        let mut hb = [0u8; 10];
+        hb[0] = b'0';
+        hb[1] = b'x';
+        for i in 0..8 {
+            let nib = ((m.pie_base >> ((7 - i) * 4)) & 0xF) as u8;
+            hb[2 + i] = if nib < 10 { b'0' + nib } else { b'a' + nib - 10 };
+        }
+        out_bytes(&hb);
+        out_str("  ");
+    } else {
+        out_pad_str("0x40000000", 12);
+    }
+    out_str("0x402f0000..0x40300000  ");
+    out_u64(m.mapped_pages as u64);
+    out_str("+");
+    out_u64(m.reserved_pages as u64);
+    out_str("p");
+    let used_cols = digits_u64(m.mapped_pages as u64) + 1 + digits_u64(m.reserved_pages as u64) + 1;
+    if used_cols < 9 {
+        for _ in used_cols..9 {
+            out_str(" ");
+        }
+    } else {
+        out_str(" ");
+    }
+    out_str(EntropyQuality::from_code(m.entropy).label());
+    out_str("\n");
+}
+
+fn digits_u64(mut v: u64) -> usize {
+    let mut d = 1usize;
+    while v >= 10 {
+        v /= 10;
+        d += 1;
+    }
+    d
+}
+
+fn show_proc_maps() -> u32 {
+    if let Some(pid_arg) = arg_str(1) {
+        let Some(pid) = parse_pid(pid_arg).filter(|&p| p > 0 && p < shared::MAX_PROCS) else {
+            putstr("ps maps ");
+            putstr(pid_arg);
+            putstr(" -> InvalidArg\n");
+            return 1;
+        };
+        match query_proc_maps(pid) {
+            Ok(m) => {
+                out_str("PID  NAME               PIE_BASE    STACK_VA                MAP+RSV  ENTROPY\n");
+                print_proc_maps_row(pid, &m);
+                out_str("ps maps -> ok\n");
+                0
+            }
+            Err(err) => {
+                putstr("ps maps ");
+                putdec(pid);
+                putstr(" -> ");
+                putstr(pm_err_name(err));
+                putstr("\n");
+                1
+            }
+        }
+    } else {
+        out_str("PID  NAME               PIE_BASE    STACK_VA                MAP+RSV  ENTROPY\n");
+        let mut count = 0usize;
+        let mut runtime_entropy = EntropyQuality::DegradedNoEntropy;
+        for pid in 1..shared::MAX_PROCS {
+            if let Ok(m) = query_proc_maps(pid) {
+                if pid > 2 && m.entropy != 0 {
+                    runtime_entropy = EntropyQuality::from_code(m.entropy);
+                }
+                print_proc_maps_row(pid, &m);
+                count += 1;
+            }
+        }
+        out_str("ps maps -> ok (");
+        out_u64(count as u64);
+        out_str(" procs, arena=0x44000000..0x4fe00000, entropy=");
+        out_str(runtime_entropy.label());
+        out_str(")\n");
+        0
+    }
+}
+
 pub fn ps() -> u32 {
     if let Some(sub) = arg_str(0) {
         if is_help_flag(sub) {
@@ -2073,6 +2205,9 @@ pub fn ps() -> u32 {
         }
         if matches!(sub, "stats" | "-s") {
             return show_proc_stats();
+        }
+        if matches!(sub, "maps" | "-m") {
+            return show_proc_maps();
         }
         putstr(PS_HELP);
         return 1;
@@ -2963,6 +3098,7 @@ pub fn caps() -> u32 {
             }
             "revoke-safe" => return revoke_safe(),
             "check-handle" => return check_handle_semantics(),
+            "check-commit" => return check_commit_and_aslr(),
             "supervise-fault" => return caps_supervise_fault(),
             "probe-stack-grow" => {
                 if stack_grow_recurse(6) {
@@ -4581,18 +4717,116 @@ pub fn which() -> u32 {
     status
 }
 
+fn mm_commit_call(op: u8, target_pid: usize, pages: u32) -> (Error, u64, u32, u32) {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_MM_COMMIT;
+    msg.payload[1] = op;
+    msg.payload[4..8].copy_from_slice(&(target_pid as u32).to_le_bytes());
+    msg.payload[8..12].copy_from_slice(&pages.to_le_bytes());
+    let serr = syscall::ipc_send(MM_PID, msg);
+    if serr != Error::Success {
+        return (serr, 0, 0, 0);
+    }
+    let reply = client::wait_reply(MM_PID, CMD_MM_COMMIT);
+    let err = shared::error_from_code(client::vu32(&reply, 4) as usize);
+    let proc_res = client::vu64(&reply, 8);
+    let packed = client::vu64(&reply, 16);
+    (
+        err,
+        proc_res,
+        (packed & 0xFFFF_FFFF) as u32,
+        (packed >> 32) as u32,
+    )
+}
+
+/// ADR-T7 对抗自检：验证按进程 4KiB PIE 随机装载、`DegradedNoEntropy` 状态以及 `service-mm` 零无担保 Overcommit 账本。
+fn check_commit_and_aslr() -> u32 {
+    let Ok(pm_map) = query_proc_maps(PM_PID) else {
+        putstr("caps: check-commit query_proc_maps(PM) failed\n");
+        return 1;
+    };
+    let Ok(blk_map) = query_proc_maps(BLK_PID) else {
+        putstr("caps: check-commit query_proc_maps(BLK) failed\n");
+        return 1;
+    };
+    let Ok(net_map) = query_proc_maps(NET_PID) else {
+        putstr("caps: check-commit query_proc_maps(NET) failed\n");
+        return 1;
+    };
+    if pm_map.pie_base != PIE_DEFAULT_BASE
+        || EntropyQuality::from_code(pm_map.entropy) != EntropyQuality::FixedBoot
+    {
+        putstr("caps: check-commit unexpected root PM boot base\n");
+        return 1;
+    }
+    let in_arena = |b: usize| (PIE_ASLR_MIN_VA..PIE_ASLR_MAX_VA).contains(&b) && b % 4096 == 0;
+    if !in_arena(blk_map.pie_base)
+        || !in_arena(net_map.pie_base)
+        || blk_map.pie_base == net_map.pie_base
+    {
+        putstr("caps: check-commit PIE ASLR arena/distinct check failed\n");
+        return 1;
+    }
+    let entropy = EntropyQuality::from_code(blk_map.entropy);
+    if !matches!(
+        entropy,
+        EntropyQuality::DegradedNoEntropy | EntropyQuality::HardwareSeeded
+    ) {
+        putstr("caps: check-commit invalid runtime entropy state\n");
+        return 1;
+    }
+
+    // 校验显式物理承诺账本：
+    // 1) 非 PM_PID 伪造 COMMIT_OP_SET 必须被拒绝为 CapDenied；
+    // 2) 超出工作区物理页容量的无担保匿名可写承诺必须被拒绝为 NoSpace 且零污染当前保留额；
+    // 3) 合法 COMMIT_OP_ADD(+8) 与 COMMIT_OP_SUB(-8) 必须精确推进并归还全局承诺额。
+    let (qerr, base_res, base_comm, cap_pages) = mm_commit_call(COMMIT_OP_QUERY, 0, 0);
+    if qerr != Error::Success || cap_pages == 0 || base_comm > cap_pages {
+        putstr("caps: check-commit baseline COMMIT_OP_QUERY failed\n");
+        return 1;
+    }
+    let (set_err, _, _, _) = mm_commit_call(COMMIT_OP_SET, 0, 4);
+    if set_err != Error::CapDenied {
+        putstr("caps: check-commit unprivileged COMMIT_OP_SET was not CapDenied\n");
+        return 1;
+    }
+    let (over_err, res_after_over, comm_after_over, _) =
+        mm_commit_call(COMMIT_OP_ADD, 0, cap_pages.saturating_add(64));
+    if over_err != Error::NoSpace || res_after_over != base_res || comm_after_over != base_comm {
+        putstr("caps: check-commit overcommit was not rejected with NoSpace\n");
+        return 1;
+    }
+    let (add_err, res_added, comm_added, _) = mm_commit_call(COMMIT_OP_ADD, 0, 8);
+    if add_err != Error::Success || res_added != base_res + 8 || comm_added != base_comm + 8 {
+        putstr("caps: check-commit COMMIT_OP_ADD(+8) accounting mismatch\n");
+        return 1;
+    }
+    let (sub_err, res_restored, comm_restored, _) = mm_commit_call(COMMIT_OP_SUB, 0, 8);
+    if sub_err != Error::Success || res_restored != base_res || comm_restored != base_comm {
+        putstr("caps: check-commit COMMIT_OP_SUB(-8) accounting mismatch\n");
+        return 1;
+    }
+
+    putstr("caps: adr-t7 verified (aslr=");
+    putstr(entropy.label());
+    putstr(", distinct-bases=ok, overcommit=NoSpace, commit-ledger=ok)\n");
+    0
+}
+
 pub fn free() -> u32 {
-    match (arg_str(0), arg_str(1)) {
-        (None, None) => {}
+    let show_commit = match (arg_str(0), arg_str(1)) {
+        (None, None) => false,
+        (Some("-c" | "--commit"), None) => true,
         (Some(s), None) if is_help_opt(s) => {
             out_str(FREE_HELP);
             return 0;
         }
         _ => {
-            putstr("free: usage: free [-h|--help]\n");
+            putstr("free: usage: free [-c|--commit] [-h|--help]\n");
             return 1;
         }
-    }
+    };
 
     let msg = client::send_msg_mut();
     *msg = Message::new();
@@ -4634,6 +4868,19 @@ pub fn free() -> u32 {
     out_str("/");
     out_u64(sum.page_total as u64);
     out_str(" pages\n");
+
+    if show_commit {
+        out_pad_str("commit (4K)", 14);
+        out_pad_u64_unit(sum.capacity_kib, " KiB", 11);
+        out_pad_u64_unit(sum.committed_kib, " KiB", 11);
+        out_pad_u64_unit(sum.avail_commit_kib, " KiB", 11);
+        out_u64(sum.committed_pages as u64);
+        out_str("/");
+        out_u64(sum.capacity_pages as u64);
+        out_str(" pages (rsv=");
+        out_u64(sum.reserved_pages as u64);
+        out_str("p, no-overcommit)\n");
+    }
 
     out_pad_str("ws quota", 14);
     out_pad_u64_unit(quota_mib, " MiB", 11);

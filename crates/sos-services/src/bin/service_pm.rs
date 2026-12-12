@@ -53,6 +53,7 @@ use sos_services::cap_protocol::{
 use sos_services::console::{
     audit_bytes, audit_dec, audit_hex8, audit_str, klog, klog_dec, putdec, puthex, putstr,
 };
+use sos_services::aslr::{AslrStream, EntropyQuality};
 use sos_services::demo_protocol::CMD_NET_DEMO;
 use sos_services::elf::{
     detect_format, BinaryFormat, ElfPlan, INITIAL_STACK_PAGES, MAX_MAPPED_PAGES,
@@ -63,8 +64,9 @@ use sos_services::exec_protocol::{
     GO_MAGIC as EXEC_GO_WASM, RESULT_EXEC_ERROR, RESULT_MAGIC as EXEC_RESULT_MAGIC, RESULT_OK,
 };
 use sos_services::mm_protocol::{
-    CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_MM_SHRINK, CMD_RECLAIM,
-    CMD_SHUTDOWN as CMD_MM_SHUTDOWN, PERM_R, PERM_RW, PERM_RX,
+    ALLOC_PAGE_CONSUME_COMMIT, CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_MM_COMMIT,
+    CMD_MM_SHRINK, CMD_RECLAIM, CMD_SHUTDOWN as CMD_MM_SHUTDOWN, COMMIT_OP_QUERY, COMMIT_OP_SET,
+    ELASTIC_STACK_RESERVE_PAGES, PERM_R, PERM_RW, PERM_RX,
 };
 use sos_services::net_protocol::{
     CHANNEL_SIMULATED, CHANNEL_VIRTIO, CMD_METRICS as CMD_NET_METRICS, CMD_RECV as CMD_NET_RECV,
@@ -80,12 +82,13 @@ use sos_services::package_image::{
 use sos_services::pm_caps::{AppPackage, ProcessCaps};
 use sos_services::pm_protocol::{
     encode_dev_list_entry_reply, encode_dev_list_summary_reply, encode_job_info_reply,
-    encode_proc_stats_reply, JobInfo, ProcStats, CMD_CHECK_HANDLE, CMD_DEV_LIST, CMD_EXEC_BG,
-    CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS, CMD_PIPE_GO, CMD_PIPE_STAGE, CMD_PROC_STATS,
-    CMD_SHELL_INIT, CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB, CMD_WS_OP,
-    DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID, JOB_NAME_MAX, JOB_STATE_DONE,
-    JOB_STATE_RUNNING, KILL_TARGET_JOB, KILL_TARGET_PID, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP,
-    MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MAX_JOBS, MAX_SHELL_SESSIONS, MM_PID, PM_PID,
+    encode_proc_maps_reply, encode_proc_stats_reply, JobInfo, ProcMapInfo, ProcStats,
+    CMD_CHECK_HANDLE, CMD_DEV_LIST, CMD_EXEC_BG, CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS,
+    CMD_PIPE_GO, CMD_PIPE_STAGE, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_SHELL_INIT,
+    CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB, CMD_WS_OP, DEV_LIST_OP_ENTRY,
+    DEV_LIST_OP_SUMMARY, IP_PID, JOB_NAME_MAX, JOB_STATE_DONE, JOB_STATE_RUNNING,
+    KILL_TARGET_JOB, KILL_TARGET_PID, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP, MAGIC_WITHDRAW,
+    MAGIC_WITHDRAW_ACK, MAX_JOBS, MAX_SHELL_SESSIONS, MM_PID, PM_PID,
     SHELL_INIT_FLAG_FIRST_BOOT, SHELL_INIT_FLAG_TOP_LEVEL,
 };
 use sos_services::protocol::{CMD_CREATE, CMD_EXIT_REQUEST};
@@ -193,24 +196,28 @@ struct RespawnCell(UnsafeCell<[u32; MAX_PROCS]>);
 unsafe impl Sync for RespawnCell {}
 static RESPAWN_COUNTS: RespawnCell = RespawnCell(UnsafeCell::new([0; MAX_PROCS]));
 
-/// K2 + S3 进程级观测、标签与弹性栈元数据（零分配静态数组，按 PID 索引）。
+/// K2 + S3 + ADR-T7 进程级观测、PIE 随机基址、标签与弹性栈元数据（零分配静态数组，按 PID 索引）。
 #[derive(Clone, Copy)]
 struct ProcObs {
+    pie_base: usize,
     mapped_pages: u16,
     stack_grows: u16,
     cap_checks: u16,
     cap_denials: u16,
     tag: u32,
+    entropy: u8,
     is_pie: bool,
 }
 
 impl ProcObs {
     const EMPTY: Self = Self {
+        pie_base: 0,
         mapped_pages: 0,
         stack_grows: 0,
         cap_checks: 0,
         cap_denials: 0,
         tag: 0,
+        entropy: 0,
         is_pie: false,
     };
 }
@@ -219,22 +226,39 @@ struct ObsCell(UnsafeCell<[ProcObs; MAX_PROCS]>);
 unsafe impl Sync for ObsCell {}
 static OBS: ObsCell = ObsCell(UnsafeCell::new([ProcObs::EMPTY; MAX_PROCS]));
 
+struct AslrCell(UnsafeCell<AslrStream>);
+unsafe impl Sync for AslrCell {}
+static ASLR: AslrCell = AslrCell(UnsafeCell::new(AslrStream::UNINIT));
+
+#[inline]
+fn next_pie_load_base(salt: u64) -> usize {
+    let jitter = syscall::time();
+    unsafe { (*ASLR.0.get()).next_pie_base(salt, jitter) }
+}
+
+#[inline]
+fn aslr_entropy_code() -> u8 {
+    unsafe { (*ASLR.0.get()).quality() as u8 }
+}
+
 fn obs_reset(pid: usize) {
     if pid < MAX_PROCS {
         unsafe { (*OBS.0.get())[pid] = ProcObs::EMPTY };
     }
 }
 
-fn obs_init_pie(pid: usize, mapped_pages: usize) {
+fn obs_init_pie_at(pid: usize, mapped_pages: usize, pie_base: usize, entropy: u8) {
     if pid > 0 && pid < MAX_PROCS {
         unsafe {
             let prev_tag = (*OBS.0.get())[pid].tag;
             (*OBS.0.get())[pid] = ProcObs {
+                pie_base,
                 mapped_pages: mapped_pages.min(u16::MAX as usize) as u16,
                 stack_grows: 0,
                 cap_checks: 0,
                 cap_denials: 0,
                 tag: prev_tag,
+                entropy,
                 is_pie: true,
             };
         }
@@ -317,6 +341,7 @@ static NEXT_JOB_ID: U32Cell = U32Cell(UnsafeCell::new(1));
 struct StagedPipeStage {
     pid: usize,
     tag: u32,
+    pie_base: usize,
     entry_va: usize,
     base_pages: usize,
     flags: u32,
@@ -329,6 +354,7 @@ impl StagedPipeStage {
     const EMPTY: Self = Self {
         pid: 0,
         tag: 0,
+        pie_base: 0,
         entry_va: 0,
         base_pages: 0,
         flags: 0,
@@ -575,8 +601,30 @@ fn init_root_boot_obs() {
     };
     let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
     assert!(magic == BOOT_BUNDLE_MAGIC, "invalid boot bundle magic");
-    obs_init_pie(PM_PID, pm_pages);
-    obs_init_pie(MM_PID, mm_pages);
+    let ws = current_ws_id();
+    let boot_ticks = syscall::time();
+    unsafe {
+        *ASLR.0.get() = AslrStream::init_degraded(
+            ws,
+            boot_ticks,
+            ((pm_pages as u64) << 16) ^ (mm_pages as u64) ^ (BOOT_BUNDLE_GPA as u64),
+        );
+    }
+    klog("[service-pm][aslr] 4KiB PIE randomization active (arena=0x44000000..0x4fe00000, mode=DegradedNoEntropy)\n");
+    obs_init_pie_at(
+        PM_PID,
+        pm_pages,
+        PIE_DEFAULT_BASE,
+        EntropyQuality::FixedBoot as u8,
+    );
+    obs_set_tag(PM_PID, NAME_PM);
+    obs_init_pie_at(
+        MM_PID,
+        mm_pages,
+        PIE_DEFAULT_BASE,
+        EntropyQuality::FixedBoot as u8,
+    );
+    obs_set_tag(MM_PID, NAME_MM);
     assert_ok(
         syscall::watch(MM_PID, WATCH_OP_REGISTER as usize),
         "watch service-mm",
@@ -639,6 +687,7 @@ pub extern "C" fn rust_main() -> ! {
             CMD_SYSTEM_REQUEST => handle_system_request(&msg),
             CMD_PS => handle_ps(sender),
             CMD_PROC_STATS => handle_proc_stats(sender, &msg),
+            CMD_PROC_MAPS => handle_proc_maps(sender, &msg),
             CMD_RUN => handle_run(sender, &msg),
             CMD_EXEC => handle_exec(sender, &msg),
             CMD_EXEC_BG => handle_exec_bg(sender, &msg),
@@ -693,7 +742,8 @@ fn spawn_service_pie(name: &str, expect_pid: usize, kcaps: usize) -> usize {
     let elf_bytes = boot_service_image()
         .and_then(|img| img.find(name))
         .unwrap_or_else(|| panic!("missing system service PIE in service_image"));
-    let plan = ElfPlan::parse(elf_bytes, PIE_DEFAULT_BASE)
+    let pie_base = next_pie_load_base((expect_pid as u64) ^ ((elf_bytes.len() as u64) << 12));
+    let plan = ElfPlan::parse(elf_bytes, pie_base)
         .unwrap_or_else(|_| panic!("invalid system service PIE ELF"));
     assert!(
         !plan
@@ -714,6 +764,11 @@ fn spawn_service_pie(name: &str, expect_pid: usize, kcaps: usize) -> usize {
         putstr(")\n");
         loop {}
     }
+
+    assert_ok(
+        mm_commit_set(pid, ELASTIC_STACK_RESERVE_PAGES),
+        "service PIE elastic stack commit",
+    );
 
     let mut page_buf = [0u8; ELF_PAGE_SIZE];
     for spec in plan.pages() {
@@ -747,7 +802,12 @@ fn spawn_service_pie(name: &str, expect_pid: usize, kcaps: usize) -> usize {
     }
 
     cap_snapshot_system(pid);
-    obs_init_pie(pid, plan.pages().len() + INITIAL_STACK_PAGES);
+    obs_init_pie_at(
+        pid,
+        plan.pages().len() + INITIAL_STACK_PAGES,
+        pie_base,
+        aslr_entropy_code(),
+    );
     assert_ok(
         syscall::watch(pid, WATCH_OP_REGISTER as usize),
         "service PIE watch",
@@ -1314,7 +1374,8 @@ fn boot_top_shell(shell_w: usize, first_boot: bool) {
     let elf_bytes = sos_services::system_image::boot_image()
         .and_then(|img| img.find("shell"))
         .expect("boot_top_shell missing /bin/shell in system_image");
-    let plan = ElfPlan::parse(elf_bytes, PIE_DEFAULT_BASE)
+    let pie_base = next_pie_load_base(u64::from(TAG_SHELL) ^ (shell_w as u64));
+    let plan = ElfPlan::parse(elf_bytes, pie_base)
         .unwrap_or_else(|_| panic!("boot_top_shell invalid ELF"));
     assert!(
         !plan.pages().iter().any(|p| {
@@ -1329,6 +1390,10 @@ fn boot_top_shell(shell_w: usize, first_boot: bool) {
     if cerr != Error::Success || (first_boot && pid != SHELL_PID) || pid <= NET_PID {
         panic!("boot_top_shell process_create mismatch");
     }
+    assert_ok(
+        mm_commit_set(pid, ELASTIC_STACK_RESERVE_PAGES),
+        "boot_top_shell elastic stack commit",
+    );
 
     // 映射全部 4KiB W^X ELF 段页（R|X 代码、R 只读数据、R|W 数据/.bss）。
     let mut page_buf = [0u8; ELF_PAGE_SIZE];
@@ -1392,7 +1457,12 @@ fn boot_top_shell(shell_w: usize, first_boot: bool) {
     );
 
     cap_snapshot_record(pid);
-    obs_init_pie(pid, plan.pages().len() + INITIAL_STACK_PAGES + 1);
+    obs_init_pie_at(
+        pid,
+        plan.pages().len() + INITIAL_STACK_PAGES + 1,
+        pie_base,
+        aslr_entropy_code(),
+    );
     obs_set_tag(pid, TAG_SHELL);
 
     if !cap_grant_impl(pid, CAP_FS_READ, FS_GRANT_DEADLINE)
@@ -1684,7 +1754,9 @@ fn handle_page_fault(msg: &Message) {
         let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_KILL as usize);
         return;
     }
-    let Some(page_gpa) = mm_alloc_page(fault_pid, page_va, 0) else {
+    let Some(page_gpa) =
+        mm_alloc_page_with_flags(fault_pid, page_va, 0, ALLOC_PAGE_CONSUME_COMMIT)
+    else {
         let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_KILL as usize);
         return;
     };
@@ -3462,6 +3534,48 @@ fn handle_proc_stats(sender: usize, msg: &Message) {
     let _ = syscall::ipc_send(sender, reply);
 }
 
+/// ADR-T7：查询指定存活进程的 PIE 随机装载基址、弹性栈状态与显式物理承诺页数（仅授权活跃 Shell 会话、封存 `/bin/ps` 或 `/bin/caps`）。
+fn handle_proc_maps(sender: usize, msg: &Message) {
+    if !is_shell_session(sender) && !is_ps_or_top_command(sender) && !is_caps_command(sender) {
+        obs_cap_check(sender, true);
+        let reply = unsafe { &mut *REPLY.0.get() };
+        *reply = Message::new();
+        encode_proc_maps_reply(&mut reply.payload, Error::CapDenied, None);
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+    let target_pid = payload_u32(msg, 4) as usize;
+    if target_pid == 0 || target_pid >= MAX_PROCS {
+        let reply = unsafe { &mut *REPLY.0.get() };
+        *reply = Message::new();
+        encode_proc_maps_reply(&mut reply.payload, Error::InvalidPid, None);
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+    if syscall::proc_attention(target_pid, 0).0 != Error::Success {
+        let reply = unsafe { &mut *REPLY.0.get() };
+        *reply = Message::new();
+        encode_proc_maps_reply(&mut reply.payload, Error::InvalidPid, None);
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+    let reserved_pages = mm_commit_query_proc(target_pid);
+    let o = unsafe { (*OBS.0.get())[target_pid] };
+    let info = ProcMapInfo {
+        pie_base: o.pie_base,
+        mapped_pages: o.mapped_pages,
+        reserved_pages,
+        stack_grows: o.stack_grows,
+        tag: o.tag,
+        entropy: o.entropy,
+        is_pie: o.is_pie,
+    };
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    encode_proc_maps_reply(&mut reply.payload, Error::Success, Some(&info));
+    let _ = syscall::ipc_send(sender, reply);
+}
+
 fn handle_exec(sender: usize, msg: &Message) {
     let Some(si) = session_idx_by_pid(sender) else {
         launch_reply(sender, CMD_EXEC, Error::CapDenied, 0);
@@ -4133,7 +4247,8 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
     let capture = si + 1 == total && (flags & stdout::CAPTURE) != 0;
     let input = stdin::NATIVE_VA..stdin::NATIVE_VA + stage_stdin_len;
     let output_span = stdout::NATIVE_VA..stdout::NATIVE_VA + stdout::PAGES * ELF_PAGE_SIZE;
-    let plan = match ElfPlan::parse(elf_bytes, PIE_DEFAULT_BASE) {
+    let pie_base = next_pie_load_base(u64::from(tag) ^ ((si as u64) << 16) ^ (sender as u64));
+    let plan = match ElfPlan::parse(elf_bytes, pie_base) {
         Ok(p)
             if !p.pages().iter().any(|page| {
                 page.va == startup::NATIVE_VA
@@ -4166,6 +4281,13 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
             },
             0,
         );
+        return;
+    }
+    let commit_err = mm_commit_set(pid, ELASTIC_STACK_RESERVE_PAGES);
+    if commit_err != Error::Success {
+        abort_suspended_elf(pid, stage_block);
+        abort_pipe_staging_for(sender);
+        launch_reply(sender, CMD_PIPE_STAGE, commit_err, 0);
         return;
     }
 
@@ -4222,6 +4344,7 @@ fn handle_pipe_stage(sender: usize, msg: &Message) {
         let entry = &mut st.stages[si];
         entry.pid = pid;
         entry.tag = tag;
+        entry.pie_base = pie_base;
         entry.entry_va = plan.entry_va;
         entry.base_pages = plan.pages().len() + INITIAL_STACK_PAGES + 1;
         entry.flags = flags;
@@ -4289,11 +4412,12 @@ fn handle_pipe_go(sender: usize, msg: &Message) {
     let mut pids = [0usize; PIPE_STAGES_MAX];
     let mut entry_vas = [0usize; PIPE_STAGES_MAX];
     for i in 0..total {
-        let (pid, tag, entry_va, base_pages, flags, stdin_len, argv_len) = unsafe {
+        let (pid, tag, pie_base, entry_va, base_pages, flags, stdin_len, argv_len) = unsafe {
             let s = &(&*PIPE_STAGING.0.get()).stages[i];
             (
                 s.pid,
                 s.tag,
+                s.pie_base,
                 s.entry_va,
                 s.base_pages,
                 s.flags,
@@ -4350,7 +4474,12 @@ fn handle_pipe_go(sender: usize, msg: &Message) {
         }
         let stdio_pages =
             stdin_len.div_ceil(ELF_PAGE_SIZE) + if capture { stdout::PAGES } else { 0 };
-        obs_init_pie(pid, base_pages + stdio_pages);
+        obs_init_pie_at(
+            pid,
+            base_pages + stdio_pages,
+            pie_base,
+            aslr_entropy_code(),
+        );
         obs_set_tag(pid, tag);
         let _ = syscall::proc_attention(pid, WEIGHT_PROC_FG as usize);
         pids[i] = pid;
@@ -4685,7 +4814,8 @@ fn run_wasm_with_block(
         let _ = mm_free(exec_w);
         return Err(Error::NotFound);
     };
-    let Ok(plan) = ElfPlan::parse(elf_bytes, PIE_DEFAULT_BASE) else {
+    let pie_base = next_pie_load_base(0x7761_736Du64 ^ (exec_w as u64) ^ (parent as u64));
+    let Ok(plan) = ElfPlan::parse(elf_bytes, pie_base) else {
         let _ = mm_free(exec_w);
         return Err(Error::InvalidArg);
     };
@@ -4705,6 +4835,11 @@ fn run_wasm_with_block(
         } else {
             err
         });
+    }
+    let commit_err = mm_commit_set(pid, ELASTIC_STACK_RESERVE_PAGES);
+    if commit_err != Error::Success {
+        abort_suspended_elf(pid, exec_w);
+        return Err(commit_err);
     }
 
     let mut page_buf = [0u8; ELF_PAGE_SIZE];
@@ -4753,7 +4888,12 @@ fn run_wasm_with_block(
             "wasm exec catalog map",
         );
     }
-    obs_init_pie(pid, plan.pages().len() + INITIAL_STACK_PAGES);
+    obs_init_pie_at(
+        pid,
+        plan.pages().len() + INITIAL_STACK_PAGES,
+        pie_base,
+        aslr_entropy_code(),
+    );
     assert_ok(syscall::watch(pid, WATCH_OP_REGISTER as usize), "wasm watch");
     assert_ok(
         syscall::process_start(pid, plan.entry_va, STACK_TOP_VA),
@@ -5162,7 +5302,8 @@ fn launch_elf_4k_wx_weighted(
     let capture = context.flags & stdout::CAPTURE != 0;
     let input = stdin::NATIVE_VA..stdin::NATIVE_VA + context.stdin_len;
     let output_span = stdout::NATIVE_VA..stdout::NATIVE_VA + stdout::PAGES * ELF_PAGE_SIZE;
-    let plan = match ElfPlan::parse(elf_bytes, PIE_DEFAULT_BASE) {
+    let pie_base = next_pie_load_base(u64::from(tag) ^ (parent as u64) ^ ((elf_bytes.len() as u64) << 8));
+    let plan = match ElfPlan::parse(elf_bytes, pie_base) {
         Ok(p)
             if !p.pages().iter().any(|page| {
                 page.va == startup::NATIVE_VA
@@ -5190,6 +5331,11 @@ fn launch_elf_4k_wx_weighted(
             },
             0,
         );
+    }
+    let commit_err = mm_commit_set(pid, ELASTIC_STACK_RESERVE_PAGES);
+    if commit_err != Error::Success {
+        abort_suspended_elf(pid, exec_w);
+        return (commit_err, 0);
     }
 
     let mut page_buf = [0u8; ELF_PAGE_SIZE];
@@ -5273,9 +5419,11 @@ fn launch_elf_4k_wx_weighted(
 
     let stdio_pages =
         context.stdin_len.div_ceil(ELF_PAGE_SIZE) + if capture { stdout::PAGES } else { 0 };
-    obs_init_pie(
+    obs_init_pie_at(
         pid,
         plan.pages().len() + INITIAL_STACK_PAGES + 1 + stdio_pages,
+        pie_base,
+        aslr_entropy_code(),
     );
     obs_set_tag(pid, tag);
     let _ = syscall::proc_attention(pid, base_weight as usize);
@@ -5376,9 +5524,50 @@ fn mm_free_page(page_gpa: usize) -> bool {
     payload_u32(&reply, 4) == 0
 }
 
+fn mm_commit_set(target_pid: usize, pages: usize) -> Error {
+    let mut req = Message::new();
+    req.payload[0] = CMD_MM_COMMIT;
+    req.payload[1] = COMMIT_OP_SET;
+    req.payload[4..8].copy_from_slice(&(target_pid as u32).to_le_bytes());
+    req.payload[8..12].copy_from_slice(&(pages as u32).to_le_bytes());
+    let serr = syscall::ipc_send(MM_PID, &req);
+    if serr != Error::Success {
+        return serr;
+    }
+    let reply = wait_msg(|m| m.sender as usize == MM_PID && m.payload[0] == CMD_MM_COMMIT);
+    shared::error_from_code(payload_u32(&reply, 4) as usize)
+}
+
+fn mm_commit_query_proc(target_pid: usize) -> u16 {
+    let mut req = Message::new();
+    req.payload[0] = CMD_MM_COMMIT;
+    req.payload[1] = COMMIT_OP_QUERY;
+    req.payload[4..8].copy_from_slice(&(target_pid as u32).to_le_bytes());
+    if syscall::ipc_send(MM_PID, &req) != Error::Success {
+        return 0;
+    }
+    let reply = wait_msg(|m| m.sender as usize == MM_PID && m.payload[0] == CMD_MM_COMMIT);
+    if payload_u32(&reply, 4) != 0 {
+        0
+    } else {
+        payload_u64(&reply, 8).min(u16::MAX as u64) as u16
+    }
+}
+
+#[inline]
 fn mm_alloc_page(target_pid: usize, target_va: usize, caller_va: usize) -> Option<usize> {
+    mm_alloc_page_with_flags(target_pid, target_va, caller_va, 0)
+}
+
+fn mm_alloc_page_with_flags(
+    target_pid: usize,
+    target_va: usize,
+    caller_va: usize,
+    flags: u8,
+) -> Option<usize> {
     let mut req = Message::new();
     req.payload[0] = CMD_ALLOC_PAGE;
+    req.payload[1] = flags;
     req.payload[4..8].copy_from_slice(&(target_pid as u32).to_le_bytes());
     req.payload[8..16].copy_from_slice(&(target_va as u64).to_le_bytes());
     req.payload[16..24].copy_from_slice(&(caller_va as u64).to_le_bytes());

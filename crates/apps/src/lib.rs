@@ -1341,10 +1341,15 @@ Examples:
     pub const FREE_HELP: &str = "\
 free - Display service-mm 2MiB/4KiB memory pools and workspace quota
 
-Usage: free [-h|--help]
+Usage: free [-c|--commit] [-h|--help]
+
+Options:
+  -c | --commit            Include ADR-T7 explicit page commitment ledger
+  -h | --help              Show this help message
 
 Examples:
   free                     Show live block pool, 4KiB slab & ws quota
+  free -c                  Include reserved/committed page quota & ceiling
 ";
 
     /// `/bin/uptime` 80 列帮助菜单。
@@ -1398,6 +1403,13 @@ Examples:
         pub page_total_kib: u64,
         pub page_used_kib: u64,
         pub page_free_kib: u64,
+        pub reserved_pages: u32,
+        pub committed_pages: u32,
+        pub capacity_pages: u32,
+        pub avail_commit_pages: u32,
+        pub committed_kib: u64,
+        pub capacity_kib: u64,
+        pub avail_commit_kib: u64,
     }
 
     impl FreeSummary {
@@ -1406,6 +1418,10 @@ Examples:
             let block_kib = info.block_bytes_kib as u64;
             let page_free = info.page_total.saturating_sub(info.page_used);
             let page_kib = info.page_bytes_kib as u64;
+            let reserved_pages = info.reserved_pages as u32;
+            let committed_pages = info.committed_pages as u32;
+            let capacity_pages = info.capacity_pages as u32;
+            let avail_commit_pages = capacity_pages.saturating_sub(committed_pages);
             Self {
                 block_total: info.block_total,
                 block_used: info.block_used,
@@ -1419,6 +1435,13 @@ Examples:
                 page_total_kib: (info.page_total as u64).saturating_mul(page_kib),
                 page_used_kib: (info.page_used as u64).saturating_mul(page_kib),
                 page_free_kib: (page_free as u64).saturating_mul(page_kib),
+                reserved_pages,
+                committed_pages,
+                capacity_pages,
+                avail_commit_pages,
+                committed_kib: (committed_pages as u64).saturating_mul(page_kib),
+                capacity_kib: (capacity_pages as u64).saturating_mul(page_kib),
+                avail_commit_kib: (avail_commit_pages as u64).saturating_mul(page_kib),
             }
         }
     }
@@ -1618,6 +1641,7 @@ Templates & System Policy:
 
 Isolation Self-Tests:
   check-handle                  Verify ABA handles & kernel cap boundary
+  check-commit                  Verify PIE ASLR & no-overcommit ledger
   supervise-fault <svc>         Inject fault & verify supervision recovery
   system probe                  Run 6 adversarial SystemTicket checks
   probe-stack-grow              Test K2 on-demand elastic stack growth
@@ -1660,7 +1684,7 @@ Examples:
 
     /// `/bin/ps` 80 列分组帮助菜单。
     pub const PS_HELP: &str = "\
-ps - Process list, IPC schemas & kernel telemetry
+ps - Process list, IPC schemas, PIE ASLR maps & kernel telemetry
 
 Usage: ps [subcommand]
 
@@ -1668,11 +1692,13 @@ Subcommands:
   (none)                   List active processes in this workspace
   ipc | -i                 Show IPC-Reg typed schemas & driver contracts
   stats | -s [pid]         Show S3 kernel syscall/IPC/page/cap/weight stats
+  maps | -m [pid]          Show ADR-T7 PIE ASLR load base & stack commit
 
 Examples:
   ps                       List running services and user processes
   ps ipc                   Inspect service opcodes and channel tags
   ps stats 9               Show live telemetry for shell (pid 9)
+  ps maps                  Inspect randomized PIE bases & entropy status
 ";
 
     /// `/bin/kill` 80 列帮助菜单。

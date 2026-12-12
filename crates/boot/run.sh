@@ -1456,6 +1456,11 @@ lsdev | grep virtio-blk | wc -l
 caps supervise-fault blk
 blktest
 lsdev
+caps check-commit
+ps maps
+free -c
+/disk/pie_demo.elf aslr-1
+/disk/pie_demo.elf aslr-2
 ps
 free
 echo t6-t9-end
@@ -2705,7 +2710,8 @@ assert_log "blktest -> read/write roundtrip byte-exact" "块设备共享内存�
 assert_command_output "blktest" "blktest -> size ok (65536 blocks x 512B)" exact
 assert_log "HELLO from package launch" "Cordis 包装配启动"
 assert_command_output "run /safe/key.txt" "run: pm CMD_RUN failed (err 6)"
-assert_log "pie-elf: relocated ok base=0x40100000 arg=hello-wx" "RISC-V PIE ELF 4KiB 装载与重定位"
+assert_log "pie-elf: relocated ok base=0x4" "RISC-V PIE ELF 4KiB 随机基址装载与重定位"
+assert_log " arg=hello-wx" "RISC-V PIE ELF 参数传递"
 assert_log "stval=0x00000000402efffc" "4KiB 硬件 Guard Page 越界拦截"
 assert_command_output "run /disk/demo.wasm" "WASM42"
 for carrier in elf wasm; do
@@ -3068,11 +3074,13 @@ for payload in 'status ok' 'status fail' 'status fault'; do
     assert_command_output "/disk/status.sos" "$payload" absent
 done
 assert_command_output "run echo sealed after shadow" "sealed after shadow" exact
-assert_command_output "cat plain-arg" "pie-elf: relocated ok base=0x40100000 arg=plain-arg"
+assert_command_output "cat plain-arg" "pie-elf: relocated ok base=0x4"
+assert_command_output "cat plain-arg" " arg=plain-arg"
 assert_command_output "echo shadow-fallback" "shell: cannot execute /tmp/echo"
 assert_command_output "echo shadow-fallback" "shadow-fallback" absent
 assert_command_output "/bin/echo after-failure" "after-failure" exact
-assert_command_output "/disk/pie_demo.elf abs-pie" "pie-elf: relocated ok base=0x40100000 arg=abs-pie"
+assert_command_output "/disk/pie_demo.elf abs-pie" "pie-elf: relocated ok base=0x4"
+assert_command_output "/disk/pie_demo.elf abs-pie" " arg=abs-pie"
 for result in '19' '6' \
     '[shell] warning: pipe output truncated at 16376 bytes' \
     'bad-image-kept' 'cap-joined-ok' 'cap-elong-ok' 'cap-wlong-ok' '0'; do
@@ -3223,11 +3231,12 @@ print(
 )
 PY24A
 for output in 'updated' 'child-nested' \
-    'pie-elf: relocated ok base=0x40100000 arg=script-cwd' \
     '1' 'pipe-ok' 'empty-ok' \
     'depth-recovered' 'script-failed'; do
     assert_command_output '/disk/flow.sos || echo script-failed' "$output" exact
 done
+assert_command_output '/disk/flow.sos || echo script-failed' 'pie-elf: relocated ok base=0x4'
+assert_command_output '/disk/flow.sos || echo script-failed' ' arg=script-cwd'
 assert_command_output '/disk/flow.sos || echo script-failed' 'script-skipped' absent
 assert_command_output 'echo session-$CHILD' 'session-nested' exact
 assert_command_output "netstat" "netstat -> throughput 0 bps" exact
@@ -3892,13 +3901,20 @@ require(r"^\d+\s+virtio-blk\s+0x1000[0-9a-f]{4}\s+4KiB\s+\d+\s+ws0\s+blk\(pid=5\
 require(r"^\d+\s+virtio-net\s+0x1000[0-9a-f]{4}\s+4KiB\s+\d+\s+ws0\s+net\(pid=8\)\s+[1-9]\d*$", "lsdev 发现 ws0 virtio-net 用户态驱动与非零 PLIC IRQ 计数", st69, "ADR-T6&T9-Boot1")
 require(r"^fdt=dtb cpus=4 ram=512MiB timebase=\d+Hz ws=0 devs=[6-9]\d*$", "lsdev FDT 平台摘要行", st69, "ADR-T6&T9-Boot1")
 require(r"^blktest -> size ok", "service-blk 崩溃自愈重绑 IRQ 后正常响应块请求", st69, "ADR-T6&T9-Boot1")
+require(r"^caps: adr-t7 verified \(aslr=DegradedNoEntropy, distinct-bases=ok, overcommit=NoSpace, commit-ledger=ok\)$", "ADR-T7 PIE ASLR 与零超售承诺账本自检", st69, "ADR-T7-Boot1")
+require(r"^ps maps -> ok \(\d+ procs, arena=0x44000000\.\.0x4fe00000, entropy=DegradedNoEntropy\)$", "ps maps 展示 PIE ASLR 布局与熵源状态", st69, "ADR-T7-Boot1")
+require(r"^commit \(4K\)\s+\d+ KiB\s+\d+ KiB\s+\d+ KiB\s+\d+/\d+ pages \(rsv=\d+p, no-overcommit\)$", "free -c 展示显式物理页承诺账本", st69, "ADR-T7-Boot1")
+aslr_m1 = re.search(r"^pie-elf: relocated ok base=(0x4[4-9a-f][0-9a-f]{6}) arg=aslr-1$", st69, re.M)
+aslr_m2 = re.search(r"^pie-elf: relocated ok base=(0x4[4-9a-f][0-9a-f]{6}) arg=aslr-2$", st69, re.M)
+if not aslr_m1 or not aslr_m2 or aslr_m1.group(1) == aslr_m2.group(1):
+    sys.exit(f"ADR-T7 验收失败: 连续两次 PIE 装载基址未随机分化: m1={aslr_m1} m2={aslr_m2}\n{st69}")
 t69_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", st69, re.M)
-if len(t69_free_b) != 2 or t69_free_b[0] != t69_free_b[1]:
+if len(t69_free_b) != 3 or t69_free_b[0] != t69_free_b[2]:
     sys.exit(f"ADR-T6&T9 验收失败: 嵌套 Shell 会话与设备查询前后 2MiB 块池出现泄漏: {t69_free_b}\n{st69}")
 require(r"^interactive-subshell-ok$", "交互式子 Shell 执行命令", plain, "ADR-T6&T9-Boot1")
 require(r"^back-in-parent-shell-ok$", "交互式子 Shell exit 返回父会话且不触发整机关机", plain, "ADR-T6&T9-Boot1")
 require(r"^top-shell-respawned-ok$", "顶层 Shell exit 后由 service-pm 自动自愈重拉新顶层会话", plain, "ADR-T6&T9-Boot1")
-print("[ADR-T6 & ADR-T9 Boot1] Reentrant multi-session shell, top-level exit self-healing, /bin/shutdown, FDT discovery, PLIC->VSEIP->SYSCALL_IRQ drivers & /bin/lsdev (52 PIEs) OK")
+print("[ADR-T6 & ADR-T7 & ADR-T9 Boot1] Reentrant multi-session shell, 4KiB PIE ASLR + explicit commitment, FDT discovery & PLIC user-space IRQs (52 PIEs) OK")
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
 assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关机"

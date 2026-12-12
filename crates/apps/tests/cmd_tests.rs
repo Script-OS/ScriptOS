@@ -1764,6 +1764,9 @@ fn ux2_df_free_uname_and_help_width_helpers() {
         page_used: 39,
         block_bytes_kib: 2048,
         page_bytes_kib: 4,
+        reserved_pages: 98,
+        committed_pages: 2185,
+        capacity_pages: 7680,
     };
     let sum = FreeSummary::from_mem_info(&info);
     assert_eq!(sum.block_total_mib, 18);
@@ -1774,6 +1777,13 @@ fn ux2_df_free_uname_and_help_width_helpers() {
     assert_eq!(sum.page_used_kib, 156);
     assert_eq!(sum.page_free_kib, 1892);
     assert_eq!(sum.page_free, 473);
+    assert_eq!(sum.reserved_pages, 98);
+    assert_eq!(sum.committed_pages, 2185);
+    assert_eq!(sum.capacity_pages, 7680);
+    assert_eq!(sum.avail_commit_pages, 5495);
+    assert_eq!(sum.committed_kib, 8740);
+    assert_eq!(sum.capacity_kib, 30720);
+    assert_eq!(sum.avail_commit_kib, 21980);
 
     // Zero-slab edge case saturates cleanly
     let empty_mm = MemInfo {
@@ -1783,6 +1793,9 @@ fn ux2_df_free_uname_and_help_width_helpers() {
         page_used: 0,
         block_bytes_kib: 2048,
         page_bytes_kib: 4,
+        reserved_pages: 0,
+        committed_pages: 4608,
+        capacity_pages: 4608,
     };
     let empty_sum = FreeSummary::from_mem_info(&empty_mm);
     assert_eq!(empty_sum.block_free_mib, 0);
@@ -2618,4 +2631,44 @@ fn adr_t9_lsdev_cli_parser_labels_and_help_width() {
     assert_eq!(dev_owner_label(shared::dev_info::DEV_OWNER_HS), "hs");
     assert_eq!(dev_owner_label(0), "ws");
     assert_eq!(dev_owner_label(shared::dev_info::DEV_OWNER_NONE), "unassigned");
+}
+
+#[test]
+fn adr_t7_pie_aslr_proc_maps_and_commitment_help_widths() {
+    use apps::cmd::{CAPS_HELP, FREE_HELP, PS_HELP};
+    use sos_services::aslr::{AslrStream, EntropyQuality, PIE_ASLR_MAX_VA, PIE_ASLR_MIN_VA};
+    use sos_services::pm_protocol::{decode_proc_maps_reply, encode_proc_maps_reply, ProcMapInfo};
+
+    for (label, help) in [
+        ("FREE_HELP", FREE_HELP),
+        ("PS_HELP", PS_HELP),
+        ("CAPS_HELP", CAPS_HELP),
+    ] {
+        for line in help.lines() {
+            assert!(
+                line.chars().count() <= 78,
+                "{label} line exceeds 78 columns: {line:?}"
+            );
+        }
+    }
+
+    let mut stream = AslrStream::init_degraded(0, 999_111, 0x8520_1000);
+    let b1 = stream.next_pie_base(0x7368_656C, 10);
+    let b2 = stream.next_pie_base(0x7368_656C, 20);
+    assert_ne!(b1, b2);
+    assert!((PIE_ASLR_MIN_VA..PIE_ASLR_MAX_VA).contains(&b1));
+    assert!((PIE_ASLR_MIN_VA..PIE_ASLR_MAX_VA).contains(&b2));
+
+    let info = ProcMapInfo {
+        pie_base: b1,
+        mapped_pages: 31,
+        reserved_pages: 14,
+        stack_grows: 2,
+        tag: 0x7368_656C,
+        entropy: EntropyQuality::DegradedNoEntropy as u8,
+        is_pie: true,
+    };
+    let mut payload = [0u8; 32];
+    encode_proc_maps_reply(&mut payload, shared::Error::Success, Some(&info));
+    assert_eq!(decode_proc_maps_reply(&payload), Ok(info));
 }

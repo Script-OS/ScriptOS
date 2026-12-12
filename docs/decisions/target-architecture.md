@@ -52,8 +52,8 @@
 ## ADR-T7：4 KiB PIE 地址随机化与显式内存承诺（源自 D93–D95 / D115）
 
 - **核心决策**：
-  1. **发挥全栈 PIE 的按进程布局随机化价值**：全系统服务与命令均已构建为位置无关可执行文件（4 KiB W^X PIE）；`service-mm` 与加载器可为每个独立 Sv39 地址空间选择差异化的虚拟装载基址。在缺乏硬件真随机源时不阻塞系统启动，采用确定性流派生并显式标记 `DegradedNoEntropy`。
-  2. **虚拟预留与物理承诺（Commitment）分离**：在无磁盘交换分区的配置下禁止匿名可写内存无担保超售（Overcommit）；弹性栈与运行堆在首次可写映射前先扣减工作区物理页配额承诺，保证已承诺内存不会在写时突发随机崩溃。
+  1. **发挥全栈 PIE 的按进程布局随机化价值**：全系统服务与命令均已构建为位置无关可执行文件（4 KiB W^X PIE）；`service-pm` 加载器（`sos-services::aslr::AslrRng`）为每个运行期独立 Sv39 地址空间在 `0x4400_0000..0x4FE0_0000`（`190 MiB`，预留 `512 KiB` 映像尾余量，共 `48,513` 个 4 KiB 对齐槽位与连续 64 KiB 桶防碰撞）内选择差异化虚拟装载基址并动态重定位 `R_RISCV_RELATIVE`，而离线预重定位引导根服务 `PM(1)` / `MM(2)` 保留 `0x4010_0000` 并标记 `EntropyQuality::FixedBoot`。在缺乏硬件真随机源（TRNG）时绝不阻塞系统启动，采用混合单调时钟抖动、工作区 ID 与进程代次的确定性 SplitMix64 流派生，并在启动日志（`dmesg`）与进程遥测（`ps maps`）中显式标记 `DegradedNoEntropy`。
+  2. **虚拟预留与物理承诺（Commitment）分离**：在无磁盘交换分区的配置下严格禁止匿名可写内存无担保超售（Overcommit）；`service-mm` 维护每进程未物化承诺账本（`CMD_MM_COMMIT = 12`），在全工作区范围强制执行 `occupied_pages + reserved_pages <= capacity_pages` 不变量（覆盖 `CMD_MM_COMMIT`、`CMD_ALLOC`、`CMD_ALLOC_PAGE` 与在线缩容 `CMD_MM_SHRINK`）。每个运行期 PIE 进程准入前必须先预承诺 K2 弹性栈懒加载余量（`14 × 4 KiB = 56 KiB`），运行期栈缺页通过 `ALLOC_PAGE_CONSUME_COMMIT` 直接扣减该预承诺配额完成物化（总承诺量恒定），进程退出、中止或受监督服务重生时经 `CMD_RECLAIM` 自动清零回收，保证已承诺内存绝不会在写时因物理页耗尽突发随机崩溃。
 
 ## ADR-T8：每 VM 本地自治控制面与启动蓝图“下次生效”边界（源自 D132 / D134 / D135）
 

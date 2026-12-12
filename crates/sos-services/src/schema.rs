@@ -359,6 +359,7 @@ pub const MM_OPS: &[OpcodeSpec] = &[
     OpcodeSpec::new(mm_protocol::CMD_ALLOC_PAGE, ARG_PAGE_SPEC, RET_U64_PAIR, 0, *b"al4k"),
     OpcodeSpec::new(mm_protocol::CMD_RECLAIM, ARG_SCALAR, RET_U64_PAIR, 0, *b"rclm"),
     OpcodeSpec::new(mm_protocol::CMD_MEM_INFO, ARG_NONE, RET_U64_PAIR, 0, *b"info"),
+    OpcodeSpec::new(mm_protocol::CMD_MM_COMMIT, ARG_SCALAR, RET_U64_PAIR, 0, *b"comm"),
 ];
 
 pub const STORE_OPS: &[OpcodeSpec] = &[
@@ -495,6 +496,7 @@ pub const PM_OPS: &[OpcodeSpec] = &[
     OpcodeSpec::new(cap_protocol::CMD_CAP_TEMPLATE, ARG_CAP_SPEC, RET_U64_PAIR, 0, *b"tmpl"),
     OpcodeSpec::new(cap_protocol::CMD_SYSTEM_REQUEST, ARG_CAP_SPEC, RET_U64_PAIR, 0, *b"sysr"),
     OpcodeSpec::new(pm_protocol::CMD_PROC_STATS, ARG_SCALAR, RET_U64_PAIR, 0, *b"stat"),
+    OpcodeSpec::new(pm_protocol::CMD_PROC_MAPS, ARG_SCALAR, RET_U64_PAIR, 0, *b"maps"),
 ];
 
 /// 在目标机启动阶段经能力句柄向 `service-ipc-reg` 发布本服务的类型化指令清单（零堆分配、零可变 static）。
