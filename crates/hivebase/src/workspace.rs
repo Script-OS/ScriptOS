@@ -4,12 +4,13 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use shared::{
-    Error, WS_CREATE_COMPUTE, WS_CREATE_INTERACTIVE, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV,
-    WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_FG_EPOCH, WS_OP_FREEZE,
-    WS_OP_GET_NAME, WS_OP_GPA_TO_HPA, WS_OP_GROW, WS_OP_KLOG_DUMP, WS_OP_KLOG_WRITE, WS_OP_LIST,
-    WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SCHED_INFO, WS_OP_SELF, WS_OP_SET_NAME, WS_OP_SET_WEIGHT,
-    WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_TAKE_INTR, WS_OP_THAW, WS_OP_VCON_DUMP,
-    WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
+    Error, MAX_IRQS, WS_CREATE_COMPUTE, WS_CREATE_INTERACTIVE, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV,
+    WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_DEV_INFO, WS_OP_FG_EPOCH,
+    WS_OP_FREEZE, WS_OP_GET_NAME, WS_OP_GPA_TO_HPA, WS_OP_GROW, WS_OP_IRQ_ACK, WS_OP_IRQ_CONSUME,
+    WS_OP_KLOG_DUMP, WS_OP_KLOG_WRITE, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SCHED_INFO,
+    WS_OP_SELF, WS_OP_SET_NAME, WS_OP_SET_WEIGHT, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH,
+    WS_OP_TAKE_INTR, WS_OP_THAW, WS_OP_VCON_DUMP, WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON,
+    WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
 };
 
 use crate::context::{
@@ -79,16 +80,25 @@ pub enum FgWakeOutcome {
     RunningRemote(usize),
 }
 
+/// 外设硬件中断唤醒归属工作区的结果分类。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IrqWakeOutcome {
+    None,
+    ReadyWoken,
+    RunningSelf,
+    RunningRemote(usize),
+}
+
 /// 原子消费指定工作区的挂起前台串口唤醒标志。
 #[inline]
 pub fn take_fg_wake(ws_id: usize) -> bool {
     ws_id < WS_MAX && FG_RX_WAKE[ws_id].swap(false, Ordering::AcqRel)
 }
 
-/// 检查刚消费 `FG_RX_WAKE` 的工作区是否仍为未冻结、未请求停止的前台工作区，
-/// 允许宿主 hart 直接原地注入 `HVIP_VSTIP` 并恢复 guest（无需轮转退出）。
-pub fn can_resume_fg_in_place(ws_id: usize) -> bool {
-    if ws_id >= WS_MAX || ws_id != foreground() || stop_requested(ws_id) {
+/// 检查刚收到外设中断跨核 IPI 的工作区是否仍处于存活、未冻结且未请求停止状态，
+/// 允许宿主 hart 直接原地注入 `HVIP_VSEIP` 并恢复 guest。
+pub fn can_resume_ws_in_place(ws_id: usize) -> bool {
+    if ws_id >= WS_MAX || stop_requested(ws_id) {
         return false;
     }
     crate::mp::with_hs_lock(|| unsafe {
@@ -97,6 +107,12 @@ pub fn can_resume_fg_in_place(ws_id: usize) -> bool {
         };
         crate::lifecycle::ctx(h).is_some_and(|c| c.state.is_live() && !c.frozen && !c.idle)
     })
+}
+
+/// 检查刚消费 `FG_RX_WAKE` 的工作区是否仍为未冻结、未请求停止的前台工作区，
+/// 允许宿主 hart 直接原地注入 `HVIP_VSTIP` 并恢复 guest（无需轮转退出）。
+pub fn can_resume_fg_in_place(ws_id: usize) -> bool {
+    ws_id == foreground() && can_resume_ws_in_place(ws_id)
 }
 
 #[cfg(test)]
@@ -250,6 +266,7 @@ pub fn register(ws_id: usize, handle: usize) {
     crate::channel::reset_ws(ws_id);
     crate::vcon::clear(ws_id);
     crate::console::clear_intr(ws_id);
+    crate::plic::clear_ws_irqs(ws_id);
     crate::mp::with_hs_lock(|| unsafe {
         let slot = &mut (&mut *WS.0.get())[ws_id];
         assert!(slot.handle == WS_FREE && slot.generation != 0);
@@ -267,6 +284,7 @@ pub fn register_interactive(ws_id: usize, handle: usize) {
     crate::channel::reset_ws(ws_id);
     crate::vcon::clear(ws_id);
     crate::console::clear_intr(ws_id);
+    crate::plic::clear_ws_irqs(ws_id);
     crate::mp::with_hs_lock(|| unsafe {
         let slot = &mut (&mut *WS.0.get())[ws_id];
         assert!(slot.handle == WS_FREE && slot.generation != 0);
@@ -392,6 +410,61 @@ pub fn wake_foreground_for_rx(self_hart: usize) -> FgWakeOutcome {
     outcome
 }
 
+/// 外设硬件中断（VirtIO-blk / VirtIO-net）到达时唤醒归属工作区并注入 `HVIP_VSEIP`：
+/// - 若工作区处于 `Ready`（未冻结、未空闲）：清零 `timer_deadline = 0`、置位 `HVIP_VSEIP_BIT`，并唤醒 1 个空闲 hart；
+/// - 若工作区正在他核 `Running { hart }`：发送跨核 IPI，由目标核原地注入 `HVIP_VSEIP`；
+/// - 若工作区正在本核 `Running`：由调用方 `hs_trap_handle` 原地注入 `HVIP_VSEIP`。
+pub fn wake_workspace_for_irq(ws_id: usize, self_hart: usize) -> IrqWakeOutcome {
+    let (outcome, idle_mask) = crate::mp::with_hs_lock(|| unsafe {
+        if ws_id >= WS_MAX || stop_requested(ws_id) {
+            return (IrqWakeOutcome::None, 0usize);
+        }
+        let Some(h) = handle_of_locked(ws_id) else {
+            return (IrqWakeOutcome::None, 0usize);
+        };
+        let Some(ctx) = crate::lifecycle::ctx_mut(h) else {
+            return (IrqWakeOutcome::None, 0usize);
+        };
+        if !ctx.state.is_live() || ctx.frozen || ctx.idle {
+            return (IrqWakeOutcome::None, 0usize);
+        }
+        match ctx.state {
+            GuestState::Ready => {
+                crate::sched::on_wakeup_vtime_locked(ctx);
+                ctx.timer_deadline = 0;
+                ctx.saved_hvip |= crate::HVIP_VSEIP_BIT;
+                let pref = if ctx.last_hart != u32::MAX {
+                    Some(ctx.last_hart as usize)
+                } else {
+                    None
+                };
+                let mask = crate::sched::idle_other_harts_mask_locked(self_hart, pref, 1);
+                (IrqWakeOutcome::ReadyWoken, mask)
+            }
+            GuestState::Running { hart } => {
+                let running_hart = hart as usize;
+                if running_hart == self_hart {
+                    (IrqWakeOutcome::RunningSelf, 0usize)
+                } else {
+                    (IrqWakeOutcome::RunningRemote(running_hart), 0usize)
+                }
+            }
+            GuestState::Dead | GuestState::Done => (IrqWakeOutcome::None, 0usize),
+        }
+    });
+
+    match outcome {
+        IrqWakeOutcome::RunningRemote(target_hart) => {
+            crate::mp::kick_hart(target_hart);
+        }
+        IrqWakeOutcome::ReadyWoken if idle_mask != 0 => {
+            crate::mp::kick_mask(idle_mask);
+        }
+        _ => {}
+    }
+    outcome
+}
+
 fn release(ws_id: usize) {
     crate::mp::with_hs_lock(|| unsafe {
         let slot = &mut (&mut *WS.0.get())[ws_id];
@@ -409,6 +482,7 @@ fn release(ws_id: usize) {
     crate::vcon::clear(ws_id);
     crate::klog::clear(ws_id);
     crate::console::clear_intr(ws_id);
+    crate::plic::clear_ws_irqs(ws_id);
 }
 
 /// 解析寄存器打包的 16 字节 Workspace 名称（小端 lo8 + hi8）：
@@ -650,6 +724,41 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(
                 None => (ERR_INVALID_ARG, 0),
             })
         }
+        WS_OP_DEV_INFO if a2 == 0 => Some(match crate::fdt::query_dev_info(a1) {
+            Ok(word) => (ERR_SUCCESS, word as usize),
+            Err(e) => (e as usize, 0),
+        }),
+        WS_OP_IRQ_CONSUME if a1 == 0 && a2 == 0 => {
+            let Some(caller_ws) = current_ws_id() else {
+                return Some((ERR_INVALID_ARG, 0));
+            };
+            let mask = crate::plic::take_pending_ws_irqs(caller_ws);
+            if !crate::plic::has_pending_ws_irqs(caller_ws) {
+                let g_ptr = current_guest_ptr();
+                if g_ptr != 0 {
+                    unsafe {
+                        (*(g_ptr as *mut GuestContext)).saved_hvip &= !crate::HVIP_VSEIP_BIT;
+                    }
+                }
+                #[cfg(target_arch = "riscv64")]
+                crate::csr::write_hvip(crate::csr::read_hvip() & !crate::HVIP_VSEIP_BIT);
+            }
+            Some((ERR_SUCCESS, mask as usize))
+        }
+        WS_OP_IRQ_ACK if a2 == 0 => {
+            let Some(caller_ws) = current_ws_id() else {
+                return Some((ERR_INVALID_ARG, 0));
+            };
+            if a1 == 0
+                || a1 >= MAX_IRQS
+                || a1 == crate::plic::UART0_IRQ as usize
+                || crate::fdt::irq_owner_ws(a1 as u32) != Some(caller_ws)
+            {
+                return Some((ERR_INVALID_ARG, 0));
+            }
+            crate::plic::unmask_device_irq(a1 as u32);
+            Some((ERR_SUCCESS, 0))
+        }
         WS_OP_TAKE_INTR if a1 == 0 && a2 == 0 => {
             let Some(caller_ws) = current_ws_id() else {
                 return Some((ERR_INVALID_ARG, 0));
@@ -759,10 +868,16 @@ unsafe fn thaw_ctx_locked(ctx: &mut GuestContext, ws_id: usize, now: u64) {
     if ctx.frozen {
         ctx.frozen = false;
         crate::sched::on_wakeup_vtime_locked(ctx);
+        if crate::plic::has_pending_ws_irqs(ws_id) {
+            ctx.saved_hvip |= crate::HVIP_VSEIP_BIT;
+        }
         if matches!(ctx.state, GuestState::Ready) {
             if !is_interactive(ws_id) {
                 ctx.timer_deadline = 0;
-            } else if ctx.timer_deadline != u64::MAX || (ctx.vsie != 0 && ctx.saved_hvip == 0) {
+            } else if crate::plic::has_pending_ws_irqs(ws_id)
+                || ctx.timer_deadline != u64::MAX
+                || (ctx.vsie != 0 && ctx.saved_hvip == 0)
+            {
                 ctx.timer_deadline = now;
             }
         }

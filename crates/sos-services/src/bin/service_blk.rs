@@ -76,12 +76,15 @@ const RECV_MSG: usize = 0x4040_4100;
 /// 回复/中转 recv 缓冲（固定 VA，可写状态块内；本进程零可变 static——
 /// cache 区映像 R|X 无写，.bss/.data 必须为空，见 blk_entry.S 注释）。
 const REPLY_MSG: usize = 0x4040_4128;
-/// 当前 Workspace ID 缓存槽（W 块内，`REPLY_MSG` 之后、`VIRTIO_STATE` 之前）。
+/// 当前 Workspace ID 与 FDT VirtIO-blk 拓扑/中断缓存槽（W 块内，`REPLY_MSG` 之后、`VIRTIO_STATE` 之前）。
 const WS_ID_SLOT: usize = 0x4040_4180;
+const HAS_VIRTIO_SLOT: usize = 0x4040_4184;
+const FAT_IRQ_SLOT: usize = 0x4040_4188;
+const CAS_IRQ_SLOT: usize = 0x4040_418C;
 /// virtio-blk 驱动状态（W 块切片，crate 不持 static）。
 const VIRTIO_STATE: usize = 0x4040_4200;
 
-/// 动态交互工作区（`ws >= 2`，无 VirtIO-blk 槽）将私有 32 MiB RAMDISK 切分为：
+/// 动态交互工作区（无 VirtIO-blk 分配）将私有 32 MiB RAMDISK 切分为：
 /// - 扇区 `0..16384`（8 MiB）：`DISK_RAM (0)`；
 /// - 扇区 `16384..65536`（24 MiB = 49,152 扇区）：`DISK_STORE (2)` 承载 Lore CAS 卷。
 const DYN_RAM_BLOCKS: usize = 16_384;
@@ -90,8 +93,47 @@ const DYN_STORE_BLOCKS: usize = BLOCK_COUNT - DYN_RAM_BLOCKS;
 
 #[inline]
 fn has_virtio_blk() -> bool {
-    let ws = unsafe { core::ptr::read_volatile(WS_ID_SLOT as *const u32) } as usize;
-    ws < shared::virt_mmio::BLOCK.len()
+    unsafe { core::ptr::read_volatile(HAS_VIRTIO_SLOT as *const u32) != 0 }
+}
+
+#[inline]
+fn disk_irq(disk: u32) -> usize {
+    let slot = match disk {
+        DISK_VIRTIO => FAT_IRQ_SLOT,
+        DISK_STORE => CAS_IRQ_SLOT,
+        _ => return 0,
+    };
+    unsafe { core::ptr::read_volatile(slot as *const u32) as usize }
+}
+
+fn virtio_transfer(disk: u32, sector: u64, write: bool) -> Result<(), BlkError> {
+    let irq = disk_irq(disk);
+    let drv = virtio_drv(disk);
+    if irq == 0 {
+        return drv.transfer(sector, write);
+    }
+    let mut waits = 0usize;
+    let res = drv.transfer_with_wait(sector, write, |d| {
+        if d.ack_interrupt() != 0 {
+            let _ = syscall::irq_ack(irq);
+            return true;
+        }
+        if waits >= 4 {
+            return false;
+        }
+        waits += 1;
+        let (err, _) = syscall::irq_wait(irq, 500_000);
+        let st = d.ack_interrupt();
+        if err == Error::Success || st != 0 {
+            let _ = syscall::irq_ack(irq);
+            return true;
+        }
+        false
+    });
+    if drv.ack_interrupt() != 0 {
+        let _ = syscall::irq_ack(irq);
+    }
+    res
 }
 
 #[inline]
@@ -123,7 +165,9 @@ pub extern "C" fn rust_main() -> ! {
         }
     }
     let w_gpa = payload_u64(&msg, 4) as usize;
-    virtio_boot(w_gpa);
+    let irq_pair = payload_u32(&msg, 12);
+    let topo_mode = payload_u32(&msg, 16);
+    virtio_boot(w_gpa, irq_pair & 0xFFFF, irq_pair >> 16, topo_mode);
     putstr("[service-blk] ready (ramdisk 32 MiB)\n");
 
     // D42（统一键空间）：注册自身为进程 provider「blk 」——本进程死亡时
@@ -407,12 +451,22 @@ fn handle_size(msg: &Message) {
 /// privately mapped into `service-blk` at `BLK_MMIO_VA + index * 0x1000`.
 /// Dynamic interactive Workspaces (`ws >= 2`) skip VirtIO-blk MMIO and back `DISK_STORE`
 /// with the upper 24 MiB of their private RAMDISK.
-fn virtio_boot(w_hpa: usize) {
+fn virtio_boot(w_hpa: usize, fat_irq: u32, cas_irq: u32, topo_mode: u32) {
     let (err, data) = syscall::workspace(shared::WS_OP_SELF as usize, 0, 0);
     let workspace = data & 0xff;
     assert!(err == Error::Success);
-    unsafe { core::ptr::write_volatile(WS_ID_SLOT as *mut u32, workspace as u32) };
-    if workspace < shared::virt_mmio::BLOCK.len() {
+    let has_virtio = match topo_mode {
+        1 => true,
+        2 => false,
+        _ => workspace < shared::virt_mmio::BLOCK.len(),
+    };
+    unsafe {
+        core::ptr::write_volatile(WS_ID_SLOT as *mut u32, workspace as u32);
+        core::ptr::write_volatile(HAS_VIRTIO_SLOT as *mut u32, u32::from(has_virtio));
+        core::ptr::write_volatile(FAT_IRQ_SLOT as *mut u32, if has_virtio { fat_irq } else { 0 });
+        core::ptr::write_volatile(CAS_IRQ_SLOT as *mut u32, if has_virtio { cas_irq } else { 0 });
+    }
+    if has_virtio {
         for (index, disk) in [DISK_VIRTIO, DISK_STORE].into_iter().enumerate() {
             let mmio = BLK_MMIO_VA + index * 0x1000;
             let offset = BLK_VIRTIO_OFF + index * 0x2000;
@@ -490,14 +544,15 @@ fn handle_disk1_read(msg: &Message, disk: u32) {
         reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    match drv.transfer(block_no, false) {
+    let bounce = drv.bounce_va();
+    match virtio_transfer(DISK_VIRTIO, block_no, false) {
         Ok(()) => {
             if !mm_map(hpa) {
                 putstr("[sos-services] service-blk: read disk 1 = InvalidArg (copy-out)\n");
                 reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
                 return;
             }
-            copy_bytes(SCRATCH_VA + offset, drv.bounce_va());
+            copy_bytes(SCRATCH_VA + offset, bounce);
             syscall::unmap_block(BLK_PID, SCRATCH_VA);
             if !quiet() {
                 putstr("[sos-services] service-blk: read disk 1 block ");
@@ -550,9 +605,10 @@ fn handle_disk1_write(msg: &Message) {
         reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    copy_bytes(drv.bounce_va(), SCRATCH_VA + offset);
+    let bounce = drv.bounce_va();
+    copy_bytes(bounce, SCRATCH_VA + offset);
     syscall::unmap_block(BLK_PID, SCRATCH_VA);
-    match drv.transfer(block_no, true) {
+    match virtio_transfer(DISK_VIRTIO, block_no, true) {
         Ok(()) => {
             if !quiet() {
                 putstr("[sos-services] service-blk: write disk 1 block ");
@@ -640,13 +696,14 @@ fn service_store_io(msg: &Message) -> bool {
                 (ERR_OUT_OF_RANGE, 0)
             } else {
                 let page = BLK_W_VA + STORE_SECTOR_OFF;
+                let bounce = drv.bounce_va();
                 if cmd == CMD_WRITE {
-                    copy_bytes(drv.bounce_va(), page);
+                    copy_bytes(bounce, page);
                 }
-                match drv.transfer(lba, cmd == CMD_WRITE) {
+                match virtio_transfer(DISK_STORE, lba, cmd == CMD_WRITE) {
                     Ok(()) => {
                         if cmd == CMD_READ {
-                            copy_bytes(page, drv.bounce_va());
+                            copy_bytes(page, bounce);
                         }
                         (ERR_SUCCESS, BLOCK_SIZE as u64)
                     }

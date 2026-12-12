@@ -95,6 +95,11 @@ pub mod pm_protocol {
     pub const SHELL_INIT_FLAG_FIRST_BOOT: u32 = 1 << 1;
     /// pm 命令：独立显式关机编排（ADR-T6；仅限封存 `/bin/shutdown` 或活跃 Shell 会话）。
     pub const CMD_SYSTEM_SHUTDOWN: u8 = 0x1D;
+    /// pm 命令：查询 FDT 平台设备拓扑与实时 PLIC 中断计数（ADR-T9；仅限封存 `/bin/lsdev` 或活跃 Shell 会话）。
+    /// 请求：`[0]=0x1E, [1]=DEV_LIST_OP_SUMMARY(0) | DEV_LIST_OP_ENTRY(1), [2]=dev_idx`。
+    pub const CMD_DEV_LIST: u8 = 0x1E;
+    pub const DEV_LIST_OP_SUMMARY: u8 = 0;
+    pub const DEV_LIST_OP_ENTRY: u8 = 1;
     /// PM -> 受监督服务（`3..=8`）内部硬件护栏页故障触发指令（仅接受 `sender == PM_PID`）。
     pub const CMD_INJECT_FAULT: u8 = 0xFE;
 
@@ -253,6 +258,102 @@ pub mod pm_protocol {
         })
     }
 
+    pub fn encode_dev_list_summary_reply(
+        payload: &mut [u8; 32],
+        status: shared::Error,
+        summary: Option<(shared::dev_info::DevSummary, u32)>,
+    ) {
+        *payload = [0u8; 32];
+        payload[0] = CMD_DEV_LIST;
+        payload[1] = DEV_LIST_OP_SUMMARY;
+        payload[4..8].copy_from_slice(&(status as u32).to_le_bytes());
+        if let Some((sum, caller_ws)) = summary {
+            payload[8..16].copy_from_slice(&sum.pack().to_le_bytes());
+            payload[16..20].copy_from_slice(&caller_ws.to_le_bytes());
+        }
+    }
+
+    pub fn decode_dev_list_summary_reply(
+        payload: &[u8; 32],
+    ) -> Result<(shared::dev_info::DevSummary, u32), shared::Error> {
+        if payload[0] != CMD_DEV_LIST || payload[1] != DEV_LIST_OP_SUMMARY {
+            return Err(shared::Error::InvalidArg);
+        }
+        let code = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+        if code > shared::Error::BrokenPipe as usize {
+            return Err(shared::Error::InvalidArg);
+        }
+        let status = shared::error_from_code(code);
+        if status != shared::Error::Success {
+            return Err(status);
+        }
+        let packed = u64::from_le_bytes([
+            payload[8],
+            payload[9],
+            payload[10],
+            payload[11],
+            payload[12],
+            payload[13],
+            payload[14],
+            payload[15],
+        ]);
+        let caller_ws = u32::from_le_bytes([payload[16], payload[17], payload[18], payload[19]]);
+        Ok((shared::dev_info::DevSummary::unpack(packed), caller_ws))
+    }
+
+    pub fn encode_dev_list_entry_reply(
+        payload: &mut [u8; 32],
+        status: shared::Error,
+        entry: Option<(shared::dev_info::DevEntryInfo, u8)>,
+    ) {
+        *payload = [0u8; 32];
+        payload[0] = CMD_DEV_LIST;
+        payload[1] = DEV_LIST_OP_ENTRY;
+        payload[4..8].copy_from_slice(&(status as u32).to_le_bytes());
+        if let Some((dev, driver_pid)) = entry {
+            payload[8..16].copy_from_slice(&dev.pack_word0().to_le_bytes());
+            payload[16..24].copy_from_slice(&dev.pack_word1().to_le_bytes());
+            payload[24] = driver_pid;
+        }
+    }
+
+    pub fn decode_dev_list_entry_reply(
+        payload: &[u8; 32],
+    ) -> Result<(shared::dev_info::DevEntryInfo, u8), shared::Error> {
+        if payload[0] != CMD_DEV_LIST || payload[1] != DEV_LIST_OP_ENTRY {
+            return Err(shared::Error::InvalidArg);
+        }
+        let code = u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+        if code > shared::Error::BrokenPipe as usize {
+            return Err(shared::Error::InvalidArg);
+        }
+        let status = shared::error_from_code(code);
+        if status != shared::Error::Success {
+            return Err(status);
+        }
+        let w0 = u64::from_le_bytes([
+            payload[8],
+            payload[9],
+            payload[10],
+            payload[11],
+            payload[12],
+            payload[13],
+            payload[14],
+            payload[15],
+        ]);
+        let w1 = u64::from_le_bytes([
+            payload[16],
+            payload[17],
+            payload[18],
+            payload[19],
+            payload[20],
+            payload[21],
+            payload[22],
+            payload[23],
+        ]);
+        Ok((shared::dev_info::DevEntryInfo::unpack(w0, w1), payload[24]))
+    }
+
     #[cfg(test)]
     mod proc_stats_tests {
         use super::*;
@@ -305,6 +406,34 @@ pub mod pm_protocol {
 
             encode_job_info_reply(&mut payload, shared::Error::NotFound, None);
             assert_eq!(decode_job_info_reply(&payload), Err(shared::Error::NotFound));
+        }
+
+        #[test]
+        fn dev_list_replies_roundtrip_summary_and_entries() {
+            let mut payload = [0xCCu8; 32];
+            let sum = shared::dev_info::DevSummary {
+                dev_count: 7,
+                cpu_count: 2,
+                via_dtb: true,
+                ram_mib: 512,
+                timebase_hz: 10_000_000,
+            };
+            encode_dev_list_summary_reply(&mut payload, shared::Error::Success, Some((sum, 1)));
+            assert_eq!(decode_dev_list_summary_reply(&payload), Ok((sum, 1)));
+
+            let dev = shared::dev_info::DevEntryInfo {
+                dev_class: shared::dev_info::DEV_CLASS_VIRTIO_BLK,
+                irq: 4,
+                owner_ws: 0,
+                version: 1,
+                mmio_base: 0x1000_4000,
+                mmio_size: 0x1000,
+                irq_count: 99,
+            };
+            encode_dev_list_entry_reply(&mut payload, shared::Error::Success, Some((dev, 5)));
+            assert_eq!(decode_dev_list_entry_reply(&payload), Ok((dev, 5)));
+            encode_dev_list_entry_reply(&mut payload, shared::Error::CapDenied, None);
+            assert_eq!(decode_dev_list_entry_reply(&payload), Err(shared::Error::CapDenied));
         }
     }
 }
@@ -1410,6 +1539,8 @@ pub mod bin_protocol {
     pub const TAG_CURL: u32 = 0x6C72_7563; // "curl"
     /// **ADR-T6**：shutdown（第 51 槽；"shut"）。
     pub const TAG_SHUTDOWN: u32 = 0x7475_6873; // "shut"
+    /// **ADR-T9**：lsdev（第 52 槽；"lsde"）。
+    pub const TAG_LSDEV: u32 = 0x6564_736C; // "lsde"
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -1637,6 +1768,10 @@ pub mod bin_protocol {
         BinApp {
             tag: TAG_SHUTDOWN,
             name: "shutdown",
+        },
+        BinApp {
+            tag: TAG_LSDEV,
+            name: "lsdev",
         },
     ];
 }
@@ -2974,6 +3109,106 @@ pub mod syscall {
         Ok((meta as u8, len))
     }
 
+    /// 将外部中断 `irq` 绑定或解绑至 `target_pid`（`SYSCALL_IRQ`, `IRQ_OP_BIND`，需 `KCAP_DEV_MAP`）。
+    #[inline]
+    pub fn irq_bind(irq: usize, target_pid: usize) -> Error {
+        let err: usize;
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::IRQ_OP_BIND as usize => err,
+                in("a1") irq,
+                in("a2") target_pid,
+                in("a7") shared::SYSCALL_IRQ,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        err_of(err)
+    }
+
+    /// 阻塞等待已绑定的外部中断 `irq`（`SYSCALL_IRQ`, `IRQ_OP_WAIT`；超时返回 `(Error::NoData, 0)`）。
+    #[inline]
+    pub fn irq_wait(irq: usize, timeout_ticks: u64) -> (Error, usize) {
+        let (err, count): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::IRQ_OP_WAIT as usize => err,
+                inlateout("a1") irq => count,
+                in("a2") timeout_ticks as usize,
+                in("a7") shared::SYSCALL_IRQ,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), count)
+    }
+
+    /// 确认已处理的外部中断 `irq` 并解除 PLIC 遮罩（`SYSCALL_IRQ`, `IRQ_OP_ACK`）。
+    #[inline]
+    pub fn irq_ack(irq: usize) -> Error {
+        let err: usize;
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::IRQ_OP_ACK as usize => err,
+                in("a1") irq,
+                in("a2") 0usize,
+                in("a7") shared::SYSCALL_IRQ,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        err_of(err)
+    }
+
+    /// 查询 FDT 平台设备摘要（`WS_OP_DEV_INFO`, `DEV_QUERY_SUMMARY`，需 `KCAP_PROC`）。
+    pub fn dev_info_summary() -> Result<shared::dev_info::DevSummary, Error> {
+        let (err, raw) = workspace(
+            shared::WS_OP_DEV_INFO as usize,
+            shared::dev_info::DEV_QUERY_SUMMARY,
+            0,
+        );
+        if err == Error::Success {
+            Ok(shared::dev_info::DevSummary::unpack(raw as u64))
+        } else {
+            Err(err)
+        }
+    }
+
+    /// 查询第 `idx` 个平台硬件设备详情与实时 PLIC 中断计数（`WS_OP_DEV_INFO`）。
+    pub fn dev_info_entry(idx: usize) -> Result<shared::dev_info::DevEntryInfo, Error> {
+        let (e0, w0) = workspace(
+            shared::WS_OP_DEV_INFO as usize,
+            shared::dev_info::DEV_QUERY_WORD0_BASE | (idx & 0xFF),
+            0,
+        );
+        if e0 != Error::Success {
+            return Err(e0);
+        }
+        let (e1, w1) = workspace(
+            shared::WS_OP_DEV_INFO as usize,
+            shared::dev_info::DEV_QUERY_WORD1_BASE | (idx & 0xFF),
+            0,
+        );
+        if e1 != Error::Success {
+            return Err(e1);
+        }
+        Ok(shared::dev_info::DevEntryInfo::unpack(w0 as u64, w1 as u64))
+    }
+
+    /// 查询指定 Workspace 在 FDT 设备表中的 VirtIO-blk/VirtIO-net 分配索引（`WS_OP_DEV_INFO`）。
+    pub fn dev_info_ws_assign(ws_id: usize) -> Result<shared::dev_info::WsDevAssign, Error> {
+        let (err, raw) = workspace(
+            shared::WS_OP_DEV_INFO as usize,
+            shared::dev_info::DEV_QUERY_WS_ASSIGN_BASE | (ws_id & 0xFF),
+            0,
+        );
+        if err == Error::Success {
+            Ok(shared::dev_info::WsDevAssign::unpack(raw as u64))
+        } else {
+            Err(err)
+        }
+    }
+
     #[inline]
     fn workspace_regs(op: usize, meta: usize, words: &mut [usize; 4]) -> (Error, usize) {
         let err: usize;
@@ -3346,15 +3581,15 @@ pub mod bump {
 mod bin_table_tests {
     use super::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CURL, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG, TAG_DNS,
-        TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_MORE, TAG_MV,
+        TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_LSDEV, TAG_MORE, TAG_MV,
         TAG_NETSTAT, TAG_PING, TAG_SHUTDOWN, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ,
         TAG_UPTIME, TAG_WC, TAG_WHICH,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
-    fn bin_table_has_51_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 51);
+    fn bin_table_has_52_unique_entries() {
+        assert_eq!(BIN_APPS.len(), 52);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
         assert_eq!(BIN_APPS[23].name, "mv");
@@ -3409,6 +3644,8 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[49].tag, TAG_CURL);
         assert_eq!(BIN_APPS[50].name, "shutdown");
         assert_eq!(BIN_APPS[50].tag, TAG_SHUTDOWN);
+        assert_eq!(BIN_APPS[51].name, "lsdev");
+        assert_eq!(BIN_APPS[51].tag, TAG_LSDEV);
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(
                 a.tag,

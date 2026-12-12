@@ -60,6 +60,8 @@ const REG_QUEUE_NUM: usize = 0x038;
 const REG_QUEUE_ALIGN: usize = 0x03C;
 const REG_QUEUE_PFN: usize = 0x040;
 const REG_QUEUE_NOTIFY: usize = 0x050;
+const REG_INTERRUPT_STATUS: usize = 0x060;
+const REG_INTERRUPT_ACK: usize = 0x064;
 const REG_STATUS: usize = 0x070;
 /// net 设备 config 空间（MAC 6 字节 @ 0x100）。
 const REG_CONFIG: usize = 0x100;
@@ -489,40 +491,62 @@ impl VirtioChannel {
         Ok(())
     }
 
-    /// TX 确认等待（有界 used 轮询；无 MMIO）。超限 → DeviceError
-    /// （帧状态未知——POC 设备健康下不可达，上层诊断可见）。
-    pub fn tx_reap(&mut self) -> Result<(), ChannelError> {
+    /// 读取并确认 VirtIO MMIO `InterruptStatus`（`0x060` -> `0x064`），清零设备侧电平中断线。
+    pub fn ack_interrupt(&self) -> u32 {
+        if self.mmio == 0 {
+            return 0;
+        }
+        let st = mmio_read32(self.mmio, REG_INTERRUPT_STATUS);
+        if st != 0 {
+            mmio_write32(self.mmio, REG_INTERRUPT_ACK, st);
+        }
+        st
+    }
+
+    /// 非自旋单次检查 TX `used` 环完成度：已精确完成返回 `Ok(true)`，未完成返回 `Ok(false)`，
+    /// 异常乱序/越界完成立即置 `uncertain` 并返回 `Err(ChannelError::DeviceError)`。
+    pub fn try_tx_reap(&mut self) -> Result<bool, ChannelError> {
         let Some(pending) = self.pending_tx else {
             return Err(ChannelError::DeviceError);
         };
         if pending.uncertain || pending.used_at_publish != self.used_tx {
             return Err(ChannelError::DeviceError);
         }
+        let used_idx = dma_read16(self.dma_va, USED_TX_OFF + 2);
+        if used_idx == self.used_tx {
+            return Ok(false);
+        }
+        after_used_idx();
+        let ring_off = USED_TX_OFF + 4 + (self.used_tx as usize & (QUEUE_CAP - 1)) * 8;
+        let completed_id = dma_read32(self.dma_va, ring_off);
+        if used_idx != self.used_tx.wrapping_add(1) || completed_id != u32::from(pending.descriptor)
+        {
+            self.pending_tx = Some(PendingTx {
+                uncertain: true,
+                ..pending
+            });
+            return Err(ChannelError::DeviceError);
+        }
+        self.used_tx = used_idx;
+        self.pending_tx = None;
+        Ok(true)
+    }
+
+    /// TX 确认等待（有界 used 轮询；无 MMIO）。超限 → DeviceError
+    /// （帧状态未知——POC 设备健康下不可达，上层诊断可见）。
+    pub fn tx_reap(&mut self) -> Result<(), ChannelError> {
         let mut bound = TX_REAP_BOUND;
         loop {
-            let used_idx = dma_read16(self.dma_va, USED_TX_OFF + 2);
-            if used_idx != self.used_tx {
-                after_used_idx();
-                let ring_off = USED_TX_OFF + 4 + (self.used_tx as usize & (QUEUE_CAP - 1)) * 8;
-                let completed_id = dma_read32(self.dma_va, ring_off);
-                if used_idx != self.used_tx.wrapping_add(1)
-                    || completed_id != u32::from(pending.descriptor)
-                {
+            if self.try_tx_reap()? {
+                return Ok(());
+            }
+            if bound == 0 {
+                if let Some(pending) = self.pending_tx {
                     self.pending_tx = Some(PendingTx {
                         uncertain: true,
                         ..pending
                     });
-                    return Err(ChannelError::DeviceError);
                 }
-                self.used_tx = used_idx;
-                self.pending_tx = None;
-                return Ok(());
-            }
-            if bound == 0 {
-                self.pending_tx = Some(PendingTx {
-                    uncertain: true,
-                    ..pending
-                });
                 return Err(ChannelError::DeviceError);
             }
             bound -= 1;
@@ -585,6 +609,37 @@ impl VirtioChannel {
 }
 
 impl VirtioChannel {
+    /// 提交单帧并通过 `wait_step` 阻塞等待外设中断确认完成（ADR-T9）。
+    pub fn send_with_wait(
+        &mut self,
+        data: &[u8],
+        mut wait_step: impl FnMut(&mut Self) -> bool,
+    ) -> Result<(), ChannelError> {
+        let now = (self.clock)();
+        self.tx_enqueue(data)?;
+        self.notify_available(1, USED_TX_OFF);
+        loop {
+            if self.try_tx_reap()? {
+                break;
+            }
+            if !wait_step(self) {
+                if let Some(pending) = self.pending_tx {
+                    self.pending_tx = Some(PendingTx {
+                        uncertain: true,
+                        ..pending
+                    });
+                }
+                return Err(ChannelError::DeviceError);
+            }
+        }
+        self.metrics.tx_frames += 1;
+        self.metrics.tx_bytes += data.len() as u64;
+        if self.metrics.start_ticks == 0 {
+            self.metrics.start_ticks = now;
+        }
+        Ok(())
+    }
+
     pub fn send(&mut self, data: &[u8]) -> Result<(), ChannelError> {
         let now = (self.clock)();
         self.tx_enqueue(data)?;
@@ -1024,5 +1079,31 @@ mod tests {
             assert_eq!(ch.metrics.rx_bytes, data_len as u64);
             assert_eq!(ch.metrics.end_ticks, 42);
         }
+    }
+
+    #[test]
+    fn send_with_wait_acks_interrupt_and_preserves_pending_on_timeout() {
+        let (_buf, va) = fake_dma();
+        let mut mmio = fake_mmio();
+        mmio[REG_INTERRUPT_STATUS / 4] = 0x1;
+        let mut ch = VirtioChannel::new(mmio.as_mut_ptr() as usize, va, 0x8560_0000, fake_clock);
+        let mut waits = 0usize;
+        assert_eq!(
+            ch.send_with_wait(b"irq-tx", |drv| {
+                waits += 1;
+                assert_eq!(drv.ack_interrupt(), 0x1);
+                dma_write32(va, USED_TX_OFF + 4, 0);
+                dma_write16(va, USED_TX_OFF + 2, 1);
+                true
+            }),
+            Ok(())
+        );
+        assert_eq!(waits, 1);
+        assert_eq!(mmio[REG_INTERRUPT_ACK / 4], 0x1);
+        assert_eq!(ch.metrics.tx_frames, 1);
+
+        // Timeout marks the outstanding TX descriptor uncertain so DMA ownership cannot alias.
+        assert_eq!(ch.send_with_wait(b"timeout", |_drv| false), Err(ChannelError::DeviceError));
+        assert_eq!(ch.tx_enqueue(b"blocked"), Err(ChannelError::DeviceError));
     }
 }

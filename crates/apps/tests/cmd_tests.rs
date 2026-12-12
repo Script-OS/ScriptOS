@@ -231,13 +231,15 @@ fn launch_target_maps_known_apps_and_rejects_unknown() {
 fn bin_table_tags_are_unique() {
     use sos_services::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CURL, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG,
-        TAG_DNS, TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_MORE, TAG_MV,
-        TAG_NETSTAT, TAG_PING, TAG_SHELL, TAG_SHUTDOWN, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME,
-        TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
+        TAG_DNS, TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_LSDEV,
+        TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_PING, TAG_SHELL, TAG_SHUTDOWN, TAG_SORT, TAG_TOP,
+        TAG_TR, TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
     };
-    assert_eq!(BIN_APPS.len(), 51);
+    assert_eq!(BIN_APPS.len(), 52);
     assert_eq!(BIN_APPS[50].name, "shutdown");
     assert_eq!(BIN_APPS[50].tag, TAG_SHUTDOWN);
+    assert_eq!(BIN_APPS[51].name, "lsdev");
+    assert_eq!(BIN_APPS[51].tag, TAG_LSDEV);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -2580,4 +2582,40 @@ fn adr_t6_shell_and_shutdown_cli_parsers_and_help_width() {
     assert_eq!(parse_shutdown_args(&["--help"]), Ok(ShutdownCmd::Help));
     assert_eq!(parse_shutdown_args(&["help"]), Ok(ShutdownCmd::Help));
     assert!(parse_shutdown_args(&["later"]).is_err());
+}
+
+#[test]
+fn adr_t9_lsdev_cli_parser_labels_and_help_width() {
+    use apps::cmd::{dev_class_label, dev_owner_label, parse_lsdev_args, LsdevCmd, LSDEV_HELP};
+
+    for line in LSDEV_HELP.lines() {
+        assert!(
+            line.chars().count() <= 78,
+            "LSDEV_HELP line exceeds 78 columns: {line:?}"
+        );
+    }
+    assert_eq!(parse_lsdev_args(&[]), Ok(LsdevCmd::List { verbose: false }));
+    assert_eq!(
+        parse_lsdev_args(&["-v"]),
+        Ok(LsdevCmd::List { verbose: true })
+    );
+    assert_eq!(
+        parse_lsdev_args(&["--verbose"]),
+        Ok(LsdevCmd::List { verbose: true })
+    );
+    assert_eq!(parse_lsdev_args(&["-h"]), Ok(LsdevCmd::Help));
+    assert_eq!(parse_lsdev_args(&["--help"]), Ok(LsdevCmd::Help));
+    assert_eq!(parse_lsdev_args(&["help"]), Ok(LsdevCmd::Help));
+    assert!(parse_lsdev_args(&["-x"]).is_err());
+
+    assert_eq!(dev_class_label(shared::dev_info::DEV_CLASS_UART), "uart16550");
+    assert_eq!(dev_class_label(shared::dev_info::DEV_CLASS_PLIC), "riscv-plic");
+    assert_eq!(dev_class_label(shared::dev_info::DEV_CLASS_VIRTIO_NET), "virtio-net");
+    assert_eq!(dev_class_label(shared::dev_info::DEV_CLASS_VIRTIO_BLK), "virtio-blk");
+    assert_eq!(dev_class_label(shared::dev_info::DEV_CLASS_VIRTIO_OTHER), "virtio-dev");
+    assert_eq!(dev_class_label(0xFF), "unknown");
+
+    assert_eq!(dev_owner_label(shared::dev_info::DEV_OWNER_HS), "hs");
+    assert_eq!(dev_owner_label(0), "ws");
+    assert_eq!(dev_owner_label(shared::dev_info::DEV_OWNER_NONE), "unassigned");
 }

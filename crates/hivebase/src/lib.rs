@@ -15,6 +15,7 @@ pub mod console;
 mod context;
 #[cfg(target_arch = "riscv64")]
 mod csr;
+pub mod fdt;
 mod frames;
 pub mod klog;
 mod lifecycle;
@@ -38,6 +39,7 @@ use context::GuestContext;
 use context::GuestState;
 
 pub(crate) const HVIP_VSTIP_BIT: usize = 1 << 6;
+pub(crate) const HVIP_VSEIP_BIT: usize = 1 << 10;
 
 #[cfg(target_arch = "riscv64")]
 static SHUTDOWN_REQ: AtomicBool = AtomicBool::new(false);
@@ -83,11 +85,11 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     klog::boot_str("[hivebase] init HS hypervisor substrate\n");
     trap::configure_traps();
     console::uart_enable_fifo();
+    fdt::discover(dtb);
+    ram::discover(dtb);
     plic::init_global();
     plic::init_hart(mp::init_hart_id());
     console::enable_rx_irq();
-
-    ram::discover(dtb);
     alloc::init();
     frames::init();
     alloc::pt_slab_init();
@@ -188,6 +190,9 @@ pub(crate) fn run_hart_scheduler(hart_id: usize, is_init_hart: bool) {
                             c.saved_hvip |= HVIP_VSTIP_BIT;
                             c.timer_deadline = u64::MAX;
                         }
+                        if plic::has_pending_ws_irqs(ws_id) {
+                            c.saved_hvip |= HVIP_VSEIP_BIT;
+                        }
                         c.timer_deadline
                     } else {
                         u64::MAX
@@ -265,7 +270,7 @@ pub(crate) fn run_hart_scheduler(hart_id: usize, is_init_hart: bool) {
 /// 冻结中的 Guest 绝不累积过期的 `HVIP_VSTIP`。
 pub(crate) fn inject_expired_timer(c: &mut GuestContext, now: u64) -> bool {
     if c.state.is_live() && !c.frozen && now >= c.timer_deadline {
-        c.saved_hvip = HVIP_VSTIP_BIT;
+        c.saved_hvip |= HVIP_VSTIP_BIT;
         c.timer_deadline = u64::MAX;
         true
     } else {

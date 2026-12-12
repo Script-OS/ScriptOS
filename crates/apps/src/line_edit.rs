@@ -321,6 +321,7 @@ pub fn subcommands_for(cmd: &[u8]) -> &'static [&'static [u8]] {
         b"ps" => &[b"ipc", b"stats", b"-i", b"-s"],
         b"top" => &[b"-b", b"--batch", b"-n", b"-d", b"--help"],
         b"dmesg" => &[b"-c", b"--clear", b"--help"],
+        b"lsdev" => &[b"-v", b"--verbose", b"--help"],
         b"uname" => &[b"-a", b"-s", b"-r", b"-m", b"--help"],
         b"env" => &[
             b"status", b"base", b"get", b"set", b"unset", b"commit", b"-i", b"-u", b"--help",

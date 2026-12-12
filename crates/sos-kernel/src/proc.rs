@@ -46,6 +46,13 @@ pub enum ProcState {
     Faulted = 5,
     BlockedPipeRead = 6,
     BlockedPipeWrite = 7,
+    BlockedIrq = 8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IrqWaitOutcome {
+    Ready,
+    Blocked,
 }
 
 /// 零分配进程级内核遥测计数（S3：通过 `SYSCALL_PROC_METRICS` 向持 `KCAP_PROC` 的根服务暴露）。
@@ -231,6 +238,9 @@ static POOL_USED: PoolUsed = PoolUsed(UnsafeCell::new([false; IPC_POOL_TOTAL]));
 
 static mut CURRENT_PID: usize = IDLE_PID;
 static mut GLOBAL_MIN_VTIME: u64 = 0;
+static mut IRQ_OWNER: [u8; shared::MAX_IRQS] = [0; shared::MAX_IRQS];
+static mut IRQ_PENDING: u64 = 0;
+static mut WAIT_IRQ: [u8; MAX_PROCS] = [0; MAX_PROCS];
 
 /// 供 `entry.S` 读取的三个当前执行上下文投影。
 #[no_mangle]
@@ -262,6 +272,9 @@ pub fn init() {
         }
         *POOL_USED.0.get() = [false; IPC_POOL_TOTAL];
         GLOBAL_MIN_VTIME = 0;
+        IRQ_OWNER = [0; shared::MAX_IRQS];
+        IRQ_PENDING = 0;
+        WAIT_IRQ = [0; MAX_PROCS];
     }
 }
 
@@ -491,15 +504,132 @@ pub fn earliest_sleep_deadline(now: u64) -> Option<u64> {
     for pid in 1..MAX_PROCS {
         unsafe {
             let p = proc_ptr(pid);
-            if (*p).state == ProcState::Ready && (*p).sleep_until > now {
+            if matches!((*p).state, ProcState::Ready | ProcState::BlockedIrq)
+                && (*p).sleep_until != 0
+            {
+                let dl = (*p).sleep_until.max(now);
                 min_deadline = Some(match min_deadline {
-                    Some(cur) => cur.min((*p).sleep_until),
-                    None => (*p).sleep_until,
+                    Some(cur) => cur.min(dl),
+                    None => dl,
                 });
             }
         }
     }
     min_deadline
+}
+
+/// 绑定或解绑外部中断号 `irq`（`1..MAX_IRQS`）至用户态驱动 `owner_pid`（`0` = 解绑）。
+/// 返回 `Ok(true)` 表示已绑定到存活进程，调用方应通知 HS 确保 PLIC 取消遮罩。
+pub fn irq_bind(irq: usize, owner_pid: usize) -> Result<bool, Error> {
+    if irq == 0 || irq >= shared::MAX_IRQS {
+        return Err(Error::InvalidArg);
+    }
+    unsafe {
+        let prev = IRQ_OWNER[irq] as usize;
+        if prev != IDLE_PID && prev != owner_pid && prev < MAX_PROCS && is_alive(prev) {
+            let p = proc_ptr_mut(prev);
+            if (*p).state == ProcState::BlockedIrq && WAIT_IRQ[prev] as usize == irq {
+                WAIT_IRQ[prev] = 0;
+                (*p).frame.regs[10] = Error::InvalidArg as usize;
+                (*p).frame.regs[11] = 0;
+                (*p).sleep_until = 0;
+                (*p).state = ProcState::Ready;
+                (*p).sched.clamp_on_wake(GLOBAL_MIN_VTIME);
+            }
+        }
+        if owner_pid == 0 {
+            IRQ_OWNER[irq] = 0;
+            IRQ_PENDING &= !(1u64 << irq);
+            return Ok(false);
+        }
+        if owner_pid == IDLE_PID || owner_pid >= MAX_PROCS || !is_alive(owner_pid) {
+            return Err(Error::InvalidPid);
+        }
+        IRQ_OWNER[irq] = owner_pid as u8;
+        IRQ_PENDING &= !(1u64 << irq);
+        Ok(true)
+    }
+}
+
+#[inline]
+pub fn irq_is_owner(irq: usize, pid: usize) -> bool {
+    irq > 0
+        && irq < shared::MAX_IRQS
+        && pid != IDLE_PID
+        && unsafe { IRQ_OWNER[irq] as usize == pid }
+}
+
+/// 确认外部中断前清理内核侧已缓存的同号挂起位（处理同步 DMA 完成与中断并发竞态）。
+#[inline]
+pub fn irq_clear_pending(irq: usize, pid: usize) -> bool {
+    if !irq_is_owner(irq, pid) {
+        return false;
+    }
+    unsafe {
+        IRQ_PENDING &= !(1u64 << irq);
+    }
+    true
+}
+
+/// 等待当前进程已绑定的外部中断 `irq`（若已有挂起位则立即消费返回 `Ready`，否则阻塞为 `BlockedIrq`）。
+pub fn irq_wait(
+    pid: usize,
+    irq: usize,
+    timeout_ticks: u64,
+    now: u64,
+) -> Result<IrqWaitOutcome, Error> {
+    if !irq_is_owner(irq, pid) {
+        return Err(Error::CapDenied);
+    }
+    let bit = 1u64 << irq;
+    unsafe {
+        if (IRQ_PENDING & bit) != 0 {
+            IRQ_PENDING &= !bit;
+            return Ok(IrqWaitOutcome::Ready);
+        }
+        let p = proc_ptr_mut(pid);
+        WAIT_IRQ[pid] = irq as u8;
+        (*p).state = ProcState::BlockedIrq;
+        (*p).sleep_until = if timeout_ticks == 0 {
+            0
+        } else {
+            now.saturating_add(timeout_ticks)
+        };
+        (*p).sched.record_voluntary_switch();
+        Ok(IrqWaitOutcome::Blocked)
+    }
+}
+
+/// 分发从 HS `WS_OP_IRQ_CONSUME` 取回的 64 位外设中断掩码：直接唤醒阻塞中的属主驱动或置位 `IRQ_PENDING`。
+pub fn on_external_irq_mask(mask: u64) -> bool {
+    let mut woke = false;
+    let mut rem = mask & !1u64;
+    unsafe {
+        while rem != 0 {
+            let irq = rem.trailing_zeros() as usize;
+            rem &= rem - 1;
+            if irq >= shared::MAX_IRQS {
+                break;
+            }
+            let owner = IRQ_OWNER[irq] as usize;
+            if owner == IDLE_PID || owner >= MAX_PROCS || !is_alive(owner) {
+                continue;
+            }
+            let p = proc_ptr_mut(owner);
+            if (*p).state == ProcState::BlockedIrq && WAIT_IRQ[owner] as usize == irq {
+                WAIT_IRQ[owner] = 0;
+                (*p).frame.regs[10] = Error::Success as usize;
+                (*p).frame.regs[11] = 1;
+                (*p).sleep_until = 0;
+                (*p).state = ProcState::Ready;
+                (*p).sched.clamp_on_wake(GLOBAL_MIN_VTIME);
+                woke = true;
+            } else {
+                IRQ_PENDING |= 1u64 << irq;
+            }
+        }
+    }
+    woke
 }
 
 #[inline]
@@ -606,6 +736,17 @@ pub fn fault_reply(pid: usize, action: usize) -> Result<FaultReplyOutcome, Error
 pub fn pick_next_ready(_after_pid: usize, now: u64) -> usize {
     unsafe {
         let cur_min_v = GLOBAL_MIN_VTIME;
+        for pid in 1..MAX_PROCS {
+            let p = proc_ptr_mut(pid);
+            if (*p).state == ProcState::BlockedIrq && (*p).sleep_until != 0 && (*p).sleep_until <= now {
+                WAIT_IRQ[pid] = 0;
+                (*p).frame.regs[10] = Error::NoData as usize;
+                (*p).frame.regs[11] = 0;
+                (*p).sleep_until = 0;
+                (*p).state = ProcState::Ready;
+                (*p).sched.clamp_on_wake(cur_min_v);
+            }
+        }
         let mut new_min_v = cur_min_v;
         let picked = sched::pick_next_vtime(MAX_PROCS, &mut new_min_v, |pid| {
             let p = proc_ptr_mut(pid);
@@ -771,7 +912,8 @@ pub fn abort_process(pid: usize) -> Error {
         | ProcState::WaitingIpc
         | ProcState::Faulted
         | ProcState::BlockedPipeRead
-        | ProcState::BlockedPipeWrite => {
+        | ProcState::BlockedPipeWrite
+        | ProcState::BlockedIrq => {
             exit_process(pid);
             Error::Success
         }
@@ -807,9 +949,16 @@ pub fn exit_process(pid: usize) {
     if pid == IDLE_PID || !is_alive(pid) {
         return;
     }
-    // 关键生命周期安全不变量：无条件剥离退出进程持有的全部内核流式管道读写端，唤醒对端（EOF / BrokenPipe）。
+    // 关键生命周期安全不变量：无条件剥离退出进程持有的全部内核流式管道读写端与外设中断绑定。
     crate::pipe::on_process_exit(pid);
     unsafe {
+        WAIT_IRQ[pid] = 0;
+        for irq in 1..shared::MAX_IRQS {
+            if IRQ_OWNER[irq] as usize == pid {
+                IRQ_OWNER[irq] = 0;
+                IRQ_PENDING &= !(1u64 << irq);
+            }
+        }
         let p = proc_ptr_mut(pid);
         loop {
             let Some(msg) = ({

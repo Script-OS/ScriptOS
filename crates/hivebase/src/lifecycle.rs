@@ -127,7 +127,7 @@ pub fn create_workspace_a(name: &'static str) -> Result<usize, CreateError> {
         build_identity_map(root, mid, KERNEL_GUEST_START, KERNEL_GUEST_SIZE);
         build_shared_map(root, mid, SHARED_CACHE_START, SHARED_CACHE_SIZE);
         build_ramdisk_map(root, mid, RAMDISK_START, RAMDISK_SIZE);
-        build_mmio_map(root, mid, shared::virt_mmio::BLOCK.first().copied());
+        build_mmio_map(root, mid, crate::fdt::ws_blk_mmio_pair(0));
         let ctx = &mut (&mut *GUESTS.0.get())[handle].ctx;
         *ctx = GuestContext::new();
         ctx.handle = handle;
@@ -181,7 +181,7 @@ pub fn create_workspace_b(name: &'static str, start_frozen: bool) -> Result<usiz
         build_offset_map(root, mid, KERNEL_GUEST_START, B_GUEST_START, B_GUEST_SIZE);
         build_shared_map(root, mid, SHARED_CACHE_START, SHARED_CACHE_SIZE);
         build_bramdisk_map(root, mid);
-        build_mmio_map(root, mid, shared::virt_mmio::BLOCK.get(1).copied());
+        build_mmio_map(root, mid, crate::fdt::ws_blk_mmio_pair(1));
         hfence_gvma();
         let ctx = &mut (&mut *GUESTS.0.get())[handle].ctx;
         *ctx = GuestContext::new();

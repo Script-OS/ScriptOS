@@ -3,14 +3,14 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use shared::{
-    DeathCause, Error, PIPE_OP_CLOSE, PIPE_OP_CREATE, PIPE_OP_READ, PIPE_OP_WRITE,
-    SYSCALL_FAULT_REPLY, SYSCALL_GETCHAR, SYSCALL_HANDLE_DROP, SYSCALL_HANDLE_GRANT,
-    SYSCALL_HANDLE_MINT, SYSCALL_HANDLE_SEND, SYSCALL_IPC_RECV, SYSCALL_IPC_SEND, SYSCALL_KLOG,
-    SYSCALL_MAP_BLOCK, SYSCALL_MAP_PAGE, SYSCALL_PIPE, SYSCALL_PRINT, SYSCALL_PROCESS_ABORT,
-    SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT, SYSCALL_PROCESS_START, SYSCALL_PROC_ATTENTION,
-    SYSCALL_PROC_METRICS, SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_UNMAP_PAGE, SYSCALL_WATCH,
-    SYSCALL_WORKSPACE, SYSCALL_YIELD, USER_STACK_ELASTIC_MIN_VA, USER_STACK_TOP_VA,
-    WEIGHT_PROC_FG,
+    DeathCause, Error, IRQ_OP_ACK, IRQ_OP_BIND, IRQ_OP_WAIT, PIPE_OP_CLOSE, PIPE_OP_CREATE,
+    PIPE_OP_READ, PIPE_OP_WRITE, SYSCALL_FAULT_REPLY, SYSCALL_GETCHAR, SYSCALL_HANDLE_DROP,
+    SYSCALL_HANDLE_GRANT, SYSCALL_HANDLE_MINT, SYSCALL_HANDLE_SEND, SYSCALL_IPC_RECV,
+    SYSCALL_IPC_SEND, SYSCALL_IRQ, SYSCALL_KLOG, SYSCALL_MAP_BLOCK, SYSCALL_MAP_PAGE, SYSCALL_PIPE,
+    SYSCALL_PRINT, SYSCALL_PROCESS_ABORT, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT,
+    SYSCALL_PROCESS_START, SYSCALL_PROC_ATTENTION, SYSCALL_PROC_METRICS, SYSCALL_TIME,
+    SYSCALL_UNMAP_BLOCK, SYSCALL_UNMAP_PAGE, SYSCALL_WATCH, SYSCALL_WORKSPACE, SYSCALL_YIELD,
+    USER_STACK_ELASTIC_MIN_VA, USER_STACK_TOP_VA, WEIGHT_PROC_FG,
 };
 
 use crate::console::{
@@ -21,8 +21,10 @@ use crate::csr;
 use crate::proc;
 
 const INTR_CAUSE_VSTIMER: usize = 5;
+const INTR_CAUSE_VSEXT: usize = 9;
 const INTR_BIT: usize = 1 << (usize::BITS - 1);
 const SIP_STIP: usize = 1 << 5;
+const SIP_SEIP: usize = 1 << 9;
 /// 50ms 时间片（QEMU virt CLINT 10MHz）。
 pub const TIME_SLICE: usize = 500_000;
 /// 显式空闲让出（`SYSCALL_YIELD(a0 > 0)`）的最小/最大 VS `wfi` 休眠窗口（1ms..5s @ 10MHz；PLIC UART0 IRQ 10 与切屏 IPI < 1ms 提前唤醒）。
@@ -39,12 +41,27 @@ pub fn arm_next_slice() {
     ecall_set_timer(deadline as usize);
 }
 
+fn dispatch_vsext_irqs() -> bool {
+    let (err, mask) = crate::console::ecall_workspace(shared::WS_OP_IRQ_CONSUME as usize, 0, 0);
+    if err == Error::Success as usize && mask != 0 {
+        proc::on_external_irq_mask(mask as u64)
+    } else {
+        false
+    }
+}
+
 fn idle_wfi(target_wake: u64) -> bool {
     let now = csr::rdtime() as u64;
     if target_wake <= now {
         return false;
     }
-    if PENDING_WAKE_HINT.swap(false, Ordering::Relaxed) || (csr::read_sip() & SIP_STIP) != 0 {
+    let sip_before = csr::read_sip();
+    if (sip_before & SIP_SEIP) != 0 {
+        let _ = dispatch_vsext_irqs();
+        arm_next_slice();
+        return false;
+    }
+    if PENDING_WAKE_HINT.swap(false, Ordering::Relaxed) || (sip_before & SIP_STIP) != 0 {
         arm_next_slice();
         return true;
     }
@@ -53,13 +70,18 @@ fn idle_wfi(target_wake: u64) -> bool {
         NEXT_SLICE_DEADLINE.store(target_wake, Ordering::Relaxed);
         ecall_set_timer(target_wake as usize);
     }
-    // VS 态 `wfi`（vsstatus.SIE == 0, vsie.STIE == 1, hstatus.VTW == 0）：
-    // QEMU 将 vCPU 挂起至 HS stimecmp == target_wake 或 PLIC UART0 RX 注入 HVIP_VSTIP 后于 wfi+4 继续执行。
+    // VS 态 `wfi`（vsstatus.SIE == 0, vsie.STIE|SEIE == 1, hstatus.VTW == 0）：
+    // QEMU 将 vCPU 挂起至 HS stimecmp == target_wake、UART0 注入 HVIP_VSTIP 或外设注入 HVIP_VSEIP 后于 wfi+4 继续执行。
     unsafe {
         core::arch::asm!("wfi", options(nomem, nostack));
     }
     let after = csr::rdtime() as u64;
-    let stip = (csr::read_sip() & SIP_STIP) != 0;
+    let sip_after = csr::read_sip();
+    if (sip_after & SIP_SEIP) != 0 {
+        let _ = dispatch_vsext_irqs();
+        arm_next_slice();
+    }
+    let stip = (sip_after & SIP_STIP) != 0;
     if stip || after >= NEXT_SLICE_DEADLINE.load(Ordering::Relaxed) {
         arm_next_slice();
     }
@@ -92,6 +114,20 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             proc::switch_to(next);
             arm_next_slice();
             return 1;
+        }
+        if cause == INTR_CAUSE_VSEXT {
+            let woke = dispatch_vsext_irqs();
+            if woke {
+                PENDING_WAKE_HINT.store(true, Ordering::Relaxed);
+                let cur = proc::current_pid();
+                let now = csr::rdtime() as u64;
+                proc::charge_running(cur, now, false);
+                proc::make_ready(cur);
+                let next = proc::pick_next_ready(cur, now);
+                proc::switch_to(next);
+                return 1;
+            }
+            return 0;
         }
         log_both_str("[sos-kernel] PANIC: unexpected interrupt scause=");
         log_both_hex(scause);
@@ -540,6 +576,86 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                         0
                     }
                 },
+                SYSCALL_IRQ => match a0 as u32 {
+                    IRQ_OP_BIND => {
+                        let err = if !proc::has_kernel_cap(cur, proc::KCAP_DEV_MAP) {
+                            Error::CapDenied
+                        } else {
+                            match proc::irq_bind(a1, a2) {
+                                Ok(true) => {
+                                    let (werr, _) = crate::console::ecall_workspace(
+                                        shared::WS_OP_IRQ_ACK as usize,
+                                        a1,
+                                        0,
+                                    );
+                                    if werr == Error::Success as usize {
+                                        Error::Success
+                                    } else {
+                                        let _ = proc::irq_bind(a1, 0);
+                                        shared::error_from_code(werr)
+                                    }
+                                }
+                                Ok(false) => Error::Success,
+                                Err(e) => e,
+                            }
+                        };
+                        let ctx = unsafe { proc::frame_mut(cur) };
+                        ctx.regs[10] = err as usize;
+                        ctx.regs[11] = 0;
+                        ctx.sepc += 4;
+                        0
+                    }
+                    IRQ_OP_WAIT => {
+                        let now = csr::rdtime() as u64;
+                        match proc::irq_wait(cur, a1, a2 as u64, now) {
+                            Ok(proc::IrqWaitOutcome::Ready) => {
+                                let ctx = unsafe { proc::frame_mut(cur) };
+                                ctx.regs[10] = Error::Success as usize;
+                                ctx.regs[11] = 1;
+                                ctx.sepc += 4;
+                                0
+                            }
+                            Ok(proc::IrqWaitOutcome::Blocked) => {
+                                unsafe { proc::frame_mut(cur).sepc += 4 };
+                                proc::charge_running(cur, now, false);
+                                let next = proc::pick_next_ready(cur, now);
+                                proc::switch_to(next);
+                                1
+                            }
+                            Err(e) => {
+                                let ctx = unsafe { proc::frame_mut(cur) };
+                                ctx.regs[10] = e as usize;
+                                ctx.regs[11] = 0;
+                                ctx.sepc += 4;
+                                0
+                            }
+                        }
+                    }
+                    IRQ_OP_ACK => {
+                        let err = if !proc::irq_clear_pending(a1, cur) {
+                            Error::CapDenied as usize
+                        } else {
+                            crate::console::ecall_workspace(
+                                shared::WS_OP_IRQ_ACK as usize,
+                                a1,
+                                0,
+                            )
+                            .0
+                        };
+                        let ctx = unsafe { proc::frame_mut(cur) };
+                        ctx.regs[10] = err;
+                        ctx.regs[11] = 0;
+                        ctx.sepc += 4;
+                        0
+                    }
+                    _ => {
+                        let ctx = unsafe { proc::frame_mut(cur) };
+                        ctx.regs[10] = Error::InvalidArg as usize;
+                        ctx.regs[11] = 0;
+                        ctx.sepc += 4;
+                        0
+                    }
+                },
                 other => {
                     log_both_str("[sos-kernel] fatal: pid ");
                     log_both_dec(cur);
@@ -676,7 +792,7 @@ fn workspace(regs: &mut [usize; 32]) -> (usize, usize) {
         22 if arg <= 1 => ecall_workspace(op, meta, arg),
         23 if (1..=10_000).contains(&arg) => ecall_workspace(op, meta, arg),
         24 if arg <= 4 => ecall_workspace(op, meta, arg),
-        25 if arg == 0 => ecall_workspace(op, meta, arg),
+        25 | 26 if arg == 0 => ecall_workspace(op, meta, arg),
         _ => invalid,
     }
 }

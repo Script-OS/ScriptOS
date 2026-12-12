@@ -479,11 +479,17 @@ pub fn release_guest(
                     ctx.state = GuestState::Dead;
                 } else {
                     ctx.state = GuestState::Ready;
-                    // 若前台串口唤醒与 guest 退出竞态到达（IPI 将被下一轮 clear_ssip 吞掉），
-                    // 在归还为 Ready 时立即折叠为挂起 VSTIP 与 0 截止时刻，杜绝 lost-wakeup。
-                    if !ctx.frozen && !ctx.idle && workspace::take_fg_wake(ws_id) {
-                        ctx.timer_deadline = 0;
-                        ctx.saved_hvip |= crate::HVIP_VSTIP_BIT;
+                    // 若前台串口唤醒或外设硬件中断与 guest 退出竞态到达（IPI 将被下一轮 clear_ssip 吞掉），
+                    // 在归还为 Ready 时立即折叠为挂起 VSTIP / VSEIP 与 0 截止时刻，杜绝 lost-wakeup。
+                    if !ctx.frozen && !ctx.idle {
+                        if workspace::take_fg_wake(ws_id) {
+                            ctx.timer_deadline = 0;
+                            ctx.saved_hvip |= crate::HVIP_VSTIP_BIT;
+                        }
+                        if crate::plic::has_pending_ws_irqs(ws_id) {
+                            ctx.timer_deadline = 0;
+                            ctx.saved_hvip |= crate::HVIP_VSEIP_BIT;
+                        }
                     }
                 }
             }

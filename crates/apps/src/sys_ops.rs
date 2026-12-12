@@ -5,15 +5,16 @@
 
 use crate::client;
 use crate::cmd::{
-    classify, decode_net_sync_frame, disk_capacity_kib, encode_net_sync_frame, format_uname,
-    format_uptime_hms, is_help_flag, is_help_opt, launch_target, parse_handoff_src,
-    parse_kill_args, parse_lore_init_mode, parse_pid, parse_shutdown_args,
-    parse_supervised_service, parse_sync_class, parse_uname_args, parse_ws_attention,
-    parse_ws_create_args, vfs_err_name, ws_state_name, FreeSummary, KillCmd, KillTarget,
-    ShellCmd, ShutdownCmd, UnameCmd, ARGC_MAX, CAPS_HELP, DF_HELP, DMESG_HELP, FREE_HELP,
-    KILL_HELP, LORE_HELP, NET_SYNC_FRAME_LEN, NET_SYNC_PKT_ACK, NET_SYNC_PKT_DATA,
-    NET_SYNC_PKT_HELLO, NET_SYNC_ROLE_CLIENT, NET_SYNC_ROLE_SERVER, PS_HELP, RUN_HELP,
-    SHELL_PATH_MAX, SHUTDOWN_HELP, UNAME_HELP, UPTIME_HELP, WHICH_HELP, WS_HELP,
+    classify, decode_net_sync_frame, dev_class_label, dev_owner_label, disk_capacity_kib,
+    encode_net_sync_frame, format_uname, format_uptime_hms, is_help_flag, is_help_opt,
+    launch_target, parse_handoff_src, parse_kill_args, parse_lore_init_mode, parse_lsdev_args,
+    parse_pid, parse_shutdown_args, parse_supervised_service, parse_sync_class, parse_uname_args,
+    parse_ws_attention, parse_ws_create_args, vfs_err_name, ws_state_name, FreeSummary, KillCmd,
+    KillTarget, LsdevCmd, ShellCmd, ShutdownCmd, UnameCmd, ARGC_MAX, CAPS_HELP, DF_HELP,
+    DMESG_HELP, FREE_HELP, KILL_HELP, LORE_HELP, LSDEV_HELP, NET_SYNC_FRAME_LEN,
+    NET_SYNC_PKT_ACK, NET_SYNC_PKT_DATA, NET_SYNC_PKT_HELLO, NET_SYNC_ROLE_CLIENT,
+    NET_SYNC_ROLE_SERVER, PS_HELP, RUN_HELP, SHELL_PATH_MAX, SHUTDOWN_HELP, UNAME_HELP,
+    UPTIME_HELP, WHICH_HELP, WS_HELP,
 };
 use shared::{
     Error, Message, FAULT_ACTION_RESUME, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND,
@@ -55,9 +56,10 @@ use sos_services::net_protocol::{
 };
 use sos_services::package_image::ActiveSelection;
 use sos_services::pm_protocol::{
-    decode_proc_stats_reply, ProcStats, CMD_CHECK_HANDLE, CMD_KILL_JOB, CMD_PROC_STATS,
-    CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_WS_OP, IP_PID, KILL_TARGET_JOB, KILL_TARGET_PID,
-    MM_PID, PM_PID,
+    decode_dev_list_entry_reply, decode_dev_list_summary_reply, decode_proc_stats_reply,
+    ProcStats, CMD_CHECK_HANDLE, CMD_DEV_LIST, CMD_KILL_JOB, CMD_PROC_STATS, CMD_SUPERVISE_FAULT,
+    CMD_SYSTEM_SHUTDOWN, CMD_WS_OP, DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID,
+    KILL_TARGET_JOB, KILL_TARGET_PID, MM_PID, PM_PID,
 };
 use sos_services::reg_protocol::CMD_QUERY_SCHEMA;
 use sos_services::schema::{decode_query_reply, encode_query_req, OpcodeSpec, DRIVER_CONTRACTS};
@@ -2246,6 +2248,10 @@ fn check_handle_semantics() -> u32 {
         || syscall::proc_metrics(PM_PID, metrics_buf.as_mut_ptr()).0 != Error::CapDenied
         || syscall::proc_attention(PM_PID, 0).0 != Error::CapDenied
         || syscall::pipe_create(PM_PID, SHELL_PID).0 != Error::CapDenied
+        || syscall::irq_bind(1, SHELL_PID) != Error::CapDenied
+        || syscall::irq_wait(1, 0).0 != Error::CapDenied
+        || syscall::irq_ack(1) != Error::CapDenied
+        || syscall::workspace(shared::WS_OP_DEV_INFO as usize, 0, 0).0 != Error::CapDenied
     {
         putstr("caps: unprivileged kernel syscall was NOT rejected with CapDenied\n");
         return 1;
@@ -4859,5 +4865,229 @@ pub fn shutdown() -> u32 {
         putstr("\n");
         return 1;
     }
+    0
+}
+
+fn lsdev_out_padded(text: &str, width: usize) {
+    out_str(text);
+    let len = text.len();
+    if len < width {
+        const SPACES: &[u8; 16] = b"                ";
+        let mut rem = width - len;
+        while rem > 0 {
+            let chunk = rem.min(SPACES.len());
+            let s = unsafe { core::str::from_utf8_unchecked(&SPACES[..chunk]) };
+            out_str(s);
+            rem -= chunk;
+        }
+    }
+}
+
+fn lsdev_fmt_u64(mut val: u64, buf: &mut [u8; 24]) -> &str {
+    if val == 0 {
+        buf[0] = b'0';
+        return unsafe { core::str::from_utf8_unchecked(&buf[..1]) };
+    }
+    let mut pos = buf.len();
+    while val > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (val % 10) as u8;
+        val /= 10;
+    }
+    unsafe { core::str::from_utf8_unchecked(&buf[pos..]) }
+}
+
+fn lsdev_fmt_hex32(val: u32, buf: &mut [u8; 10]) -> &str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    buf[0] = b'0';
+    buf[1] = b'x';
+    for i in 0..8 {
+        let nib = ((val >> ((7 - i) * 4)) & 0xf) as usize;
+        buf[2 + i] = HEX[nib];
+    }
+    unsafe { core::str::from_utf8_unchecked(&buf[..10]) }
+}
+
+fn lsdev_fmt_size(bytes: u32, buf: &mut [u8; 24]) -> &str {
+    let mut dec = [0u8; 24];
+    let (num, suffix) = if bytes >= 1024 * 1024 && (bytes % (1024 * 1024)) == 0 {
+        ((bytes / (1024 * 1024)) as u64, "MiB")
+    } else if bytes >= 1024 && (bytes % 1024) == 0 {
+        ((bytes / 1024) as u64, "KiB")
+    } else {
+        (bytes as u64, "B")
+    };
+    let ds = lsdev_fmt_u64(num, &mut dec);
+    let total = ds.len() + suffix.len();
+    buf[..ds.len()].copy_from_slice(ds.as_bytes());
+    buf[ds.len()..total].copy_from_slice(suffix.as_bytes());
+    unsafe { core::str::from_utf8_unchecked(&buf[..total]) }
+}
+
+pub fn lsdev() -> u32 {
+    let mut argv = [""; ARGC_MAX];
+    let mut argc = 0usize;
+    while argc < argv.len() {
+        let Some(raw) = sos_app::arg(argc) else {
+            break;
+        };
+        let Ok(s) = core::str::from_utf8(raw) else {
+            putstr("lsdev: usage: lsdev [-v | --verbose | -h | --help]\n");
+            return 2;
+        };
+        argv[argc] = s;
+        argc += 1;
+    }
+
+    let verbose = match parse_lsdev_args(&argv[..argc]) {
+        Ok(LsdevCmd::Help) => {
+            out_str(LSDEV_HELP);
+            return 0;
+        }
+        Ok(LsdevCmd::List { verbose }) => verbose,
+        Err(()) => {
+            putstr("lsdev: usage: lsdev [-v | --verbose | -h | --help]\n");
+            return 2;
+        }
+    };
+
+    let req = client::send_msg_mut();
+    *req = Message::new();
+    req.payload[0] = CMD_DEV_LIST;
+    req.payload[1] = DEV_LIST_OP_SUMMARY;
+    if syscall::ipc_send(PM_PID, req) != Error::Success {
+        putstr("lsdev: pm send failed\n");
+        return 1;
+    }
+    let sum_reply = client::wait_reply(PM_PID, CMD_DEV_LIST);
+    let (summary, caller_ws) = match decode_dev_list_summary_reply(&sum_reply.payload) {
+        Ok(v) => v,
+        Err(err) => {
+            putstr("lsdev: ");
+            putstr(pm_err_name(err));
+            putstr("\n");
+            return 1;
+        }
+    };
+
+    if verbose {
+        out_str("IDX CLASS        MMIO        SIZE     IRQ  OWNER       DRIVER        IRQS      VER\n");
+    } else {
+        out_str("IDX CLASS        MMIO        SIZE     IRQ  OWNER       DRIVER        IRQS\n");
+    }
+
+    let mut idx = 0usize;
+    while idx < summary.dev_count as usize {
+        let req = client::send_msg_mut();
+        *req = Message::new();
+        req.payload[0] = CMD_DEV_LIST;
+        req.payload[1] = DEV_LIST_OP_ENTRY;
+        req.payload[4..8].copy_from_slice(&(idx as u32).to_le_bytes());
+        if syscall::ipc_send(PM_PID, req) != Error::Success {
+            putstr("lsdev: pm entry send failed\n");
+            return 1;
+        }
+        let entry_reply = client::wait_reply(PM_PID, CMD_DEV_LIST);
+        let (dev, driver_pid) = match decode_dev_list_entry_reply(&entry_reply.payload) {
+            Ok(v) => v,
+            Err(err) => {
+                putstr("lsdev: ");
+                putstr(pm_err_name(err));
+                putstr("\n");
+                return 1;
+            }
+        };
+
+        let mut dec_buf = [0u8; 24];
+        let mut hex_buf = [0u8; 10];
+        let mut size_buf = [0u8; 24];
+        let mut owner_buf = [0u8; 16];
+
+        let idx_s = lsdev_fmt_u64(idx as u64, &mut dec_buf);
+        lsdev_out_padded(idx_s, 4);
+        lsdev_out_padded(dev_class_label(dev.dev_class), 13);
+        let mmio_s = lsdev_fmt_hex32(dev.mmio_base, &mut hex_buf);
+        lsdev_out_padded(mmio_s, 12);
+        let size_s = lsdev_fmt_size(dev.mmio_size, &mut size_buf);
+        lsdev_out_padded(size_s, 9);
+
+        let mut irq_buf = [0u8; 24];
+        let irq_s = if dev.irq == 0 {
+            "-"
+        } else {
+            lsdev_fmt_u64(dev.irq as u64, &mut irq_buf)
+        };
+        lsdev_out_padded(irq_s, 5);
+
+        let owner_s = if dev.owner_ws < shared::dev_info::DEV_OWNER_NONE {
+            let mut ws_dec = [0u8; 24];
+            let ws_s = lsdev_fmt_u64(dev.owner_ws as u64, &mut ws_dec);
+            owner_buf[0] = b'w';
+            owner_buf[1] = b's';
+            owner_buf[2..2 + ws_s.len()].copy_from_slice(ws_s.as_bytes());
+            unsafe { core::str::from_utf8_unchecked(&owner_buf[..2 + ws_s.len()]) }
+        } else {
+            dev_owner_label(dev.owner_ws)
+        };
+        lsdev_out_padded(owner_s, 12);
+
+        let driver_s = if dev.owner_ws == shared::dev_info::DEV_OWNER_HS {
+            match dev.dev_class {
+                shared::dev_info::DEV_CLASS_PLIC => "hs:plic",
+                shared::dev_info::DEV_CLASS_UART => "hs:uart",
+                _ => "hs",
+            }
+        } else if driver_pid == BLK_PID as u8 {
+            "blk(pid=6)"
+        } else if driver_pid == NET_PID as u8 {
+            "net(pid=8)"
+        } else if dev.owner_ws < shared::dev_info::DEV_OWNER_NONE {
+            match dev.dev_class {
+                shared::dev_info::DEV_CLASS_VIRTIO_BLK => "blk(other-ws)",
+                shared::dev_info::DEV_CLASS_VIRTIO_NET => "net(other-ws)",
+                _ => "-",
+            }
+        } else {
+            "-"
+        };
+        lsdev_out_padded(driver_s, 14);
+
+        let mut irqs_buf = [0u8; 24];
+        let irqs_s = lsdev_fmt_u64(dev.irq_count as u64, &mut irqs_buf);
+        if verbose {
+            lsdev_out_padded(irqs_s, 10);
+            if dev.version == 0 {
+                out_str("-\n");
+            } else {
+                out_str("v");
+                let mut ver_buf = [0u8; 24];
+                out_str(lsdev_fmt_u64(dev.version as u64, &mut ver_buf));
+                out_str("\n");
+            }
+        } else {
+            out_str(irqs_s);
+            out_str("\n");
+        }
+        idx += 1;
+    }
+
+    let mut b0 = [0u8; 24];
+    let mut b1 = [0u8; 24];
+    let mut b2 = [0u8; 24];
+    let mut b3 = [0u8; 24];
+    let mut b4 = [0u8; 24];
+    out_str("fdt=");
+    out_str(if summary.via_dtb { "dtb" } else { "fallback" });
+    out_str(" cpus=");
+    out_str(lsdev_fmt_u64(summary.cpu_count as u64, &mut b0));
+    out_str(" ram=");
+    out_str(lsdev_fmt_u64(summary.ram_mib as u64, &mut b1));
+    out_str("MiB timebase=");
+    out_str(lsdev_fmt_u64(summary.timebase_hz as u64, &mut b2));
+    out_str("Hz ws=");
+    out_str(lsdev_fmt_u64(caller_ws as u64, &mut b3));
+    out_str(" devs=");
+    out_str(lsdev_fmt_u64(summary.dev_count as u64, &mut b4));
+    out_str("\n");
     0
 }

@@ -168,6 +168,11 @@ pub const SYSCALL_PROC_ATTENTION: u32 = 24;
 /// - `PIPE_OP_WRITE(3)`：`a1 = pipe_id`, `a2 = buf_va`, `a3 = len` -> `a1 = bytes_written`（无读端返回 `BrokenPipe`）；
 /// - `PIPE_OP_CLOSE(4)`：`a1 = pipe_id`, `a2 = PIPE_END_READ(0) | PIPE_END_WRITE(1)`。
 pub const SYSCALL_PIPE: u32 = 25;
+/// 用户态外设中断能力绑定、阻塞等待与 PLIC 重使能原语（`a0 = IRQ_OP_*`, `a1..a2` = 操作参数）：
+/// - `IRQ_OP_BIND(1)`（需 `KCAP_DEV_MAP`）：`a1 = irq (1..64)`, `a2 = owner_pid (0=解绑)`；
+/// - `IRQ_OP_WAIT(2)`（仅限 `irq_owner[irq] == cur_pid`）：`a1 = irq`, `a2 = timeout_ticks (0=无限等待)` -> 触发返回 `(Success, 1)`，超时返回 `(NoData, 0)`；
+/// - `IRQ_OP_ACK(3)`（仅限 `irq_owner[irq] == cur_pid`）：`a1 = irq` -> 通知 HS HiveBase 在 PLIC 中重新取消遮罩。
+pub const SYSCALL_IRQ: u32 = 26;
 
 /// `SYSCALL_PIPE` 操作码与端点标识。
 pub const PIPE_OP_CREATE: u32 = 1;
@@ -176,6 +181,12 @@ pub const PIPE_OP_WRITE: u32 = 3;
 pub const PIPE_OP_CLOSE: u32 = 4;
 pub const PIPE_END_READ: u32 = 0;
 pub const PIPE_END_WRITE: u32 = 1;
+
+/// `SYSCALL_IRQ` 操作码与中断号上限（`1..MAX_IRQS` 对应 64 位掩码 `1u64 << irq`）。
+pub const IRQ_OP_BIND: u32 = 1;
+pub const IRQ_OP_WAIT: u32 = 2;
+pub const IRQ_OP_ACK: u32 = 3;
+pub const MAX_IRQS: usize = 64;
 
 /// `SYSCALL_FAULT_REPLY` 动作码。
 pub const FAULT_ACTION_RESUME: u32 = 0;
@@ -256,8 +267,133 @@ pub const WS_OP_SCHED_INFO: u32 = 24;
 /// 将调用方 Workspace 内的 Guest 物理地址（GPA）经当前 G 阶段（`hgatp`）页表翻译为宿主物理地址（HPA，供 VirtIO DMA 环使用）：
 /// a1 = gpa，a2 = 0（需 `KCAP_PROC`）；返回 a1 = hpa。
 pub const WS_OP_GPA_TO_HPA: u32 = 25;
+/// 查询 HS 启动期经 FDT 发现的硬件设备拓扑与实时 PLIC 中断计数（零指针翻译，`a1 = DEV_QUERY_*`, `a2 = 0`）。
+pub const WS_OP_DEV_INFO: u32 = 26;
+/// 原子消费调用方 Workspace 挂起的外部外设中断 64 位掩码并在清零后复位 `HVIP.VSEIP`（VS 微内核内部调用）。
+pub const WS_OP_IRQ_CONSUME: u32 = 27;
+/// 在 VU 驱动写完外设 `INTERRUPT_ACK` 后请求 HS 重新使能该 Workspace 归属的 PLIC 中断线（`a1 = irq`, `a2 = 0`）。
+pub const WS_OP_IRQ_ACK: u32 = 28;
 /// Workspace 邮箱一帧最多包含四个 64 位字。
 pub const WS_FRAME_MAX: usize = 32;
+
+/// `WS_OP_DEV_INFO` 硬件拓扑寄存器编码契约（HS `hivebase`、`service-pm` 与 `/bin/lsdev` 共享单一事实源）。
+pub mod dev_info {
+    pub const DEV_CLASS_PLIC: u8 = 1;
+    pub const DEV_CLASS_UART: u8 = 2;
+    pub const DEV_CLASS_VIRTIO_BLK: u8 = 3;
+    pub const DEV_CLASS_VIRTIO_NET: u8 = 4;
+    pub const DEV_CLASS_VIRTIO_OTHER: u8 = 5;
+
+    /// 设备由 HS Hypervisor 独占（如 PLIC、UART0），绝不直接映射给任何 Guest 用户态。
+    pub const DEV_OWNER_HS: u8 = 0xFF;
+    /// 设备已发现但尚未分配给任何交互式 Workspace。
+    pub const DEV_OWNER_NONE: u8 = 0xFE;
+    /// 工作区槽位未绑定该类 VirtIO 设备。
+    pub const DEV_IDX_NONE: u8 = 0xFF;
+
+    /// FDT 静态设备表最大条目数（QEMU `virt` 含 1 PLIC + 1 UART + 最多 8 VirtIO MMIO = 10 条）。
+    pub const MAX_DISCOVERED_DEVS: usize = 16;
+
+    pub const DEV_QUERY_SUMMARY: usize = 0;
+    pub const DEV_QUERY_WORD0_BASE: usize = 0x100;
+    pub const DEV_QUERY_WORD1_BASE: usize = 0x200;
+    pub const DEV_QUERY_WS_ASSIGN_BASE: usize = 0x300;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct DevSummary {
+        pub dev_count: u8,
+        pub cpu_count: u8,
+        pub via_dtb: bool,
+        pub ram_mib: u16,
+        pub timebase_hz: u32,
+    }
+
+    impl DevSummary {
+        pub const fn pack(self) -> u64 {
+            (self.dev_count as u64)
+                | (((self.cpu_count & 0x7f) as u64) << 8)
+                | ((self.via_dtb as u64) << 15)
+                | ((self.ram_mib as u64) << 16)
+                | ((self.timebase_hz as u64) << 32)
+        }
+
+        pub const fn unpack(word: u64) -> Self {
+            Self {
+                dev_count: (word & 0xff) as u8,
+                cpu_count: ((word >> 8) & 0x7f) as u8,
+                via_dtb: ((word >> 15) & 1) != 0,
+                ram_mib: ((word >> 16) & 0xffff) as u16,
+                timebase_hz: ((word >> 32) & 0xffff_ffff) as u32,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct DevEntryInfo {
+        pub dev_class: u8,
+        pub irq: u8,
+        pub owner_ws: u8,
+        pub version: u8,
+        pub mmio_base: u32,
+        pub mmio_size: u32,
+        pub irq_count: u32,
+    }
+
+    impl DevEntryInfo {
+        pub const fn pack_word0(self) -> u64 {
+            (self.dev_class as u64)
+                | ((self.irq as u64) << 8)
+                | ((self.owner_ws as u64) << 16)
+                | ((self.version as u64) << 24)
+                | ((self.mmio_base as u64) << 32)
+        }
+
+        pub const fn pack_word1(self) -> u64 {
+            (self.mmio_size as u64) | ((self.irq_count as u64) << 32)
+        }
+
+        pub const fn unpack(word0: u64, word1: u64) -> Self {
+            Self {
+                dev_class: (word0 & 0xff) as u8,
+                irq: ((word0 >> 8) & 0xff) as u8,
+                owner_ws: ((word0 >> 16) & 0xff) as u8,
+                version: ((word0 >> 24) & 0xff) as u8,
+                mmio_base: ((word0 >> 32) & 0xffff_ffff) as u32,
+                mmio_size: (word1 & 0xffff_ffff) as u32,
+                irq_count: ((word1 >> 32) & 0xffff_ffff) as u32,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct WsDevAssign {
+        pub fat_blk_idx: u8,
+        pub cas_blk_idx: u8,
+        pub net_idx: u8,
+    }
+
+    impl WsDevAssign {
+        pub const NONE: Self = Self {
+            fat_blk_idx: DEV_IDX_NONE,
+            cas_blk_idx: DEV_IDX_NONE,
+            net_idx: DEV_IDX_NONE,
+        };
+
+        pub const fn pack(self) -> u64 {
+            (self.fat_blk_idx as u64)
+                | ((self.cas_blk_idx as u64) << 8)
+                | ((self.net_idx as u64) << 16)
+        }
+
+        pub const fn unpack(word: u64) -> Self {
+            Self {
+                fat_blk_idx: (word & 0xff) as u8,
+                cas_blk_idx: ((word >> 8) & 0xff) as u8,
+                net_idx: ((word >> 16) & 0xff) as u8,
+            }
+        }
+    }
+}
 
 /// `WS_OP_CREATE` 的模式参数（传入 `arg0` / `a1`）：
 /// - `0`（默认）：创建 32 MiB 完整交互式工作区（独立 `sos-kernel`、服务栈与 RAMDISK，对称无绑定 SMP 调度）；
@@ -390,6 +526,11 @@ mod abi_tests {
         assert_eq!(SYSCALL_KLOG, 23);
         assert_eq!(SYSCALL_PROC_ATTENTION, 24);
         assert_eq!(SYSCALL_PIPE, 25);
+        assert_eq!(SYSCALL_IRQ, 26);
+        assert_eq!(IRQ_OP_BIND, 1);
+        assert_eq!(IRQ_OP_WAIT, 2);
+        assert_eq!(IRQ_OP_ACK, 3);
+        assert_eq!(MAX_IRQS, 64);
         assert_eq!(MAX_PROCS, 32);
         assert_eq!(MAX_PIPES, 8);
         assert_eq!(PIPE_BUF_SIZE, 4096);
@@ -424,6 +565,37 @@ mod abi_tests {
         assert_eq!(WS_OP_SET_WEIGHT, 23);
         assert_eq!(WS_OP_SCHED_INFO, 24);
         assert_eq!(WS_OP_GPA_TO_HPA, 25);
+        assert_eq!(WS_OP_DEV_INFO, 26);
+        assert_eq!(WS_OP_IRQ_CONSUME, 27);
+        assert_eq!(WS_OP_IRQ_ACK, 28);
+
+        let sum = dev_info::DevSummary {
+            dev_count: 7,
+            cpu_count: 4,
+            via_dtb: true,
+            ram_mib: 512,
+            timebase_hz: 10_000_000,
+        };
+        assert_eq!(dev_info::DevSummary::unpack(sum.pack()), sum);
+        let dev = dev_info::DevEntryInfo {
+            dev_class: dev_info::DEV_CLASS_VIRTIO_NET,
+            irq: 8,
+            owner_ws: 0,
+            version: 1,
+            mmio_base: 0x1000_8000,
+            mmio_size: 0x1000,
+            irq_count: 42,
+        };
+        assert_eq!(
+            dev_info::DevEntryInfo::unpack(dev.pack_word0(), dev.pack_word1()),
+            dev
+        );
+        let assign = dev_info::WsDevAssign {
+            fat_blk_idx: 2,
+            cas_blk_idx: 3,
+            net_idx: 6,
+        };
+        assert_eq!(dev_info::WsDevAssign::unpack(assign.pack()), assign);
         assert_eq!(SERVICE_PID_MAX, 8);
         assert_eq!(FIRST_NON_SERVICE_PID, 9);
         assert!(core::mem::size_of::<boot_bundle::BootBundleHeader>() <= 4096);

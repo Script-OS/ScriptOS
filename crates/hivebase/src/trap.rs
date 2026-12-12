@@ -1,4 +1,4 @@
-//! HS 级 Trap 分发（S-timer 虚拟化、VS SBI 控制台/时钟/关机转发、Workspace 操作与 G 阶段越界遏制）。
+//! HS 级 Trap 分发（S-timer 虚拟化、VS 外部中断 `HVIP.VSEIP` 投递、VS SBI 控制台/时钟/关机转发、Workspace 操作与 G 阶段越界遏制）。
 
 use crate::console::{halt, putchar};
 use crate::context::{GuestContext, GuestState};
@@ -29,6 +29,8 @@ const INTR_CAUSE_SSOFT: usize = 1;
 const INTR_CAUSE_STIMER: usize = 5;
 const INTR_CAUSE_SEXT: usize = 9;
 const HVIP_VSTIP: usize = 1 << 6;
+const HVIP_VSEIP: usize = 1 << 10;
+const HVIP_MASK: usize = HVIP_VSTIP | HVIP_VSEIP;
 pub(crate) const SIE_SSIE: usize = 1 << 1;
 pub(crate) const SIE_STIE: usize = 1 << 5;
 pub(crate) const SIE_SEIE: usize = 1 << 9;
@@ -39,9 +41,9 @@ pub const TRAP_ROT_STIP: usize = 3;
 pub const TRAP_ROT_SRST: usize = 4;
 
 /// VU 非法指令(2)、VU ecall(8) 与 VS 页错误(12/13/15) 委派给 VS 微内核处理；
-/// VS 定时器中断(bit6) 经 hideleg 注入 VS。
+/// VS 定时器中断(bit6) 与 VS 外部外设中断(bit10, `VSEIP`) 经 hideleg 直接注入 VS 微内核。
 const HEDELEG_DEFAULT: usize = (1 << 2) | (1 << 8) | (1 << 12) | (1 << 13) | (1 << 15);
-const HIDELEG_DEFAULT: usize = 1 << 6;
+const HIDELEG_DEFAULT: usize = HVIP_VSTIP | HVIP_VSEIP;
 
 #[cfg(target_arch = "riscv64")]
 pub fn configure_traps() {
@@ -69,14 +71,14 @@ pub unsafe fn run_guest(ctx: &mut GuestContext, need_tlb_flush: bool) -> usize {
     if need_tlb_flush {
         crate::mmu::hfence_all();
     }
-    csr::write_hvip((csr::read_hvip() & !HVIP_VSTIP) | ctx.saved_hvip);
+    csr::write_hvip((csr::read_hvip() & !HVIP_MASK) | (ctx.saved_hvip & HVIP_MASK));
     let hart = this_hart();
     if hart < crate::context::MAX_HARTS {
         CURRENT_GUESTS[hart] = ctx as *mut GuestContext as usize;
         ctx.host_hart = hart;
     }
     let code = _enter_guest(ctx);
-    ctx.saved_hvip = csr::read_hvip() & HVIP_VSTIP;
+    ctx.saved_hvip = csr::read_hvip() & HVIP_MASK;
     if hart < crate::context::MAX_HARTS {
         CURRENT_GUESTS[hart] = 0;
     }
@@ -107,17 +109,27 @@ extern "C" fn hs_trap_handle(
                 let _ = crate::console::take_hotkey_switched();
                 return TRAP_ROT_STIP;
             }
+            let mut injected_self = false;
             if let Some(ws_id) = cur_ws {
+                if crate::plic::has_pending_ws_irqs(ws_id) {
+                    g.saved_hvip |= HVIP_VSEIP;
+                    #[cfg(target_arch = "riscv64")]
+                    csr::write_hvip(csr::read_hvip() | HVIP_VSEIP);
+                    injected_self = true;
+                }
                 if crate::workspace::take_fg_wake(ws_id) {
                     // 前台工作区正运行于本核（可能正休眠于 VS `wfi`）：直接写硬件 `hvip` 并原地恢复。
                     g.saved_hvip |= HVIP_VSTIP;
                     #[cfg(target_arch = "riscv64")]
                     csr::write_hvip(csr::read_hvip() | HVIP_VSTIP);
-                    return 0;
+                    injected_self = true;
                 }
             }
             if outcome.fg_woken && cur_ws != Some(crate::workspace::foreground()) {
                 return TRAP_ROT_STIP;
+            }
+            if injected_self {
+                return 0;
             }
             return 0;
         }
@@ -127,6 +139,18 @@ extern "C" fn hs_trap_handle(
             let cur_ws = crate::workspace::current_ws_id()
                 .or_else(|| crate::workspace::ws_id_of_handle(g.handle));
             if let Some(ws_id) = cur_ws {
+                let mut woke_in_place = false;
+                if crate::plic::has_pending_ws_irqs(ws_id) {
+                    g.saved_hvip |= HVIP_VSEIP;
+                    #[cfg(target_arch = "riscv64")]
+                    csr::write_hvip(csr::read_hvip() | HVIP_VSEIP);
+                    if !crate::mp::halt_requested()
+                        && !crate::shutdown_requested()
+                        && crate::workspace::can_resume_ws_in_place(ws_id)
+                    {
+                        woke_in_place = true;
+                    }
+                }
                 if crate::workspace::take_fg_wake(ws_id) {
                     // 另一核上的 init_hart 收到 UART0 IRQ 10 后发来跨核 IPI 唤醒本核前景工作区：
                     // 直接原地注入 `HVIP_VSTIP`，在无停机/冻结/切屏抢占时零轮转唤醒 VS `wfi`。
@@ -137,8 +161,13 @@ extern "C" fn hs_trap_handle(
                         && !crate::shutdown_requested()
                         && crate::workspace::can_resume_fg_in_place(ws_id)
                     {
-                        return 0;
+                        woke_in_place = true;
+                    } else {
+                        woke_in_place = false;
                     }
+                }
+                if woke_in_place {
+                    return 0;
                 }
             }
             // 跨核 IPI 抢占（ws_freeze / ws_switch / ws_destroy / halt_secondaries）：立即退出重估调度。

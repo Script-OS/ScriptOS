@@ -162,18 +162,19 @@ pub unsafe fn build_bramdisk_map(root: usize, mid: usize) {
 }
 
 pub unsafe fn build_mmio_map(root: usize, mid: usize, blk: Option<[usize; 2]>) {
-    use shared::virt_mmio::{NET, UART};
+    let uart = crate::fdt::uart_mmio_base();
+    let net = crate::fdt::primary_net_mmio_base();
     let l1 = mid + MID_BYTES;
     let l0 = l1 + MID_BYTES;
     // A reused page-table slot may have belonged to another Workspace.
     core::ptr::write_bytes(l0 as *mut u8, 0, MID_BYTES);
     (root as *mut usize)
-        .add(UART >> 30)
+        .add(uart >> 30)
         .write((l1 >> 2) | PTE_V);
     (l1 as *mut usize)
-        .add((UART >> 21) & 511)
+        .add((uart >> 21) & 511)
         .write((l0 >> 2) | PTE_V);
-    for address in [UART, NET] {
+    for address in [uart, net] {
         (l0 as *mut usize)
             .add((address >> 12) & 511)
             .write((address >> 2) | PTE_MMIO_LEAF_FLAGS);

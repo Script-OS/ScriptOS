@@ -66,6 +66,7 @@ const STATE_VIRTIO_READY: usize = 0x4042_6000;
 const STATE_SIM_READY: usize = 0x4042_6004;
 const STATE_ACTIVE: usize = 0x4042_6008;
 const STATE_DMA_HPA: usize = 0x4042_600C;
+const STATE_VIRTIO_IRQ: usize = 0x4042_6014;
 const ENGINE_STATE: usize = 0x4043_0000;
 const HTTP_SCRATCH: usize = 0x4044_0000;
 const HTTP_SCRATCH_CAP: usize = 0x4_0000; // 256 KiB 零堆 HTTP 组装暂存窗
@@ -266,6 +267,55 @@ fn check_net_cap(sender: usize, forbid_package: bool) -> bool {
     true
 }
 
+#[inline]
+fn virtio_irq() -> usize {
+    state_read(STATE_VIRTIO_IRQ) as usize
+}
+
+#[inline]
+fn drain_virtio_irq(drv: &VirtioChannel, irq: usize) {
+    if irq != 0 && drv.ack_interrupt() != 0 {
+        let _ = syscall::irq_ack(irq);
+    }
+}
+
+fn virtio_send_irq_aware(frame: &[u8]) -> Result<(), ChannelError> {
+    let irq = virtio_irq();
+    let drv = virtio_drv();
+    if irq == 0 {
+        return drv.send(frame);
+    }
+    let mut waits = 0usize;
+    let res = drv.send_with_wait(frame, |d| {
+        if d.ack_interrupt() != 0 {
+            let _ = syscall::irq_ack(irq);
+            return true;
+        }
+        if waits >= 4 {
+            return false;
+        }
+        waits += 1;
+        let (err, _) = syscall::irq_wait(irq, 200_000);
+        let st = d.ack_interrupt();
+        if err == Error::Success || st != 0 {
+            let _ = syscall::irq_ack(irq);
+            return true;
+        }
+        false
+    });
+    drain_virtio_irq(drv, irq);
+    res
+}
+
+fn virtio_recv_irq_aware(buf: &mut [u8]) -> Result<usize, ChannelError> {
+    let irq = virtio_irq();
+    let drv = virtio_drv();
+    drain_virtio_irq(drv, irq);
+    let res = drv.recv(buf);
+    drain_virtio_irq(drv, irq);
+    res
+}
+
 struct ActiveChannelIo {
     active: u32,
 }
@@ -273,7 +323,7 @@ struct ActiveChannelIo {
 impl FrameIo for ActiveChannelIo {
     fn send_frame(&mut self, frame: &[u8]) -> Result<(), StackError> {
         let res = match self.active {
-            CHANNEL_VIRTIO => virtio_drv().send(frame),
+            CHANNEL_VIRTIO => virtio_send_irq_aware(frame),
             CHANNEL_SIMULATED => sim_drv().send(frame),
             _ => Err(ChannelError::DeviceError),
         };
@@ -282,7 +332,7 @@ impl FrameIo for ActiveChannelIo {
 
     fn recv_frame(&mut self, buf: &mut [u8]) -> Result<Option<usize>, StackError> {
         let res = match self.active {
-            CHANNEL_VIRTIO => virtio_drv().recv(buf),
+            CHANNEL_VIRTIO => virtio_recv_irq_aware(buf),
             CHANNEL_SIMULATED => sim_drv().recv(buf),
             _ => Err(ChannelError::DeviceError),
         };
@@ -295,8 +345,22 @@ impl FrameIo for ActiveChannelIo {
     }
 
     fn wait_step(&mut self) {
-        // 低功耗休眠 1ms（10,000 ticks @ 10MHz），避免轮询空转吃满宿主 CPU
-        syscall::yield_wait(10_000);
+        let irq = virtio_irq();
+        if self.active == CHANNEL_VIRTIO && irq != 0 {
+            let drv = virtio_drv();
+            if drv.ack_interrupt() != 0 {
+                let _ = syscall::irq_ack(irq);
+                return;
+            }
+            let (err, _) = syscall::irq_wait(irq, 10_000);
+            let st = drv.ack_interrupt();
+            if err == Error::Success || st != 0 {
+                let _ = syscall::irq_ack(irq);
+            }
+        } else {
+            // 低功耗休眠 1ms（10,000 ticks @ 10MHz），避免轮询空转吃满宿主 CPU
+            syscall::yield_wait(10_000);
+        }
     }
 }
 
@@ -324,12 +388,17 @@ fn map_stack_err(e: StackError) -> u32 {
 
 pub fn rust_main() -> ! {
     let mut msg = Message::new();
-    let (own_pid, go_channel, dma_hpa) = loop {
+    let (own_pid, go_channel, dma_hpa, net_irq) = loop {
         let err = syscall::ipc_recv(&mut msg);
         let magic = unsafe { core::ptr::read_volatile(msg.payload.as_ptr() as *const u32) };
         if err == Error::Success && magic == GO_MAGIC {
             let recver = unsafe { core::ptr::read_volatile(&msg.recver as *const u32) } as usize;
-            break (recver, payload_u32(&msg, 4), payload_u64(&msg, 8) as usize);
+            break (
+                recver,
+                payload_u32(&msg, 4),
+                payload_u64(&msg, 8) as usize,
+                payload_u32(&msg, 16),
+            );
         }
     };
 
@@ -339,6 +408,7 @@ pub fn rust_main() -> ! {
             value,
         );
     });
+    state_write(STATE_VIRTIO_IRQ, net_irq);
 
     simulated_boot();
     let active_channel = match go_channel {
@@ -509,7 +579,7 @@ fn handle_send(msg: &Message) {
     let active = state_read(STATE_ACTIVE);
     let frame = unsafe { core::slice::from_raw_parts(FRAME_TMP as *const u8, len) };
     let send_err = match active {
-        CHANNEL_VIRTIO => virtio_drv().send(frame),
+        CHANNEL_VIRTIO => virtio_send_irq_aware(frame),
         CHANNEL_SIMULATED => sim_drv().send(frame),
         _ => Err(ChannelError::DeviceError),
     };
@@ -542,7 +612,7 @@ fn handle_recv(msg: &Message) {
     let active = state_read(STATE_ACTIVE);
     let frame = unsafe { core::slice::from_raw_parts_mut(FRAME_TMP as *mut u8, max_len) };
     let r = match active {
-        CHANNEL_VIRTIO => virtio_drv().recv(frame),
+        CHANNEL_VIRTIO => virtio_recv_irq_aware(frame),
         CHANNEL_SIMULATED => sim_drv().recv(frame),
         _ => Err(ChannelError::DeviceError),
     };

@@ -1159,6 +1159,7 @@ Workspaces & Monitor:
   ps [ipc|stats]      List processes, IPC schemas, or kernel telemetry
   kill <pid|%job>     Terminate a user process or background job
   shutdown [now]      Drain sessions, stop services & power off ScriptOS
+  lsdev [-v]          Inspect FDT hardware topology, user drivers & PLIC IRQs
   dmesg [-c]          Print or clear boot, kernel & service log
   df / free / uptime  Show space table, MM memory pools, or system uptime
   uname [-a|-s|-r|-m] Print OS name, version, architecture, or full info
@@ -1939,6 +1940,55 @@ Options:
         }
     }
 
+    /// `/bin/lsdev` 80 列分组帮助菜单（ADR-T9 设备拓扑与中断观测工具）。
+    pub const LSDEV_HELP: &str = "\
+lsdev - Inspect FDT hardware topology, user-space drivers & PLIC IRQs
+
+Usage: lsdev [-v | --verbose | -h | --help]
+
+Options:
+  (none)                 Show compact FDT device, owner, driver & IRQ table
+  -v | --verbose         Include VirtIO MMIO version and device_id columns
+  -h | --help | help     Show this help message
+";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum LsdevCmd {
+        Help,
+        List { verbose: bool },
+    }
+
+    /// 解析 `/bin/lsdev` 参数切片（不含 `argv[0]`，host 可测）。
+    pub fn parse_lsdev_args(args: &[&str]) -> Result<LsdevCmd, ()> {
+        match args {
+            [] => Ok(LsdevCmd::List { verbose: false }),
+            ["-v"] | ["--verbose"] => Ok(LsdevCmd::List { verbose: true }),
+            ["-h"] | ["--help"] | ["help"] => Ok(LsdevCmd::Help),
+            _ => Err(()),
+        }
+    }
+
+    /// 将 `shared::dev_info::DEV_CLASS_*` 映射为紧凑人类可读类名。
+    pub const fn dev_class_label(class: u8) -> &'static str {
+        match class {
+            shared::dev_info::DEV_CLASS_PLIC => "riscv-plic",
+            shared::dev_info::DEV_CLASS_UART => "uart16550",
+            shared::dev_info::DEV_CLASS_VIRTIO_BLK => "virtio-blk",
+            shared::dev_info::DEV_CLASS_VIRTIO_NET => "virtio-net",
+            shared::dev_info::DEV_CLASS_VIRTIO_OTHER => "virtio-dev",
+            _ => "unknown",
+        }
+    }
+
+    /// 将 `DevEntryInfo::owner_ws` 映射为简短归属标签（当 `< DEV_OWNER_NONE` 时调用方追加工作区编号）。
+    pub const fn dev_owner_label(owner_ws: u8) -> &'static str {
+        match owner_ws {
+            shared::dev_info::DEV_OWNER_HS => "hs",
+            shared::dev_info::DEV_OWNER_NONE => "unassigned",
+            _ => "ws",
+        }
+    }
+
     /// 解析点分十进制 IPv4 地址（严格 4 段 `0..=255`，拒绝前导零歧义外空段，host 可测）。
     pub fn parse_ipv4_addr(s: &str) -> Option<[u8; 4]> {
         let mut out = [0u8; 4];
@@ -2288,6 +2338,7 @@ Options:
         "  caps:    caps [pid] - per-process cap snapshots + timeboxed grants + vfs interception + F5 service supervision\n",
         "  crash:   run crash - F1b death records, system survives (isolation)\n",
         "  blk:     blktest - RAM disk shared-block data plane\n",
+        "  dev:     lsdev [-v] - FDT hardware topology, PLIC->VSEIP->SYSCALL_IRQ user-space drivers (ADR-T9)\n",
         "  wasm:    wasm executor (env.* + optional WASI Preview 1)\n",
         "  net:     service-net micro-stack (virtio/simulated + ifconfig/ping/dns/curl/netstat + UDP Lore sync)\n",
         "  ws:      ws create [--compute] / list / switch / grow / shrink / freeze / thaw / daemon / destroy\n",

@@ -60,8 +60,8 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     proc::print_boot_summary(2);
 
     csr::write_stvec(&raw const _kernel_trap as usize);
-    // 使能 VS 级定时器中断（sie.STIE = bit 5）
-    csr::write_sie(csr::read_sie() | (1 << 5));
+    // 使能 VS 级定时器中断（sie.STIE = bit 5）与 VS 级外部外设中断（sie.SEIE = bit 9）
+    csr::write_sie(csr::read_sie() | (1 << 5) | (1 << 9));
     // 清理返回态 SPP=0（VU）、置 SPIE=1（sret 后开启用户态中断）
     let sstatus = (csr::read_sstatus() & !(1 << 8)) | (1 << 5);
     csr::write_sstatus(sstatus);

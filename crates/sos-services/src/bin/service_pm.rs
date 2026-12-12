@@ -31,7 +31,7 @@ use shared::{
 use sos_services::asm_protocol::{CMD_ACTIVE_PACKAGES, CMD_BOOT_GRAPH};
 use sos_services::bin_protocol::{
     sealed_bin_app, BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_CAPS, TAG_DMESG, TAG_FREE,
-    TAG_KILL, TAG_PS, TAG_RUN, TAG_SHELL, TAG_SHUTDOWN, TAG_TOP, TAG_UPTIME, TAG_WS,
+    TAG_KILL, TAG_LSDEV, TAG_PS, TAG_RUN, TAG_SHELL, TAG_SHUTDOWN, TAG_TOP, TAG_UPTIME, TAG_WS,
 };
 use sos_services::blk_protocol::{
     BLK_MMIO_VA, BLK_PID, BLK_W_VA, BLK_W_VA_PM, CMD_SHUTDOWN as CMD_BLK_SHUTDOWN,
@@ -79,13 +79,14 @@ use sos_services::package_image::{
 };
 use sos_services::pm_caps::{AppPackage, ProcessCaps};
 use sos_services::pm_protocol::{
-    encode_job_info_reply, encode_proc_stats_reply, JobInfo, ProcStats, CMD_CHECK_HANDLE,
-    CMD_EXEC_BG, CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS, CMD_PIPE_GO, CMD_PIPE_STAGE,
-    CMD_PROC_STATS, CMD_SHELL_INIT, CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB,
-    CMD_WS_OP, IP_PID, JOB_NAME_MAX, JOB_STATE_DONE, JOB_STATE_RUNNING, KILL_TARGET_JOB,
-    KILL_TARGET_PID, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK,
-    MAX_JOBS, MAX_SHELL_SESSIONS, MM_PID, PM_PID, SHELL_INIT_FLAG_FIRST_BOOT,
-    SHELL_INIT_FLAG_TOP_LEVEL,
+    encode_dev_list_entry_reply, encode_dev_list_summary_reply, encode_job_info_reply,
+    encode_proc_stats_reply, JobInfo, ProcStats, CMD_CHECK_HANDLE, CMD_DEV_LIST, CMD_EXEC_BG,
+    CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS, CMD_PIPE_GO, CMD_PIPE_STAGE, CMD_PROC_STATS,
+    CMD_SHELL_INIT, CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB, CMD_WS_OP,
+    DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID, JOB_NAME_MAX, JOB_STATE_DONE,
+    JOB_STATE_RUNNING, KILL_TARGET_JOB, KILL_TARGET_PID, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP,
+    MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MAX_JOBS, MAX_SHELL_SESSIONS, MM_PID, PM_PID,
+    SHELL_INIT_FLAG_FIRST_BOOT, SHELL_INIT_FLAG_TOP_LEVEL,
 };
 use sos_services::protocol::{CMD_CREATE, CMD_EXIT_REQUEST};
 use sos_services::reg_protocol::{
@@ -649,6 +650,7 @@ pub extern "C" fn rust_main() -> ! {
             CMD_SUPERVISE_FAULT => handle_supervise_fault(sender, &msg),
             CMD_SHELL_INIT => handle_shell_init(sender),
             CMD_SYSTEM_SHUTDOWN => handle_system_shutdown(sender),
+            CMD_DEV_LIST => handle_dev_list(sender, &msg),
             CMD_NET_DEMO => handle_net_demo(sender),
             CMD_WS_OP => handle_ws_op(sender, &msg),
             CMD_CHECK_HANDLE => handle_check_handle(sender),
@@ -809,19 +811,54 @@ fn configure_and_start_blk(blk_entry: usize, blk_w: usize, ws: usize) {
             "blk ramdisk map",
         );
     }
-    if let Some(pair) = shared::virt_mmio::BLOCK.get(ws) {
-        for (i, &mmio_gpa) in pair.iter().enumerate() {
-            assert_ok(
-                syscall::map_page(
-                    BLK_PID,
-                    BLK_MMIO_VA + i * ELF_PAGE_SIZE,
-                    mmio_gpa,
-                    PAGE_PERM_RW,
-                ),
-                "blk mmio map",
-            );
+    let (irq_pair, topo_mode) = match syscall::dev_info_ws_assign(ws) {
+        Ok(assign)
+            if assign.fat_blk_idx != shared::dev_info::DEV_IDX_NONE
+                && assign.cas_blk_idx != shared::dev_info::DEV_IDX_NONE =>
+        {
+            let fat_dev = syscall::dev_info_entry(assign.fat_blk_idx as usize)
+                .expect("blk fat dev_info_entry");
+            let cas_dev = syscall::dev_info_entry(assign.cas_blk_idx as usize)
+                .expect("blk cas dev_info_entry");
+            for (i, dev) in [fat_dev, cas_dev].into_iter().enumerate() {
+                assert_ok(
+                    syscall::map_page(
+                        BLK_PID,
+                        BLK_MMIO_VA + i * ELF_PAGE_SIZE,
+                        dev.mmio_base as usize,
+                        PAGE_PERM_RW,
+                    ),
+                    "blk mmio map",
+                );
+                if dev.irq != 0 {
+                    assert_ok(
+                        syscall::irq_bind(dev.irq as usize, BLK_PID),
+                        "blk irq bind",
+                    );
+                }
+            }
+            ((fat_dev.irq as u32) | ((cas_dev.irq as u32) << 16), 1u32)
         }
-    }
+        Ok(_) => (0u32, 2u32),
+        Err(_) => {
+            if let Some(pair) = shared::virt_mmio::BLOCK.get(ws) {
+                for (i, &mmio_gpa) in pair.iter().enumerate() {
+                    assert_ok(
+                        syscall::map_page(
+                            BLK_PID,
+                            BLK_MMIO_VA + i * ELF_PAGE_SIZE,
+                            mmio_gpa,
+                            PAGE_PERM_RW,
+                        ),
+                        "blk mmio map",
+                    );
+                }
+                (0u32, 1u32)
+            } else {
+                (0u32, 2u32)
+            }
+        }
+    };
     let blk_w_hpa = gpa_to_hpa(blk_w);
     assert_ok(
         syscall::process_start(BLK_PID, blk_entry, STACK_TOP_VA),
@@ -830,6 +867,8 @@ fn configure_and_start_blk(blk_entry: usize, blk_w: usize, ws: usize) {
     let mut go = Message::new();
     go.payload[0..4].copy_from_slice(&BLK_GO_MAGIC.to_le_bytes());
     go.payload[4..12].copy_from_slice(&(blk_w_hpa as u64).to_le_bytes());
+    go.payload[12..16].copy_from_slice(&irq_pair.to_le_bytes());
+    go.payload[16..20].copy_from_slice(&topo_mode.to_le_bytes());
     assert_ok(syscall::ipc_send(BLK_PID, &go), "blk GO send");
     wait_provider_registered(NAME_BLK);
 }
@@ -908,14 +947,39 @@ fn configure_and_start_net(net_entry: usize, net_w: usize, net_dma: usize, shell
         syscall::map_block(NET_PID, NET_SCRATCH_VA, shell_w, PERM_RW),
         "net scratch map",
     );
-    let go_channel = if ws == 0 {
-        assert_ok(
-            syscall::map_page(NET_PID, NET_MMIO_VA, shared::virt_mmio::NET, PAGE_PERM_RW),
-            "net mmio map",
-        );
-        CHANNEL_VIRTIO
-    } else {
-        CHANNEL_SIMULATED
+    let (go_channel, net_irq) = match syscall::dev_info_ws_assign(ws) {
+        Ok(assign) if assign.net_idx != shared::dev_info::DEV_IDX_NONE => {
+            let net_dev = syscall::dev_info_entry(assign.net_idx as usize)
+                .expect("net dev_info_entry");
+            assert_ok(
+                syscall::map_page(
+                    NET_PID,
+                    NET_MMIO_VA,
+                    net_dev.mmio_base as usize,
+                    PAGE_PERM_RW,
+                ),
+                "net mmio map",
+            );
+            if net_dev.irq != 0 {
+                assert_ok(
+                    syscall::irq_bind(net_dev.irq as usize, NET_PID),
+                    "net irq bind",
+                );
+            }
+            (CHANNEL_VIRTIO, net_dev.irq as u32)
+        }
+        Ok(_) => (CHANNEL_SIMULATED, 0u32),
+        Err(_) => {
+            if ws == 0 {
+                assert_ok(
+                    syscall::map_page(NET_PID, NET_MMIO_VA, shared::virt_mmio::NET, PAGE_PERM_RW),
+                    "net mmio map",
+                );
+                (CHANNEL_VIRTIO, 0u32)
+            } else {
+                (CHANNEL_SIMULATED, 0u32)
+            }
+        }
     };
     let net_dma_hpa = gpa_to_hpa(net_dma);
     assert_ok(
@@ -926,6 +990,7 @@ fn configure_and_start_net(net_entry: usize, net_w: usize, net_dma: usize, shell
     go.payload[0..4].copy_from_slice(&NET_GO_MAGIC.to_le_bytes());
     go.payload[4..8].copy_from_slice(&go_channel.to_le_bytes());
     go.payload[8..16].copy_from_slice(&(net_dma_hpa as u64).to_le_bytes());
+    go.payload[16..20].copy_from_slice(&net_irq.to_le_bytes());
     assert_ok(syscall::ipc_send(NET_PID, &go), "net GO send");
     wait_provider_registered(NAME_NET);
 }
@@ -1066,7 +1131,15 @@ fn respawn_supervised_service(dying: usize, svc_name: &'static str, cause: u32) 
             reseed_ip_after_respawn();
         }
         BLK_PID => {
-            if let Some(pair) = shared::virt_mmio::BLOCK.get(ws) {
+            if let Ok(assign) = syscall::dev_info_ws_assign(ws) {
+                for idx in [assign.fat_blk_idx, assign.cas_blk_idx] {
+                    if idx != shared::dev_info::DEV_IDX_NONE {
+                        if let Ok(dev) = syscall::dev_info_entry(idx as usize) {
+                            quiesce_virtio_mmio(dev.mmio_base as usize, 1);
+                        }
+                    }
+                }
+            } else if let Some(pair) = shared::virt_mmio::BLOCK.get(ws) {
                 for &mmio_gpa in pair {
                     quiesce_virtio_mmio(mmio_gpa, 1);
                 }
@@ -1094,7 +1167,13 @@ fn respawn_supervised_service(dying: usize, svc_name: &'static str, cause: u32) 
             boot_asm_service();
         }
         NET_PID => {
-            if ws == 0 {
+            if let Ok(assign) = syscall::dev_info_ws_assign(ws) {
+                if assign.net_idx != shared::dev_info::DEV_IDX_NONE {
+                    if let Ok(dev) = syscall::dev_info_entry(assign.net_idx as usize) {
+                        quiesce_virtio_mmio(dev.mmio_base as usize, 2);
+                    }
+                }
+            } else if ws == 0 {
                 quiesce_virtio_mmio(shared::virt_mmio::NET, 2);
             }
             let net_w = unsafe { *NET_W_HPA.0.get() };
@@ -2464,6 +2543,63 @@ fn is_shutdown_command(pid: usize) -> bool {
     is_cmd_tag(pid, TAG_SHUTDOWN)
 }
 
+fn is_lsdev_command(pid: usize) -> bool {
+    is_cmd_tag(pid, TAG_LSDEV)
+}
+
+fn handle_dev_list(sender: usize, msg: &Message) {
+    let op = msg.payload[1];
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    if !is_shell_session(sender) && !is_lsdev_command(sender) {
+        obs_cap_check(sender, true);
+        match op {
+            DEV_LIST_OP_ENTRY => {
+                encode_dev_list_entry_reply(&mut reply.payload, Error::CapDenied, None)
+            }
+            _ => encode_dev_list_summary_reply(&mut reply.payload, Error::CapDenied, None),
+        }
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+    obs_cap_check(sender, false);
+    let ws = current_ws_id();
+    match op {
+        DEV_LIST_OP_SUMMARY => match syscall::dev_info_summary() {
+            Ok(sum) => encode_dev_list_summary_reply(
+                &mut reply.payload,
+                Error::Success,
+                Some((sum, ws as u32)),
+            ),
+            Err(e) => encode_dev_list_summary_reply(&mut reply.payload, e, None),
+        },
+        DEV_LIST_OP_ENTRY => {
+            let idx = payload_u32(msg, 4) as usize;
+            match syscall::dev_info_entry(idx) {
+                Ok(dev) => {
+                    let driver_pid = if dev.owner_ws as usize == ws {
+                        match dev.dev_class {
+                            shared::dev_info::DEV_CLASS_VIRTIO_BLK => BLK_PID as u8,
+                            shared::dev_info::DEV_CLASS_VIRTIO_NET => NET_PID as u8,
+                            _ => 0,
+                        }
+                    } else {
+                        0
+                    };
+                    encode_dev_list_entry_reply(
+                        &mut reply.payload,
+                        Error::Success,
+                        Some((dev, driver_pid)),
+                    );
+                }
+                Err(e) => encode_dev_list_entry_reply(&mut reply.payload, e, None),
+            }
+        }
+        _ => encode_dev_list_summary_reply(&mut reply.payload, Error::InvalidArg, None),
+    }
+    let _ = syscall::ipc_send(sender, reply);
+}
+
 fn is_ps_or_top_command(pid: usize) -> bool {
     is_ps_command(pid) || is_top_command(pid)
 }
@@ -2580,6 +2716,7 @@ fn check_handle_probe() -> (Error, usize) {
     ) != Error::CapDenied
         || syscall::map_block(PM_PID, 0x4120_0000, PKG_CACHE_GPA, PERM_RW) != Error::InvalidArg
         || syscall::map_block(PM_PID, 0x4120_0000, PKG_CACHE_GPA, PERM_RX) != Error::InvalidArg
+        || syscall::irq_bind(10, PM_PID) != Error::InvalidArg
     {
         return (Error::InvalidArg, 0);
     }
@@ -5301,7 +5438,9 @@ fn run_resident_net_demo() -> Result<(u64, u64, u32), Error> {
     }
     net_switch_channel(CHANNEL_SIMULATED)?;
     let (ok, rx_bytes, tp, rx_frames) = demo_net_round(NET_PID);
-    if current_ws_id() == 0 {
+    if syscall::dev_info_ws_assign(current_ws_id())
+        .is_ok_and(|a| a.net_idx != shared::dev_info::DEV_IDX_NONE)
+    {
         let _ = net_switch_channel(CHANNEL_VIRTIO);
     }
     if ok {

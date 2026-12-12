@@ -71,6 +71,8 @@ const REG_QUEUE_NUM: usize = 0x038;
 const REG_QUEUE_ALIGN: usize = 0x03C;
 const REG_QUEUE_PFN: usize = 0x040;
 const REG_QUEUE_NOTIFY: usize = 0x050;
+const REG_INTERRUPT_STATUS: usize = 0x060;
+const REG_INTERRUPT_ACK: usize = 0x064;
 const REG_STATUS: usize = 0x070;
 const REG_CONFIG: usize = 0x100;
 
@@ -263,16 +265,36 @@ impl VirtioBlk {
         mmio_write32(self.mmio, REG_QUEUE_NOTIFY, 0);
     }
 
+    /// 读取并确认 VirtIO MMIO `InterruptStatus`（`0x060` -> `0x064`），清零设备侧电平中断线。
+    pub fn ack_interrupt(&self) -> u32 {
+        if self.mmio == 0 {
+            return 0;
+        }
+        let st = mmio_read32(self.mmio, REG_INTERRUPT_STATUS);
+        if st != 0 {
+            mmio_write32(self.mmio, REG_INTERRUPT_ACK, st);
+        }
+        st
+    }
+
+    /// 非自旋单次检查 `used` 环完成度：若设备已回写完成项则返回状态字节。
+    pub fn try_reap(&mut self) -> Option<u8> {
+        let used_idx = dma_read16(self.dma_va, USED_OFF + 2);
+        if used_idx != self.used_seen {
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+            self.used_seen = used_idx;
+            let st = unsafe { core::ptr::read_volatile((self.dma_va + STATUS_OFF) as *const u8) };
+            Some(st)
+        } else {
+            None
+        }
+    }
+
     /// 有界 used 轮询。无 MMIO。超限 → [`BlkError::IoError`]。
     pub fn reap(&mut self) -> Result<u8, BlkError> {
         let mut bound = REAP_BOUND;
         loop {
-            let used_idx = dma_read16(self.dma_va, USED_OFF + 2);
-            if used_idx != self.used_seen {
-                core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
-                self.used_seen = used_idx;
-                let st =
-                    unsafe { core::ptr::read_volatile((self.dma_va + STATUS_OFF) as *const u8) };
+            if let Some(st) = self.try_reap() {
                 return Ok(st);
             }
             if bound == 0 {
@@ -282,6 +304,31 @@ impl VirtioBlk {
                 return Err(BlkError::IoError);
             }
             bound -= 1;
+        }
+    }
+
+    /// 提交一个请求到本设备的常驻队列，通过 `wait_step` 阻塞等待外设中断唤醒（ADR-T9）。
+    /// `wait_step` 返回 `false` 表示重试/超时耗尽，驱动将 `ready_ok` 置 `false` 以防描述符复用污染。
+    pub fn transfer_with_wait(
+        &mut self,
+        sector: u64,
+        write: bool,
+        mut wait_step: impl FnMut(&mut Self) -> bool,
+    ) -> Result<(), BlkError> {
+        let data_gpa = (self.dma_hpa + DATA_BOUNCE_OFF) as u64;
+        self.enqueue(sector, data_gpa, write);
+        self.kick();
+        loop {
+            if let Some(st) = self.try_reap() {
+                return match st {
+                    VIRTIO_BLK_S_OK => Ok(()),
+                    _ => Err(BlkError::IoError),
+                };
+            }
+            if !wait_step(self) {
+                self.ready_ok = false;
+                return Err(BlkError::IoError);
+            }
         }
     }
 
@@ -425,5 +472,34 @@ mod tests {
         dma_write16(va, USED_OFF + 2, 1);
         assert_eq!(d.reap(), Ok(VIRTIO_BLK_S_OK));
         assert_eq!(d.used_seen, 1);
+    }
+
+    #[test]
+    fn transfer_with_wait_acks_interrupt_and_recovers_or_marks_unready_on_timeout() {
+        let (_buf, va) = fake_dma();
+        let mut mmio = std::vec![0u32; 4096 / 4];
+        mmio[REG_INTERRUPT_STATUS / 4] = 0x3;
+        let mut d = VirtioBlk::new(mmio.as_mut_ptr() as usize, va, 0x8601_0000);
+        d.ready_ok = true;
+        let mut waits = 0usize;
+        let res = d.transfer_with_wait(11, false, |drv| {
+            waits += 1;
+            let st = drv.ack_interrupt();
+            assert_eq!(st, 0x3);
+            unsafe {
+                core::ptr::write_volatile((drv.dma_va + STATUS_OFF) as *mut u8, VIRTIO_BLK_S_OK);
+            }
+            dma_write16(drv.dma_va, USED_OFF + 2, 1);
+            true
+        });
+        assert_eq!(res, Ok(()));
+        assert_eq!(waits, 1);
+        assert_eq!(mmio[REG_INTERRUPT_ACK / 4], 0x3);
+        assert!(d.ready_ok);
+
+        // Timeout in wait_step marks ready_ok = false so in-flight descriptors are never reused.
+        let err = d.transfer_with_wait(12, true, |_drv| false);
+        assert_eq!(err, Err(BlkError::IoError));
+        assert!(!d.ready_ok);
     }
 }

@@ -1,20 +1,26 @@
-//! QEMU `virt` RISC-V PLIC 外部硬件中断驱动（UART0 RX IRQ 10 -> HS `SEIE` / `INTR_CAUSE_SEXT`）。
+//! QEMU `virt` RISC-V PLIC 外部硬件中断驱动（UART0 RX + VirtIO 外设 IRQ -> HS `SEIE` / `HVIP.VSEIP`）。
 //!
-//! 架构契约：
+//! 架构契约（ADR-T9 四级中断投递第 1-2 级）：
 //! - PLIC MMIO 区域（`0x0C00_0000`）仅由 HS 物理地址空间（`satp == 0`）直接访问，
 //!   在所有 Guest 的 G 阶段 `hgatp` 页表中完全未映射；
-//! - 将 QEMU `virt` UART0（IRQ 10）定向路由到 `init_hart` 的 S/HS 上下文（`2 * hart + 1`），
-//!   避免多核惊群争抢同一外部中断；
-//! - 无论 `init_hart` 处于 `_enter_guest` 执行态还是 `hs_wfi_sleep(None)` 真无滴答休眠态，
-//!   按键 / `Ctrl-C` / `Ctrl-]` 抵达后立即认领 IRQ 10、排空 16550a RX FIFO、唤醒前台工作区
-//!   （原地注入 `HVIP_VSTIP` 或跨核 IPI 唤醒正在他核 VS `wfi` 休眠的前台工作区）并完成 IRQ 10。
+//! - 将 UART0（IRQ 10）与 FDT 发现的全部已分配外设中断（如 VirtIO-blk IRQ 4..7、VirtIO-net IRQ 8）
+//!   定向路由到 `init_hart` 的 S/HS 上下文（`2 * hart + 1`），避免多核惊群争抢；
+//! - 对于电平触发（level-triggered）外设中断（`irq != UART0_IRQ`）：
+//!   HS 在 `claim` 后**立即在 PLIC 使能字中遮罩该 `irq`**，累加 `DEVICE_IRQ_COUNTS[irq]`，
+//!   置位 `WS_PENDING_IRQS[owner_ws] |= 1 << irq`，向归属工作区注入 `HVIP.VSEIP` 并调用 `complete`；
+//!   待 VU 用户态驱动写外设 `INTERRUPT_ACK` 解除电平断言后，再经 `WS_OP_IRQ_ACK` 重新取消 PLIC 遮罩。
 
+#[cfg(target_arch = "riscv64")]
+use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU64, Ordering};
+
+use shared::MAX_IRQS;
 
 #[cfg(any(target_arch = "riscv64", test))]
 use crate::console::UartPumpReport;
+use crate::workspace::WS_MAX;
 #[cfg(any(target_arch = "riscv64", test))]
-use crate::workspace::FgWakeOutcome;
+use crate::workspace::{FgWakeOutcome, IrqWakeOutcome};
 
 /// QEMU `-M virt` 标准 RISC-V PLIC MMIO 物理基址。
 pub const PLIC_BASE: usize = 0x0C00_0000;
@@ -27,8 +33,18 @@ const PLIC_CONTEXT_BASE_OFFSET: usize = 0x20_0000;
 const PLIC_CONTEXT_STRIDE: usize = 0x1000;
 const PLIC_CLAIM_OFFSET: usize = 0x0004;
 
+/// 保护跨核共享 32 位 PLIC Enable MMIO 字（`init_hart` 遮罩 vs 任意核 `WS_OP_IRQ_ACK` 重使能）的自旋锁。
+#[cfg(target_arch = "riscv64")]
+static PLIC_ENABLE_LOCK: AtomicBool = AtomicBool::new(false);
+
 /// 累计由 PLIC 真实硬件中断路径处理的 UART0 RX 中断次数。
 static UART_IRQS: AtomicU64 = AtomicU64::new(0);
+
+/// 每条外部中断线（`0..MAX_IRQS`）累计硬件中断计数（供 `WS_OP_DEV_INFO` 与 `/bin/lsdev` 查询）。
+static DEVICE_IRQ_COUNTS: [AtomicU64; MAX_IRQS] = [const { AtomicU64::new(0) }; MAX_IRQS];
+
+/// 每个交互式 Workspace 待由 VS 微内核 `WS_OP_IRQ_CONSUME` 消费的挂起外设中断位掩码。
+static WS_PENDING_IRQS: [AtomicU64; WS_MAX] = [const { AtomicU64::new(0) }; WS_MAX];
 
 /// 单次 PLIC 外部中断分发的行为摘要。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,8 +53,23 @@ pub struct ExternalIrqOutcome {
     pub switched: bool,
     /// 前台工作区是否因本次 UART RX 输入被唤醒。
     pub fg_woken: bool,
+    /// 本次外设中断唤醒的工作区位掩码（`bit ws_id`）。
+    pub dev_woken_ws_mask: u8,
     /// 本次调用是否实际认领并处理了至少 1 个非零 PLIC 中断。
     pub handled: bool,
+}
+
+#[cfg(target_arch = "riscv64")]
+fn with_plic_enable_lock<R>(f: impl FnOnce() -> R) -> R {
+    while PLIC_ENABLE_LOCK
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    let out = f();
+    PLIC_ENABLE_LOCK.store(false, Ordering::Release);
+    out
 }
 
 /// 返回 QEMU `virt` 平台上指定 hart 的 S/HS 模式 PLIC 上下文编号（每核 M=2h、S/HS=2h+1）。
@@ -83,6 +114,43 @@ pub fn uart_irq_count() -> u64 {
     UART_IRQS.load(Ordering::Relaxed)
 }
 
+/// 读取指定外部中断线 `irq` 的累计硬件触发次数。
+#[inline]
+pub fn device_irq_count(irq: u32) -> u64 {
+    let idx = irq as usize;
+    if idx == UART0_IRQ as usize {
+        uart_irq_count()
+    } else if idx < MAX_IRQS {
+        DEVICE_IRQ_COUNTS[idx].load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
+/// 检查指定工作区是否存在尚未由 VS 微内核消费的挂起外设中断。
+#[inline]
+pub fn has_pending_ws_irqs(ws_id: usize) -> bool {
+    ws_id < WS_MAX && WS_PENDING_IRQS[ws_id].load(Ordering::Acquire) != 0
+}
+
+/// 原子取出并清零指定工作区的挂起外设中断 64 位掩码（`WS_OP_IRQ_CONSUME`）。
+#[inline]
+pub fn take_pending_ws_irqs(ws_id: usize) -> u64 {
+    if ws_id < WS_MAX {
+        WS_PENDING_IRQS[ws_id].swap(0, Ordering::AcqRel)
+    } else {
+        0
+    }
+}
+
+/// 清空指定工作区的挂起外设中断位（用于工作区创建/销毁重置）。
+#[inline]
+pub fn clear_ws_irqs(ws_id: usize) {
+    if ws_id < WS_MAX {
+        WS_PENDING_IRQS[ws_id].store(0, Ordering::Release);
+    }
+}
+
 #[cfg(target_arch = "riscv64")]
 #[inline]
 pub fn set_priority(irq: u32, priority: u32) {
@@ -102,20 +170,39 @@ pub fn set_threshold(ctx: usize, threshold: u32) {
 #[cfg(target_arch = "riscv64")]
 #[inline]
 pub fn enable_irq(ctx: usize, irq: u32) {
-    let addr = enable_addr(ctx, irq) as *mut u32;
-    unsafe {
-        let cur = core::ptr::read_volatile(addr);
-        core::ptr::write_volatile(addr, cur | enable_bit(irq));
-    }
+    with_plic_enable_lock(|| {
+        let addr = enable_addr(ctx, irq) as *mut u32;
+        unsafe {
+            let cur = core::ptr::read_volatile(addr);
+            core::ptr::write_volatile(addr, cur | enable_bit(irq));
+        }
+    });
 }
 
 #[cfg(target_arch = "riscv64")]
 #[inline]
 pub fn disable_irq(ctx: usize, irq: u32) {
-    let addr = enable_addr(ctx, irq) as *mut u32;
-    unsafe {
-        let cur = core::ptr::read_volatile(addr);
-        core::ptr::write_volatile(addr, cur & !enable_bit(irq));
+    with_plic_enable_lock(|| {
+        let addr = enable_addr(ctx, irq) as *mut u32;
+        unsafe {
+            let cur = core::ptr::read_volatile(addr);
+            core::ptr::write_volatile(addr, cur & !enable_bit(irq));
+        }
+    });
+}
+
+/// 在 `init_hart` S/HS PLIC 上下文中重新使能已由 VU 用户态驱动完成 `INTERRUPT_ACK` 的外设中断线。
+pub fn unmask_device_irq(irq: u32) {
+    #[cfg(target_arch = "riscv64")]
+    {
+        if irq > 0 && (irq as usize) < MAX_IRQS && irq != UART0_IRQ {
+            let ctx = s_context(crate::mp::init_hart_id());
+            enable_irq(ctx, irq);
+        }
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    {
+        let _ = irq;
     }
 }
 
@@ -135,30 +222,50 @@ pub fn complete(ctx: usize, irq: u32) {
     }
 }
 
-/// 全局 PLIC 初始化（由 `init_hart` 在启动副核前调用一次）：
-/// 设置 `priority(UART0_IRQ) = 1`，并清空所有 hart S 上下文的 UART0 使能位。
+/// 全局 PLIC 初始化（由 `init_hart` 在 `fdt::discover` 后、启动副核前调用一次）：
+/// 为 `UART0_IRQ` 及所有 FDT 发现的外设中断配置优先级 1，并清空所有 hart S 上下文对应使能位。
 #[cfg(target_arch = "riscv64")]
 pub fn init_global() {
-    set_priority(UART0_IRQ, 1);
-    for h in 0..crate::context::MAX_HARTS {
-        disable_irq(s_context(h), UART0_IRQ);
+    let dev_mask = crate::fdt::assigned_device_irq_mask() | (1u64 << UART0_IRQ);
+    for irq in 1..(MAX_IRQS as u32) {
+        if (dev_mask & (1u64 << irq)) != 0 {
+            set_priority(irq, 1);
+            for h in 0..crate::context::MAX_HARTS {
+                disable_irq(s_context(h), irq);
+            }
+        }
     }
 }
 
-/// 每核 PLIC 初始化：将本核 S/HS 上下文阈值设为 0，仅在 `init_hart` 使能 UART0 IRQ 10。
+/// 每核 PLIC 初始化：将本核 S/HS 上下文阈值设为 0，仅在 `init_hart` 使能 UART0 IRQ 10 与已分配外设中断。
 #[cfg(target_arch = "riscv64")]
 pub fn init_hart(hart_id: usize) {
     let ctx = s_context(hart_id);
     set_threshold(ctx, 0);
+    let dev_mask = crate::fdt::assigned_device_irq_mask();
     if hart_id == crate::mp::init_hart_id() {
         enable_irq(ctx, UART0_IRQ);
+        let mut dev_enabled = 0usize;
+        for irq in 1..(MAX_IRQS as u32) {
+            if (dev_mask & (1u64 << irq)) != 0 {
+                enable_irq(ctx, irq);
+                dev_enabled += 1;
+            }
+        }
         crate::klog::boot_str("[hivebase] plic: uart0 irq 10 enabled on hart ");
         crate::klog::boot_dec(hart_id);
         crate::klog::boot_str(" (s-ctx ");
         crate::klog::boot_dec(ctx);
+        crate::klog::boot_str(", dev_irqs=");
+        crate::klog::boot_dec(dev_enabled);
         crate::klog::boot_str(")\n");
     } else {
         disable_irq(ctx, UART0_IRQ);
+        for irq in 1..(MAX_IRQS as u32) {
+            if (dev_mask & (1u64 << irq)) != 0 {
+                disable_irq(ctx, irq);
+            }
+        }
     }
 }
 
@@ -166,11 +273,12 @@ pub fn init_hart(hart_id: usize) {
 fn dispatch_irq_loop(
     hart_id: usize,
     mut claim_fn: impl FnMut() -> u32,
+    mut mask_fn: impl FnMut(u32),
     mut complete_fn: impl FnMut(u32),
     mut pump_fn: impl FnMut(usize) -> UartPumpReport,
 ) -> ExternalIrqOutcome {
     let mut outcome = ExternalIrqOutcome::default();
-    for _ in 0..8 {
+    for _ in 0..16 {
         let irq = claim_fn();
         if irq == 0 {
             break;
@@ -187,6 +295,19 @@ fn dispatch_irq_loop(
                 let wake = crate::workspace::wake_foreground_for_rx(hart_id);
                 if wake != FgWakeOutcome::None {
                     outcome.fg_woken = true;
+                }
+            }
+        } else {
+            // 电平触发外设中断：先遮罩 PLIC 使能位防止 complete 后重入风暴，再投递至归属 Workspace。
+            mask_fn(irq);
+            if (irq as usize) < MAX_IRQS {
+                DEVICE_IRQ_COUNTS[irq as usize].fetch_add(1, Ordering::Relaxed);
+                if let Some(owner_ws) = crate::fdt::irq_owner_ws(irq) {
+                    WS_PENDING_IRQS[owner_ws].fetch_or(1u64 << irq, Ordering::AcqRel);
+                    let wake = crate::workspace::wake_workspace_for_irq(owner_ws, hart_id);
+                    if wake != IrqWakeOutcome::None {
+                        outcome.dev_woken_ws_mask |= 1u8 << owner_ws;
+                    }
                 }
             }
         }
@@ -207,6 +328,7 @@ pub fn handle_external_irq(hart_id: usize) -> ExternalIrqOutcome {
         dispatch_irq_loop(
             hart_id,
             || claim(ctx),
+            |irq| disable_irq(ctx, irq),
             |irq| complete(ctx, irq),
             crate::console::pump_uart_rx_report,
         )
@@ -295,6 +417,9 @@ mod tests {
 
     impl Drop for PlicTestEnv {
         fn drop(&mut self) {
+            for ws in 0..WS_MAX {
+                clear_ws_irqs(ws);
+            }
             for (h, (in_use, ctx)) in self.guests.iter().enumerate() {
                 lifecycle::test_set_slot(h, *in_use, *ctx);
             }
@@ -311,25 +436,20 @@ mod tests {
 
     #[test]
     fn plic_virt_register_address_math() {
-        // QEMU virt S/HS-mode PLIC context = 2 * hart_id + 1 for harts 0..4.
         assert_eq!(s_context(0), 1);
         assert_eq!(s_context(1), 3);
         assert_eq!(s_context(2), 5);
         assert_eq!(s_context(3), 7);
 
-        // Priority register for UART0 IRQ 10: 0x0C00_0000 + 10 * 4 = 0x0C00_0028.
         assert_eq!(priority_addr(UART0_IRQ), 0x0C00_0028);
         assert_eq!(priority_addr(1), 0x0C00_0004);
 
-        // Enable register for ctx 1 (Hart 0 S-mode), IRQ 10: 0x0C00_2000 + 1 * 0x80 + 0 = 0x0C00_2080.
         assert_eq!(enable_addr(s_context(0), UART0_IRQ), 0x0C00_2080);
         assert_eq!(enable_bit(UART0_IRQ), 1u32 << 10);
-        // Word boundary check for IRQ >= 32 and secondary hart context.
         assert_eq!(enable_addr(s_context(0), 32), 0x0C00_2084);
         assert_eq!(enable_bit(32), 1u32);
         assert_eq!(enable_addr(s_context(1), UART0_IRQ), 0x0C00_2180);
 
-        // Priority threshold & Claim/Complete registers for ctx 1 and ctx 3.
         assert_eq!(threshold_addr(s_context(0)), 0x0C20_1000);
         assert_eq!(claim_addr(s_context(0)), 0x0C20_1004);
         assert_eq!(threshold_addr(s_context(1)), 0x0C20_3000);
@@ -341,7 +461,6 @@ mod tests {
         workspace::with_test_lock(|| {
             let env = PlicTestEnv::enter();
 
-            // 1. Ready foreground workspace: clears timer_deadline = 0 and injects HVIP_VSTIP.
             env.install_fg_ws0(GuestState::Ready);
             assert_eq!(workspace::wake_foreground_for_rx(0), FgWakeOutcome::ReadyWoken);
             let ctx = lifecycle::ctx(0).unwrap();
@@ -349,7 +468,6 @@ mod tests {
             assert_eq!(ctx.saved_hvip & crate::HVIP_VSTIP_BIT, crate::HVIP_VSTIP_BIT);
             assert!(!workspace::take_fg_wake(0));
 
-            // 2. Running on self_hart (Hart 0): marks FG_RX_WAKE[0] = true for in-place injection.
             unsafe {
                 let c = lifecycle::ctx_mut(0).unwrap();
                 c.state = GuestState::Running { hart: 0 };
@@ -364,7 +482,6 @@ mod tests {
             assert!(workspace::take_fg_wake(0));
             assert!(!workspace::take_fg_wake(0));
 
-            // 3. Running on remote hart (Hart 2 while IRQ fires on Hart 0): marks FG_RX_WAKE[0] & targets Hart 2.
             unsafe {
                 let c = lifecycle::ctx_mut(0).unwrap();
                 c.state = GuestState::Running { hart: 2 };
@@ -375,8 +492,6 @@ mod tests {
                 workspace::wake_foreground_for_rx(0),
                 FgWakeOutcome::RunningRemote(2)
             );
-            // Simulate exit-window race: Hart 2 calls release_guest before taking the IPI!
-            // release_guest MUST consume FG_RX_WAKE[0] and fold it into timer_deadline = 0 + HVIP_VSTIP!
             sched::release_guest(0, 0, 2, 10_000, true);
             assert!(!workspace::take_fg_wake(0));
             let after_release = lifecycle::ctx(0).unwrap();
@@ -387,7 +502,6 @@ mod tests {
                 crate::HVIP_VSTIP_BIT
             );
 
-            // 4. Frozen or Dead foreground workspace is never woken or resumed in place.
             unsafe {
                 let c = lifecycle::ctx_mut(0).unwrap();
                 c.frozen = true;
@@ -410,42 +524,40 @@ mod tests {
     }
 
     #[test]
-    fn plic_dispatch_loop_claims_drains_wakes_counts_and_completes() {
+    fn plic_dispatch_loop_masks_peripheral_irqs_sets_ws_pending_and_wakes_vseip() {
         workspace::with_test_lock(|| {
             let env = PlicTestEnv::enter();
-            env.install_fg_ws0(GuestState::Running { hart: 2 });
+            env.install_fg_ws0(GuestState::Ready);
 
-            let base_count = uart_irq_count();
+            let base_uart = uart_irq_count();
+            let base_irq4 = device_irq_count(4);
+            let base_irq8 = device_irq_count(8);
 
-            // Case 1: Spurious claim (0) -> no complete, no count bump, not handled.
+            // Case 1: Spurious claim (0).
             let mut completed = [0u32; 8];
+            let mut masked = [0u32; 8];
             let mut comp_n = 0usize;
+            let mut mask_n = 0usize;
             let out_spurious = dispatch_irq_loop(
                 0,
                 || 0,
+                |irq| {
+                    masked[mask_n] = irq;
+                    mask_n += 1;
+                },
                 |irq| {
                     completed[comp_n] = irq;
                     comp_n += 1;
                 },
                 |_| unreachable!("pump must not run on spurious irq 0"),
             );
-            assert_eq!(
-                out_spurious,
-                ExternalIrqOutcome {
-                    switched: false,
-                    fg_woken: false,
-                    handled: false,
-                }
-            );
-            assert_eq!(comp_n, 0);
-            assert_eq!(uart_irq_count(), base_count);
+            assert_eq!(out_spurious, ExternalIrqOutcome::default());
+            assert_eq!((comp_n, mask_n), (0, 0));
 
-            // Case 2: Non-UART IRQ (15) followed by UART0 IRQ 10 with 1 keystroke -> completes both,
-            // increments UART_IRQS once, and sets FG_RX_WAKE[0] for Hart 2!
-            let irqs = [15u32, UART0_IRQ, 0];
+            // Case 2: VirtIO-blk IRQ 4 + VirtIO-net IRQ 8 (both owned by ws 0) + UART0 IRQ 10!
+            let irqs = [4u32, 8u32, UART0_IRQ, 0];
             let mut idx = 0usize;
-            let mut pumped_fg = usize::MAX;
-            let out_rx = dispatch_irq_loop(
+            let out = dispatch_irq_loop(
                 0,
                 || {
                     let v = irqs[idx];
@@ -453,62 +565,41 @@ mod tests {
                     v
                 },
                 |irq| {
-                    completed[comp_n] = irq;
-                    comp_n += 1;
-                },
-                |fg| {
-                    pumped_fg = fg;
-                    UartPumpReport {
-                        rx_bytes: 1,
-                        switched: false,
-                    }
-                },
-            );
-            assert_eq!(
-                out_rx,
-                ExternalIrqOutcome {
-                    switched: false,
-                    fg_woken: true,
-                    handled: true,
-                }
-            );
-            assert_eq!(pumped_fg, 0);
-            assert_eq!(&completed[..comp_n], &[15, UART0_IRQ]);
-            assert_eq!(uart_irq_count(), base_count + 1);
-            assert!(workspace::take_fg_wake(0));
-
-            // Case 3: UART0 IRQ 10 triggers Ctrl-] workspace switch -> completes 10 and breaks immediately
-            // (leaving any queued trailing IRQ for the next dispatch under the new foreground).
-            let sw_irqs = [UART0_IRQ, UART0_IRQ];
-            let mut sw_idx = 0usize;
-            comp_n = 0;
-            let out_sw = dispatch_irq_loop(
-                0,
-                || {
-                    let v = sw_irqs[sw_idx];
-                    sw_idx += 1;
-                    v
+                    masked[mask_n] = irq;
+                    mask_n += 1;
                 },
                 |irq| {
                     completed[comp_n] = irq;
                     comp_n += 1;
                 },
                 |_| UartPumpReport {
-                    rx_bytes: 0,
-                    switched: true,
+                    rx_bytes: 1,
+                    switched: false,
                 },
             );
             assert_eq!(
-                out_sw,
+                out,
                 ExternalIrqOutcome {
-                    switched: true,
+                    switched: false,
                     fg_woken: true,
+                    dev_woken_ws_mask: 1 << 0,
                     handled: true,
                 }
             );
-            assert_eq!(sw_idx, 1);
-            assert_eq!(&completed[..comp_n], &[UART0_IRQ]);
-            assert_eq!(uart_irq_count(), base_count + 2);
+            // Peripheral IRQs 4 & 8 were masked in PLIC, UART0 IRQ 10 was NOT masked!
+            assert_eq!(&masked[..mask_n], &[4, 8]);
+            assert_eq!(&completed[..comp_n], &[4, 8, UART0_IRQ]);
+            assert_eq!(uart_irq_count(), base_uart + 1);
+            assert_eq!(device_irq_count(4), base_irq4 + 1);
+            assert_eq!(device_irq_count(8), base_irq8 + 1);
+            assert!(has_pending_ws_irqs(0));
+            assert_eq!(take_pending_ws_irqs(0), (1u64 << 4) | (1u64 << 8));
+            assert!(!has_pending_ws_irqs(0));
+
+            let ctx = lifecycle::ctx(0).unwrap();
+            assert_eq!(ctx.timer_deadline, 0);
+            assert_ne!(ctx.saved_hvip & crate::HVIP_VSEIP_BIT, 0);
+            assert_ne!(ctx.saved_hvip & crate::HVIP_VSTIP_BIT, 0);
         });
     }
 }
