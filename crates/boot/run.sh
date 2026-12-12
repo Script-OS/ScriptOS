@@ -25,8 +25,8 @@ case "$MODE" in
         ;;
 esac
 
-# 优先使用 rustup stable 工具链（确保自带 riscv64gc-unknown-none-elf 目标库）
-if command -v rustup >/dev/null 2>&1; then
+# 优先使用 rustup stable 工具链（确保自带 riscv64gc-unknown-none-elf 目标库；沙盒无 HOME/.rustup 时平滑回退当前 cargo）
+if command -v rustup >/dev/null 2>&1 && rustup which cargo --toolchain stable >/dev/null 2>&1; then
     RUSTUP_BIN_DIR="$(dirname "$(rustup which cargo --toolchain stable)")"
     export PATH="${RUSTUP_BIN_DIR}:${PATH}"
 fi
@@ -61,7 +61,7 @@ if [ "$FW_ACTUAL_SHA256" != "$FW_EXPECTED_SHA256" ]; then
     exit 1
 fi
 
-echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 50 PIE apps / fatimg..."
+echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 52 PIE apps / fatimg..."
 (cd "${ROOT_DIR}/crates/boot" && cargo build --target riscv64gc-unknown-none-elf --release -q)
 (cd "${ROOT_DIR}/crates/sos-kernel" && cargo build --target riscv64gc-unknown-none-elf --release -q)
 (cd "${ROOT_DIR}/crates/sos-services" && cargo build --bin service-hello --target riscv64gc-unknown-none-elf --release -q)
@@ -75,7 +75,8 @@ echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 50 PIE apps / fa
     for name in echo pwd sleep wc cat head tail grep sort uniq cut tr \
         clear touch mkdir blake3sum cp dd mv write test cmp rm ls find \
         netstat snapshot rollback lore ps caps ws blktest run shell top dmesg \
-        df which free uptime uname more edit kill env ifconfig ping dns curl; do
+        df which free uptime uname more edit kill env ifconfig ping dns curl \
+        shutdown lsdev; do
         RUSTFLAGS="-C relocation-model=pic -C panic=abort -C opt-level=s" \
             cargo rustc -q --config 'profile.release.lto="fat"' -p apps --features sos-app --bin "$name" --release --target riscv64gc-unknown-none-elf -- \
                 -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=--strip-all
@@ -96,9 +97,9 @@ echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 50 PIE apps / fa
         -C link-arg=-zstack-size=4096 -C link-arg=--strip-all \
         -o target/wasm32v1-none/release/examples/wasi_demo.wasm \
         crates/apps/examples/wasi_demo.rs
-    CC_FORCE_DISABLE=1 cargo build -q -p sos-services --features pkgimg --bin pkgimg --release
+    CARGO_FEATURE_PURE=1 CC_FORCE_DISABLE=1 cargo build -q -p sos-services --features pkgimg --bin pkgimg --release
 )
-(cd "${ROOT_DIR}" && CC_FORCE_DISABLE=1 cargo build -p fs --features fatimg --bin fatimg --release -q)
+(cd "${ROOT_DIR}" && CARGO_FEATURE_PURE=1 CC_FORCE_DISABLE=1 cargo build -p fs --features fatimg --bin fatimg --release -q)
 
 mkdir -p target
 
@@ -183,7 +184,8 @@ check_max_size "${REL_DIR}/shell" 98305
 for app in echo pwd sleep wc cat head tail grep sort uniq cut tr \
     clear touch mkdir blake3sum cp dd mv write test cmp rm ls find \
     netstat snapshot rollback lore ps caps ws blktest run top dmesg \
-    df which free uptime uname more edit kill env ifconfig ping dns curl; do
+    df which free uptime uname more edit kill env ifconfig ping dns curl \
+    shutdown lsdev; do
     check_max_size "${REL_DIR}/${app}" 48641
 done
 
@@ -263,6 +265,8 @@ def verify_commands(directory):
         "bin/ping",
         "bin/dns",
         "bin/curl",
+        "bin/shutdown",
+        "bin/lsdev",
     ):
         image = (directory / Path(path).name).read_bytes()
         if image[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", image, 16) != (3, 243):
@@ -1425,6 +1429,37 @@ ping -c 1 10.0.2.2
 curl -s http://example.sos/ | grep "channel: virtio"
 echo env-net-reboot-end
 SOS
+    cat > "$FAT_ROOT/sub-child.sos" <<'SOS'
+echo child-args=$1-$2
+test "$1" = "bad" && exit 7
+echo child-done
+SOS
+    cat > "$FAT_ROOT/t6-t9.sos" <<'SOS'
+echo t6-t9-begin
+free
+which shell shutdown lsdev
+shell --help
+shutdown --help
+lsdev --help
+export T6_PARENT=keep-me
+shell -c 'echo sub1-inherit=$T6_PARENT ; export T6_PARENT=child-only ; cd /tmp ; pwd ; echo sub1-local=$T6_PARENT'
+pwd
+printenv T6_PARENT
+shell -c 'shell -c "echo depth2-ok"'
+shell -c 'echo pipe-a ; echo pipe-b' | wc -l
+shell /disk/sub-child.sos alpha beta
+shell /disk/sub-child.sos bad now || echo sub-script-rc=$?
+caps check-handle
+lsdev
+lsdev -v
+lsdev | grep virtio-blk | wc -l
+caps supervise-fault blk
+blktest
+lsdev
+ps
+free
+echo t6-t9-end
+SOS
     awk 'BEGIN { for (i = 1; i <= 30; i++) printf "line %02d payload\n", i }' > "$FAT_ROOT/long30.txt"
 fi
 MEDIA_DIR=target
@@ -1484,7 +1519,7 @@ run_qemu() {
 }
 
 if [ "$MODE" = "interactive" ]; then
-    echo "[3/3] 启动 ScriptOS 交互模式（输入 exit 有序关机）..."
+    echo "[3/3] 启动 ScriptOS 交互模式（输入 shutdown 有序关机）..."
     run_qemu
     exit $?
 fi
@@ -1523,7 +1558,7 @@ for i in range(0, len(s), 5):
     sys.stdout.write(s[i:i+5])
     sys.stdout.flush()
     time.sleep(0.07)
-if cmd_line != "exit":
+if cmd_line not in ("shutdown", "shutdown now"):
     if switch_prompt:
         prompt = re.escape(switch_prompt) + rb"(?:\[\d+\] )?> "
     else:
@@ -2157,7 +2192,15 @@ inject_regression() {
     send_cmd "/disk/f5.sos" 0.3 "[ws0] / "
     # ADR-T1 3-Tier Versioned Env + VirtIO/Simulated Network Micro-Stack & Tools E2E
     send_cmd "/disk/env-net.sos" 0.3 "[ws0] / "
-    send_cmd "exit" 0.2
+    # ADR-T6 Reentrant Multi-Session Shell & /bin/shutdown + ADR-T9 FDT/PLIC User-Space IRQs & /bin/lsdev E2E
+    send_cmd "/disk/t6-t9.sos" 0.3 "[ws0] / "
+    send_cmd "shell" 0.1 "[ws0] / "
+    send_cmd "echo interactive-subshell-ok" 0.1 "[ws0] / "
+    send_cmd "exit" 0.1 "[ws0] / "
+    send_cmd "echo back-in-parent-shell-ok" 0.1 "[ws0] / "
+    send_cmd "exit" 0.2 "[ws0] / "
+    send_cmd "echo top-shell-respawned-ok" 0.1 "[ws0] / "
+    send_cmd "shutdown" 0.2
 }
 
 inject_recovery() {
@@ -2180,8 +2223,9 @@ inject_recovery() {
     send_cmd "echo ux2-reboot-end" 0.1 "[ws0] / "
     send_cmd "/disk/expand-reboot.sos" 0.2 "[ws0] / "
     send_cmd "/disk/env-net-reboot.sos" 0.2 "[ws0] / "
+    send_cmd "lsdev" 0.1 "[ws0] / "
     send_cmd "sleep 30 &" 0.1 "[ws0] / "
-    send_cmd "exit" 0.1
+    send_cmd "shutdown" 0.1
 }
 
 start_net_peer() {
@@ -2549,9 +2593,9 @@ for pat, desc in [
     (r"\[ws0\] / > echo -n abc \| wc -c\n3\n", "echo -n abc | wc -c == 3"),
     (r"\[ws0\] / > cat /tmp/echo-cfg\.txt\nhello world\n", "echo redirect + cat exact hello world"),
     (r"\[ws0\] / > wc -c /tmp/echo-cfg\.txt\n12\n", "echo \"hello world\" is exact 12 bytes"),
-    (r"\[ws0\] / > ls /bin \| wc -l\n50\n", "ls /bin | wc -l == 50"),
-    (r"\[ws0\] / > wc -l /tmp/ls-pipe\.txt\n50\n", "ls /bin > file has 50 plain lines"),
-    (r"\[ws0\] / > ls -1 /bin \| wc -l\n50\n", "ls -1 /bin | wc -l == 50"),
+    (r"\[ws0\] / > ls /bin \| wc -l\n52\n", "ls /bin | wc -l == 52"),
+    (r"\[ws0\] / > wc -l /tmp/ls-pipe\.txt\n52\n", "ls /bin > file has 52 plain lines"),
+    (r"\[ws0\] / > ls -1 /bin \| wc -l\n52\n", "ls -1 /bin | wc -l == 52"),
 ]:
     if not re.search(pat, sec_plain, re.M):
         sys.exit(f"UX-1 验收失败 [{desc}]: 未匹配 {pat!r}\n{sec_plain}")
@@ -2580,14 +2624,14 @@ for r in ls_bin_rows:
     if len(r) > 80:
         sys.exit(f"UX-1 验收失败: ls /bin 行宽超过 80 列 ({len(r)}): {r!r}")
 
-# 2d. Verify piped/redirected ls /bin produced ZERO ANSI escape codes (exact byte count of 50 plain names + newlines)
+# 2d. Verify piped/redirected ls /bin produced ZERO ANSI escape codes (exact byte count of 52 plain names + newlines)
 bin_names = [
     "echo", "ls", "cat", "mkdir", "rm", "write", "ps", "snapshot", "rollback", "caps",
     "blktest", "run", "ws", "shell", "wc", "touch", "pwd", "clear", "sleep", "cmp",
     "blake3sum", "find", "cp", "mv", "head", "tail", "grep", "test", "lore", "netstat",
     "sort", "uniq", "dd", "tr", "cut", "top", "dmesg",
     "df", "which", "free", "uptime", "uname", "more", "edit", "kill",
-    "env", "ifconfig", "ping", "dns", "curl",
+    "env", "ifconfig", "ping", "dns", "curl", "shutdown", "lsdev",
 ]
 expected_ls_bin_bytes = sum(len(n) + 1 for n in bin_names)
 if not re.search(rf"\[ws0\] / > wc -c /tmp/ls-pipe\.txt\n{expected_ls_bin_bytes}\n", sec_plain, re.M):
@@ -2604,7 +2648,7 @@ if not m_badge:
 
 print(
     f"[UX-1] quiet boot banner, dmesg+clear (PLIC IRQ 10), echo -n, 80-col colored ls /bin "
-    f"({len(ls_bin_rows)} rows, 50 plain piped), [ws0] red/green prompt verified"
+    f"({len(ls_bin_rows)} rows, 52 plain piped), [ws0] red/green prompt verified"
 )
 PYUX1
 # B 首次收到消息后启动。后台日志可能插在 A 提示符和 switch 命令之间。
@@ -3390,7 +3434,7 @@ def forbid(pat, desc, text=sec):
         sys.exit(f"UX-R1 验收失败 [{desc}]: 不应出现 {pat!r}\n--- UX-R1 section ---\n{text}")
 
 # 1. 16 KiB stdout pipe capture (no clipping on ls -l /bin or top -b)
-require(r"^50$", "ls -l /bin | wc -l 完整捕获 50 行")
+require(r"^52$", "ls -l /bin | wc -l 完整捕获 52 行")
 require(r"^24$", "top -b | wc -l 完整捕获 24 行")
 forbid(r"pipe output truncated", "ls -l /bin 与 top -b 不应触发 16 KiB 截断警告")
 
@@ -3546,7 +3590,7 @@ require(r"^/data\s+lore\s+rw\s+branch=keep \d+/16383 KiB \(vol 32768 KiB, a0\)$"
 require(r"^/safe\s+lore-safe\s+rw\(lease\)\s+per-package timeboxed CAP_SAFE_ACCESS$", "df /safe 状态", sux2, "Batch-UX-2")
 require(r"^/tmp\s+ramfs\s+rw\s+ephemeral per-app ramfs$", "df /tmp 状态", sux2, "Batch-UX-2")
 require(r"^/disk\s+fat32\s+rw\s+[1-9]\d* KiB$", "df /disk 容量", sux2, "Batch-UX-2")
-require(r"^/bin\s+sysimg\s+ro\s+50 system PIEs \([1-9]\d* KiB\)$", "df /bin 50 system PIEs", sux2, "Batch-UX-2")
+require(r"^/bin\s+sysimg\s+ro\s+52 system PIEs \([1-9]\d* KiB\)$", "df /bin 52 system PIEs", sux2, "Batch-UX-2")
 require(r"^/pkg\s+pkgfs\s+ro\s+4 active packages$", "df /pkg 活动包计数", sux2, "Batch-UX-2")
 require(r"^/trash\s+lore-ro\s+ro\s+1 archived workspaces$", "df /trash 归档计数", sux2, "Batch-UX-2")
 require(r"^/shadow\s+lore-ro\s+ro\s+2 shadow views$", "df /shadow 视图计数", sux2, "Batch-UX-2")
@@ -3614,7 +3658,7 @@ require(r"^\[workspaces\] \*0:ws0\(FG\)  1:ws1\(FRZ\)$", "Ctrl-] l 输出紧凑�
 require(r"\[ws1\] /tmp > ", "Ctrl-] 1 瞬时切换前台至 ws 1", sux3, "Batch-UX-3")
 require(r"\[ws0\] / > more --help", "Ctrl-] 0 瞬时切换前台回 ws 0", sux3, "Batch-UX-3")
 require(r"^more - Interactive terminal pager \(transparent pass-through when piped\)$", "more --help", sux3, "Batch-UX-3")
-require(r"^\[ws0\] / > ls /bin \| more \| wc -l\n50$", "ls /bin | more | wc -l 管道透传精确 50 行", sux3, "Batch-UX-3")
+require(r"^\[ws0\] / > ls /bin \| more \| wc -l\n52$", "ls /bin | more | wc -l 管道透传精确 52 行", sux3, "Batch-UX-3")
 require(r"--More--\(\d+%\)", "more 交互模式显示 --More-- 提示条", sux3, "Batch-UX-3")
 require(r"^line 30 payload$", "more 按 Space 翻页显示到第 30 行", sux3, "Batch-UX-3")
 require(r"^edit - Lightweight 80x24 full-screen text editor$", "edit --help", sux3, "Batch-UX-3")
@@ -3626,7 +3670,7 @@ require(r"\[ws0\] / > cat /tmp/edited\.txt\nhello editor\nline two$", "cat /tmp/
 
 print(
     f"[Round-2A/2B-2/UX-2/UX-3] Shell essentials + live top + ws1->ws0 sync OK; "
-    f"50/50 PIEs, ws naming ([dev]/[lab]), Ctrl-] hotkeys, /bin/more & /bin/edit verified"
+    f"52/52 PIEs, ws naming ([dev]/[lab]), Ctrl-] hotkeys, /bin/more & /bin/edit verified"
 )
 
 # 6. Foundation 1 & 2 (Boot 1): 4-Core Attention SMP + Live lore gc Dual-Arena Compaction
@@ -3825,7 +3869,36 @@ require(r"^caps supervise-fault service-net \(pid 8\) -> ok \(respawns=2, stale_
 sen_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", sen, re.M)
 if len(sen_free_b) != 2 or sen_free_b[0] != sen_free_b[1]:
     sys.exit(f"ADR-T1&Net 验收失败: env/网络工具执行前后 2MiB 块池出现泄漏: {sen_free_b}\n{sen}")
-print("[ADR-T1 & Net Boot1] 3-tier versioned env (/pkg/@env CAS + rollback) & VirtIO/Simulated ARP/ICMP/DNS/TCP-HTTP tools (50 PIEs, 0 leaks) OK")
+print("[ADR-T1 & Net Boot1] 3-tier versioned env (/pkg/@env CAS + rollback) & VirtIO/Simulated ARP/ICMP/DNS/TCP-HTTP tools (52 PIEs, 0 leaks) OK")
+
+# 10. ADR-T6 Reentrant Multi-Session Shell & /bin/shutdown + ADR-T9 FDT Discovery, PLIC User-Space IRQs & /bin/lsdev (Boot 1)
+st69 = section_plain("t6-t9-begin", "t6-t9-end", "ADR-T6&T9-Boot1")
+for bin_n in ("shell", "shutdown", "lsdev"):
+    require(rf"^/bin/{bin_n}  \(system PIE\)$", f"which {bin_n}", st69, "ADR-T6&T9-Boot1")
+require(r"^shutdown - Orderly system service teardown and SBI SRST poweroff$", "shutdown --help", st69, "ADR-T6&T9-Boot1")
+require(r"^lsdev - Inspect FDT hardware topology, user-space drivers & PLIC IRQs$", "lsdev --help", st69, "ADR-T6&T9-Boot1")
+require(r"^sub1-inherit=keep-me$", "子 Shell 继承父会话环境变量", st69, "ADR-T6&T9-Boot1")
+require(r"^/tmp$", "子 Shell 独立修改 cwd 至 /tmp", st69, "ADR-T6&T9-Boot1")
+require(r"^sub1-local=child-only$", "子 Shell 独立覆盖 Session Overlay", st69, "ADR-T6&T9-Boot1")
+require(r"^/\nkeep-me$", "子 Shell 退出后父会话 cwd=/ 与 T6_PARENT=keep-me 完好隔离", st69, "ADR-T6&T9-Boot1")
+require(r"^depth2-ok$", "多层嵌套 shell -c 可重入执行", st69, "ADR-T6&T9-Boot1")
+require(r"^2$", "子 Shell 标准输出经管道完整捕获 2 行", st69, "ADR-T6&T9-Boot1")
+require(r"^child-args=alpha-beta\nchild-done$", "shell <script.sos> 参数传递", st69, "ADR-T6&T9-Boot1")
+require(r"^sub-script-rc=7$", "shell <script.sos> 退出状态码精确回传", st69, "ADR-T6&T9-Boot1")
+require(r"^caps check-handle -> ok", "caps check-handle 含 SYSCALL_IRQ/WS_OP_DEV_INFO 权限边界与 UART IRQ 10 隔离校验", st69, "ADR-T6&T9-Boot1")
+require(r"^\d+\s+riscv-plic\s+0x0c000000\s+\S+\s+-\s+hs\s+hs:plic\s+0$", "lsdev 发现 FDT PLIC", st69, "ADR-T6&T9-Boot1")
+require(r"^\d+\s+uart16550\s+0x10000000\s+\S+\s+10\s+hs\s+hs:uart\s+[1-9]\d*$", "lsdev 发现 UART0 且 PLIC IRQ 10 计数 > 0", st69, "ADR-T6&T9-Boot1")
+require(r"^\d+\s+virtio-blk\s+0x1000[0-9a-f]{4}\s+4KiB\s+\d+\s+ws0\s+blk\(pid=5\)\s+[1-9]\d*$", "lsdev 发现 ws0 virtio-blk 用户态驱动与非零 PLIC IRQ 计数", st69, "ADR-T6&T9-Boot1")
+require(r"^\d+\s+virtio-net\s+0x1000[0-9a-f]{4}\s+4KiB\s+\d+\s+ws0\s+net\(pid=8\)\s+[1-9]\d*$", "lsdev 发现 ws0 virtio-net 用户态驱动与非零 PLIC IRQ 计数", st69, "ADR-T6&T9-Boot1")
+require(r"^fdt=dtb cpus=4 ram=512MiB timebase=\d+Hz ws=0 devs=[6-9]\d*$", "lsdev FDT 平台摘要行", st69, "ADR-T6&T9-Boot1")
+require(r"^blktest -> PASS", "service-blk 崩溃自愈重绑 IRQ 后正常响应块请求", st69, "ADR-T6&T9-Boot1")
+t69_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", st69, re.M)
+if len(t69_free_b) != 2 or t69_free_b[0] != t69_free_b[1]:
+    sys.exit(f"ADR-T6&T9 验收失败: 嵌套 Shell 会话与设备查询前后 2MiB 块池出现泄漏: {t69_free_b}\n{st69}")
+require(r"^interactive-subshell-ok$", "交互式子 Shell 执行命令", plain, "ADR-T6&T9-Boot1")
+require(r"^back-in-parent-shell-ok$", "交互式子 Shell exit 返回父会话且不触发整机关机", plain, "ADR-T6&T9-Boot1")
+require(r"^top-shell-respawned-ok$", "顶层 Shell exit 后由 service-pm 自动自愈重拉新顶层会话", plain, "ADR-T6&T9-Boot1")
+print("[ADR-T6 & ADR-T9 Boot1] Reentrant multi-session shell, top-level exit self-healing, /bin/shutdown, FDT discovery, PLIC->VSEIP->SYSCALL_IRQ drivers & /bin/lsdev (52 PIEs) OK")
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
 assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关机"

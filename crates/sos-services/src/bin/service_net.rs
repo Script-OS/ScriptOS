@@ -299,9 +299,8 @@ fn virtio_send_irq_aware(frame: &[u8]) -> Result<(), ChannelError> {
         let st = d.ack_interrupt();
         if err == Error::Success || st != 0 {
             let _ = syscall::irq_ack(irq);
-            return true;
         }
-        false
+        true
     });
     drain_virtio_irq(drv, irq);
     res

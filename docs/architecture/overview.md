@@ -6,15 +6,15 @@ ScriptOS 利用 RISC-V H 扩展将系统拆分为职责严格的四层：
 
 ```mermaid
 flowchart TD
-    subgraph VU["VU 态：全 4KiB W^X PIE 用户态服务与应用 (54 个 PIE)"]
-        APPS["/bin/shell (PID 9)、全部 45 个原生命令（含 kill、top、edit、more、dmesg、df/which/free/uptime/uname）、PIE ELF 与 .wasm 载荷"]
+    subgraph VU["VU 态：全 4KiB W^X PIE 用户态服务与应用 (61 个 PIE)"]
+        APPS["可重入多会话 /bin/shell、全部 52 个原生命令（含 shutdown、lsdev、env、ifconfig/ping/dns/curl、kill、top、edit）、PIE ELF 与 .wasm 载荷"]
         SVCS["根账本服务 PM(1) + 统一页帧 MM(2) | 受监督服务树：IPC-Reg(3) / Store(4) / Blk(5) / VFS(6) / Assembler(7) / Net(8) + 按需 Exec"]
     end
-    subgraph VS["VS 态：sos-kernel（极简微内核，25 个系统调用）"]
-        KRN["Sv39 2MiB+4KiB W^X 页表 | 32 槽注意力调度 + IPC 权重继承 | 流式环形管道 | 防 ABA 能力句柄 IPC | Death Watcher"]
+    subgraph VS["VS 态：sos-kernel（极简微内核，26 个系统调用）"]
+        KRN["Sv39 2MiB+4KiB W^X 页表 | 32 槽注意力调度 + IPC 权重继承 | 流式环形管道 | SYSCALL_IRQ 用户态中断路由 | 防 ABA 能力句柄 IPC"]
     end
     subgraph HS["HS 态：hivebase（虚拟化资源底座）"]
-        HB["DTB 内存发现 | hgatp G 阶段隔离 + 在线扩缩容 | 4 核对称注意力 SMP 调度 | PLIC UART0 IRQ 10 + Tickless wfi | 跨 Workspace 受控通道"]
+        HB["FDT 全量设备拓扑发现 | hgatp G 阶段隔离 + 在线扩缩容 | 4 核对称注意力 SMP | PLIC 外设遮罩 + HVIP.VSEIP 注入 + Tickless wfi | 跨 Workspace 通道"]
     end
     subgraph M["M 态：RustSBI 固件"]
         SBI["硬件引导 | 时钟源 | 系统复位 (SRST)"]
@@ -30,11 +30,11 @@ flowchart TD
 ### 各层边界不变量
 
 - **M 态（RustSBI）**：仅负责硬件上电初始化、4 核 HSM 启动、定时器中断投递与 `SRST` 关机，不包含任何 OS 策略。
-- **HS 态（`hivebase`）**：管理整机物理内存（2MiB 帧/区域池）、`hgatp` Sv39x4 两级地址转换、交互式工作区在线扩缩容动态页映射（`WS_OP_GPA_TO_HPA(25)`，允许 `ws 0..7` 在线 `ws grow` / `ws shrink` 扩缩 `0x8700_0000..0x8900_0000` `+32 MiB` 区间至最高 `64 MiB`）、跨 Workspace 只读包与服务缓存共享、**4 核全对称无绑定注意力加权 `vtime` SMP 调度**（受 `scx_rust_scheduler` 启发：全局 `HS_LOCK` 认领池、前台聚焦权重 `>= 400`、后台交互 `nvcsw` 短脉冲平滑加权、计算工作区权重 `50`、竞争自适应时间片、跨核工作窃取、`hfence.gvma + hfence.vvma` TLB 一致性，以及 `WS_OP_SET_WEIGHT(23)` / `WS_OP_SCHED_INFO(24)` 控制与遥测）、**PLIC UART0 RX 硬件中断（IRQ 10）与全链路 Tickless `wfi`/IPI 低功耗休眠**（16550A `IER_RDI` 中断到达时自动唤醒阻塞于串口的前台 Guest 并重编程 `stimecmp`，4 核 QEMU 稳态空闲功耗实测仅 **~0.05% CPU**，`ws irqs` 实时观测中断计数）、每 Workspace 自定义 ASCII 名称（`WS_OP_SET_NAME(21)` / `WS_OP_GET_NAME(22)`）、每 Workspace 4 KiB 虚拟控制台环形缓冲（`vcon`，`WS_OP_VCON_DUMP(17)`）、每 Workspace 16 KiB `dmesg` 环形日志缓冲（`klog`，`WS_OP_KLOG_WRITE(19)` / `WS_OP_KLOG_DUMP(20)`）、64 B 前台 UART RX 环、每工作区 `Ctrl-C` (`0x03`) 原子中断标志（`WS_OP_TAKE_INTR(18)`）、全局 `Ctrl-]` (`0x1D`) 前缀热键（`Ctrl-] 0..7` 锁外瞬时切屏、`Ctrl-] l` 工作区摘要、`Ctrl-] Ctrl-]` 字面 `0x1D`），以及受控的跨 Workspace 指标邮箱通道。
-- **VS 态（`sos-kernel`）**：定位为**最小 CPU 驱动**。仅依赖 `shared`，提供 **25 个**正交机制系统调用（控制台 I/O 与 Tickless 阻塞唤醒、让出/定时休眠、40B IPC 与防 ABA 能力句柄铸造/发送/单调收窄转授/销毁、进程创建/原子启动/中止回收/退出、2MiB 块与 4KiB W^X 页映射/解映射、Death Watcher、单调时钟、Workspace 转发、K2 缺页挂起回复 `SYSCALL_FAULT_REPLY(21)`、S3 零分配进程遥测 `SYSCALL_PROC_METRICS(22)`、受限系统服务日志通道 `SYSCALL_KLOG(23)`、进程级注意力权重设置/查询 `SYSCALL_PROC_ATTENTION(24)` 与内核流式环形管道 `SYSCALL_PIPE(25)`），支持 `MAX_PROCS = 32` 进程槽、512 槽 IPC 消息池、192 槽 L0 页表池与 8 槽 × 4 KiB 环形流式管道（`Error::BrokenPipe = 11`），内置进程级注意力加权 `vtime` 调度器（`WEIGHT_PROC_FG = 400`、`WEIGHT_PROC_NORMAL = 100`、`WEIGHT_PROC_BG = 50`）与同步 IPC 权重继承（前台客户端向系统服务发起阻塞 IPC 时临时传递高注意力权重）；不解析 ELF/WASM、不分配物理页、不认识文件系统或网络协议。
+- **HS 态（`hivebase`）**：承担**硬件拓扑全量发现（`hivebase::fdt`，零堆解析 CPU / RAM / PLIC / UART0 / 全部 VirtIO MMIO 并按 `mmio_base` 升序确定性分配给各交互式 Workspace）**、整机物理内存（2MiB 帧/区域池）、`hgatp` Sv39x4 两级地址转换与设备页严格隔离、交互式工作区在线扩缩容动态页映射（`WS_OP_GPA_TO_HPA(25)`，最高 `64 MiB`）、跨 Workspace 只读包与服务缓存共享、**4 核全对称无绑定注意力加权 `vtime` SMP 调度**（`WS_OP_SET_WEIGHT(23)` / `WS_OP_SCHED_INFO(24)`）、**PLIC 全外设中断认领遮罩、`HVIP.VSEIP` 客户机外部中断注入（`WS_OP_DEV_INFO(26)` / `WS_OP_IRQ_CONSUME(27)` / `WS_OP_IRQ_ACK(28)`）与 UART0 RX 硬件中断（IRQ 10）+ 全链路 Tickless `wfi`/IPI 低功耗休眠**（4 核 QEMU 稳态空闲功耗实测仅 **~0.05% CPU**，`lsdev` 与 `ws irqs` 实时观测每设备中断计数）、每 Workspace 自定义名称、4 KiB `vcon` 环、16 KiB `klog` 环、64 B 前台 UART RX 环、`Ctrl-C` 中断标志、全局 `Ctrl-]` (`0x1D`) 热键，以及受控跨 Workspace 指标邮箱通道。
+- **VS 态（`sos-kernel`）**：定位为**最小 CPU 与中断路由驱动（零内置外设驱动）**。仅依赖 `shared`，提供 **26 个**正交机制系统调用（在原有 25 个原语之上新增用户态外部中断原语 `SYSCALL_IRQ(26)`：`IRQ_OP_BIND`、`IRQ_OP_WAIT` 与 `IRQ_OP_ACK`，配合 `sie.SEIE`、`INTR_CAUSE_VSEXT(9)` 与 `ProcState::BlockedIrq` 超时唤醒将 `HVIP.VSEIP` 中断零轮询投递至对应 VU 驱动进程，并在 `exit_process` 时自动解绑崩溃驱动的全部 IRQ），支持 `MAX_PROCS = 32` 进程槽、512 槽 IPC 消息池、192 槽 L0 页表池与 8 槽 × 4 KiB 环形流式管道（`Error::BrokenPipe = 11`），内置进程级注意力加权 `vtime` 调度器与同步 IPC 权重继承；不解析 ELF/WASM、不分配物理页、不认识块/网卡寄存器或文件系统。
   - **最小根账本能力（`kernel_caps`）与根服务故障停机保护**：内核引导期仅直接启动 **2 个**根账本服务（来自预重定位 4 KiB W^X `boot-services.bin`）——`PM(1)` 持有 `KCAP_PROC | KCAP_MAP | KCAP_DEV_MAP | KCAP_MINT_GRANT`，`MM(2)` 持有 `KCAP_MAP | KCAP_MINT_GRANT`（`0 = idle` 仅占 `0x8520_0000` 单页 4 KiB `RX` 页）；`PM(1)` 在启动或监督重启 `service-ipc-reg(3)` 时显式向其委托 `KCAP_MINT_GRANT`，所有其余运行期服务与用户进程（`pid >= 4`）恒保持 `kernel_caps == 0`。若根账本持有者 `PID 1` 或 `PID 2` 在正常有序关机之外意外终止，微内核立即输出 `[sos-kernel] FATAL: root service pid <1|2> terminated unexpectedly — halting workspace` 并停机隔离该工作区，绝不带残缺根账本盲跑。
-  - **硬件设备、块内存与包目录私密隔离**：所有用户进程页表根均不链接 MMIO L1 表（`root[0] = 0`），共享内核 L1 表（`root[2]`）仅包含内核自身（`U=0`）、包目录槽 `0x8960_0000`（`U=0` 只读）、系统服务镜像包 `0x89A0_0000`（`U=0` 只读）与其余共享只读缓存（`U=1` 只读），彻底取消默认的全局 `U=1` MMIO（`0x1000_0000..0x1020_0000`）、RAMDISK（`0x8A00_0000..0x8C00_0000`）与包目录暴露。仅持有 `KCAP_DEV_MAP` 的 `PM` 可向对应系统服务私有虚拟地址空间映射非可执行窗口：`service-blk` 独享 `RAMDISK_VBASE = 0x4200_0000`（32 MiB）与 `BLK_MMIO_VA = 0x40C0_0000`（2×4 KiB VirtIO-blk 页），`service-net`（仅 `ws 0`）独享 `NET_MMIO_VA = 0x40E0_0000`（1×4 KiB VirtIO-net 页），`PM`/`IP`/`ST`/`VFS`/`ASM` 及运行 `/pkg` WASM 时的瞬态 `service-exec` 独享包目录只读映射 `CACHE_VA = 0x4100_0000`（`0x8960_0000`），`PM` 独享系统服务镜像只读映射（`0x89A0_0000`）；QEMU 16550 UART 页（`0x1000_0000`）永不允许以 `U=1` 映射入任何用户进程。详见[驱动接口规范与通道治理](driver-interface.md)。
-- **VU 态（`sos-services` + `apps`）**：**全部 9/9 个系统服务与全部 45/45 个 `/bin` 系统命令（共 54 个二进制）均运行在各自独立的 4 KiB W^X Sv39 用户地址空间中**（`R|X` 代码页、`R` 只读数据/启动页、`R|W` 数据页、初始 2×4 KiB = 8 KiB K2 弹性栈按需扩容至 64 KiB + 永久未映射硬件 Guard Page `0x402E_F000`，彻底告别 2 MiB `RWX` 平铺服务镜像）。`service-mm`（PID 2）作为统一 4 KiB 页帧与 2 MiB 块分配器统一管理 `0x8520_0000..0x8900_0000` 全部动态物理帧（默认 `32 MiB` 配额下 `15 × 2 MiB = 30 MiB`，在线 `ws grow` 至 `64 MiB` 时扩展至 `31 × 2 MiB = 15,872 × 4 KiB` 页，零永久碎片，并通过 `CMD_MM_SHRINK(11)` 协同安全在线缩容）。`service-pm`（PID 1）对常驻服务 `ipc-reg(3)`、`store(4)`、`blk(5)`、`vfs(6)`、`assembler(7)` 与 `net(8)` 实施确定性**服务监督树（Supervision Tree）**故障隔离与自愈重启。
+  - **硬件设备、块内存与包目录私密隔离（ADR-T9）**：所有用户进程页表根均不链接 MMIO L1 表（`root[0] = 0`），共享内核 L1 表（`root[2]`）仅包含内核自身（`U=0`）、包目录槽 `0x8960_0000`（`U=0` 只读）、系统服务镜像包 `0x89A0_0000`（`U=0` 只读）与其余共享只读缓存（`U=1` 只读）。仅持有 `KCAP_DEV_MAP` 与 `KCAP_PROC` 的 `PM` 依据 `WS_OP_DEV_INFO` 动态查询当前 Workspace 获配的 FDT 外设，向对应系统服务映射私有非可执行窗口并绑定 PLIC IRQ：`service-blk` 独享 `RAMDISK_VBASE = 0x4200_0000`（32 MiB）、`BLK_MMIO_VA = 0x40C0_0000`（获配的 2×4 KiB VirtIO-blk 页）及其两条 PLIC IRQ；`service-net` 在获配 VirtIO-net 的工作区独享 `NET_MMIO_VA = 0x40E0_0000`（1×4 KiB VirtIO-net 页）及其 PLIC IRQ；QEMU 16550 UART 页（`0x1000_0000`）与 UART0 `IRQ 10` 永不允许映射或绑定给任何用户进程。详见[用户态驱动模型、FDT 拓扑发现与中断治理](driver-interface.md)。
+- **VU 态（`sos-services` + `apps`）**：**全部 9/9 个系统服务与全部 52/52 个 `/bin` 系统命令（共 61 个二进制）均运行在各自独立的 4 KiB W^X Sv39 用户地址空间中**（`R|X` 代码页、`R` 只读数据/启动页、`R|W` 数据页、初始 2×4 KiB = 8 KiB K2 弹性栈按需扩容至 64 KiB + 永久未映射硬件 Guard Page `0x402E_F000`）。`service-mm`（PID 2）统一管理 `0x8520_0000..0x8900_0000` 全部动态 4 KiB 页帧与 2 MiB 块；`service-pm`（PID 1）不仅对常驻服务 `ipc-reg(3)`..`net(8)` 实施**服务监督树**自愈重启，同时按 **ADR-T6** 维护最多 4 个并发可重入 `/bin/shell` 会话（`MAX_SHELL_SESSIONS = 4`）并对顶层交互会话（`SHELL_PID = 9`）实施退出/崩溃自愈重拉，将会话退出（`exit`）与显式整机关机（`/bin/shutdown`）彻底解耦。
 
 ## 2. Workspace 核心抽象与 4 核对称注意力 SMP 模型
 
@@ -73,15 +73,12 @@ flowchart TD
    - `2 = service-mm`（4 KiB W^X PIE，根账本持有者，统一接管 `0x8520_0000..0x8700_0000` 中已占用引导页之外的全部空闲 4 KiB 页与 2 MiB 帧）。
 2. **PM 顺序编排与常驻服务监督树（`system-services.bin` `@ 0x89A0_0000`）**：
    - 拉起并监督 `3 = service-ipc-reg`（委托 `KCAP_MINT_GRANT`，自举加载 `"reg "` 指令契约表）；
-   - 拉起并监督 `4 = service-store` 与 `5 = service-blk`，经 `KCAP_DEV_MAP` 将 RAMDISK（`0x4200_0000`）与 2×4 KiB VirtIO-blk MMIO 页（`0x40C0_0000`）私密映射进 `service-blk`，建立扇区交换页并等待 `MAGIC_STORE_READY`，随后恢复冷重启持久化的 S2 `SystemPolicy` 与自定义 `.cap` 模板；
-   - 拉起并监督 `6 = service-vfs`（发布 `"vfs "`，挂载 `/` 当前分支与只读 `/bin`，补齐初始 `/data`、`/safe`）；
+   - 拉起并监督 `4 = service-store` 与 `5 = service-blk`，按 `WS_OP_DEV_INFO` FDT 分配结果经 `KCAP_DEV_MAP` 将 RAMDISK（`0x4200_0000`）与获配的 2×4 KiB VirtIO-blk MMIO 页（`0x40C0_0000`）私密映射进 `service-blk`，调用 `SYSCALL_IRQ(IRQ_OP_BIND)` 绑定对应两条 PLIC IRQ，建立扇区交换页并等待 `MAGIC_STORE_READY`，随后恢复冷重启持久化的 S2 `SystemPolicy` 与自定义 `.cap` 模板；
+   - 拉起并监督 `6 = service-vfs`（发布 `"vfs "`，挂载 `/` 当前分支与只读 `/bin` 52 个工具，补齐初始 `/data`、`/safe`）；
    - 拉起并监督 `7 = service-assembler` 完成初始 Cordis 包装配；
-   - 拉起并监督常驻网络服务 `8 = service-net`（分配专用 2 MiB `NET_DMA_VA = 0x40A0_0000`；`ws 0` 私密映射 `NET_MMIO_VA = 0x40E0_0000` 并默认激活 `CHANNEL_VIRTIO`，`ws >= 1` 默认激活 `CHANNEL_SIMULATED`，发布 `"net "` 契约）；
-   - 发布 `"pm  "` 指令契约并以分离内存模型 4 KiB W^X PIE 启动 **`9 = /bin/shell`（`SHELL_PID = 9`）**，输出简洁 2 行欢迎横幅并进入彩色交互提示符 `[ws0] / > `；用户进程与按需 `service-exec` 使用槽位 `10..=31`。
-3. **服务监督树故障自愈协议（F5 Part 3）**：
-   当受监督服务 `PID 3..=8` 发生意外异常崩溃（如页违例或故障注入 `caps supervise-fault <reg|store|blk|vfs|asm|net>`）时，`service-pm` 捕获 `MAGIC_DEATH`：
-   - 若目标为 `blk(5)` 或 `net(8)`，先对私有 VirtIO MMIO 执行 `REG_STATUS = 0` + `REG_QUEUE_PFN = 0` 硬件静默复位；
-   - 调用 `MM::CMD_RECLAIM` 零泄漏回收故障实例名下全部 4 KiB 页（含按需生长的弹性栈页）与私有 2 MiB 块；
-   - 从只读 `system-services.bin` 将对应 4 KiB W^X PIE 重新装载入**同一确定性 PID 槽位**（微内核自动递增该槽 `generation`，所有指向旧实例的能力句柄立即因代数失配失效并返回 `Error::InvalidPid`）；
-   - 重新装配 `KCAP_MINT_GRANT`（`ipc-reg`）或 `KCAP_DEV_MAP` 私有窗口并执行状态重握手（`ipc-reg` 重建全部在线服务契约与活跃 Cordis 包图并重推 `allow_experimental`；`store` 从持久 Lore 扇区重挂载活跃分支；`vfs` 重挂载已提交分支 tip 并丢弃未提交 Overlay/tmpfs 脏草稿，输出明确审计日志），恢复后记录 `[service-pm][supervise] service pid <N> (<name>) recovered (respawn #<k>)`。
-4. **有序关机级联**：用户在 Shell 执行 `exit` 后，`service-pm` 置位有序关机状态、回收剩余后台作业与 `SHELL_PID(9)` 的 4 KiB 页及数据面块，按逆依赖顺序通知常驻服务 `8..=2` 有序退出，最后由内核经 `SRST` 请求 `hivebase` 安全停靠全部 4 核并整机关机。
+   - 拉起并监督常驻网络服务 `8 = service-net`（分配专用 2 MiB `NET_DMA_VA = 0x40A0_0000`；若当前工作区在 FDT 中获配 VirtIO-net，则私密映射 `NET_MMIO_VA = 0x40E0_0000`、绑定其 PLIC IRQ 并激活中断驱动 `CHANNEL_VIRTIO`，否则激活 `CHANNEL_SIMULATED`，发布 `"net "` 契约）；
+   - 发布 `"pm  "` 指令契约并以分离内存模型 4 KiB W^X PIE 启动顶层交互会话 **`9 = /bin/shell`（`SHELL_PID = 9`，会话槽 0）**，经 `CMD_SHELL_INIT` 握手后输出简洁欢迎横幅并进入彩色交互提示符 `[ws0] / > `；普通用户进程、嵌套子 `/bin/shell`（会话槽 `1..=3`）与按需 `service-exec` 使用槽位 `10..=31`。
+3. **服务监督树与顶层 Shell 会话自愈协议（F5 Part 3 + ADR-T6 + ADR-T9）**：
+   - 当受监督服务 `PID 3..=8` 发生意外异常崩溃时，内核 `exit_process` 自动解绑其持有的全部外部 IRQ，`service-pm` 捕获 `MAGIC_DEATH`，对 `blk(5)` 或 `net(8)` 依据 FDT 分配表执行 VirtIO MMIO `REG_STATUS = 0` + `REG_QUEUE_PFN = 0` 静默复位，调用 `MM::CMD_RECLAIM` 零泄漏回收全部 4 KiB 页与私有 2 MiB 块，在**同一确定性 PID 槽位**重生（`generation` 递增使旧句柄立即返回 `Error::InvalidPid`），并重新完成 `(MMIO, DMA, IRQ)` 授权绑定与状态重握手。
+   - 当用户在嵌套子 Shell 执行 `exit` 时仅退出当前子会话并归还其独立 2 MiB 工作块，返回父会话且父会话 `cwd` 与 `Session Overlay` 完好无损；当顶层交互 Shell（`SHELL_PID = 9`）因 `exit` 或异常退出且未处于整机关机态时，`service-pm` 回收旧会话并在 `SHELL_PID` 自动自愈重拉全新顶层 Shell 会话，绝不误触发工作区或整机关机。
+4. **显式有序关机级联（`/bin/shutdown`，ADR-T6）**：仅当封存 `/bin/shutdown`（或授权会话）显式发送 `CMD_SYSTEM_SHUTDOWN` 时，`service-pm` 才置位整机关机状态、中止并回收全部活跃 Shell 会话与后台作业，按逆依赖顺序通知常驻服务 `8..=2` 有序刷盘退出，最后由内核经 `SRST` 请求 `hivebase` 安全停靠全部 4 核并整机关机。

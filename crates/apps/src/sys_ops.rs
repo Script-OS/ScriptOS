@@ -5031,16 +5031,30 @@ pub fn lsdev() -> u32 {
         };
         lsdev_out_padded(owner_s, 12);
 
+        let mut drv_buf = [0u8; 20];
         let driver_s = if dev.owner_ws == shared::dev_info::DEV_OWNER_HS {
             match dev.dev_class {
                 shared::dev_info::DEV_CLASS_PLIC => "hs:plic",
                 shared::dev_info::DEV_CLASS_UART => "hs:uart",
                 _ => "hs",
             }
-        } else if driver_pid == BLK_PID as u8 {
-            "blk(pid=6)"
-        } else if driver_pid == NET_PID as u8 {
-            "net(pid=8)"
+        } else if driver_pid != 0 {
+            let prefix = if driver_pid == BLK_PID as u8 {
+                b"blk(pid=" as &[u8]
+            } else if driver_pid == NET_PID as u8 {
+                b"net(pid=" as &[u8]
+            } else {
+                b"drv(pid=" as &[u8]
+            };
+            let mut p_dec = [0u8; 24];
+            let ps = lsdev_fmt_u64(driver_pid as u64, &mut p_dec);
+            drv_buf[..prefix.len()].copy_from_slice(prefix);
+            let mut end = prefix.len();
+            drv_buf[end..end + ps.len()].copy_from_slice(ps.as_bytes());
+            end += ps.len();
+            drv_buf[end] = b')';
+            end += 1;
+            unsafe { core::str::from_utf8_unchecked(&drv_buf[..end]) }
         } else if dev.owner_ws < shared::dev_info::DEV_OWNER_NONE {
             match dev.dev_class {
                 shared::dev_info::DEV_CLASS_VIRTIO_BLK => "blk(other-ws)",

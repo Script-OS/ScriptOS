@@ -126,9 +126,8 @@ fn virtio_transfer(disk: u32, sector: u64, write: bool) -> Result<(), BlkError> 
         let st = d.ack_interrupt();
         if err == Error::Success || st != 0 {
             let _ = syscall::irq_ack(irq);
-            return true;
         }
-        false
+        true
     });
     if drv.ack_interrupt() != 0 {
         let _ = syscall::irq_ack(irq);

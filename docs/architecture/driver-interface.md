@@ -1,25 +1,26 @@
-# 用户态驱动接口规范与通道治理（K4）
+# 用户态驱动模型、FDT 拓扑发现与中断治理（K4 + ADR-T9）
 
-ScriptOS 的设备驱动全部以独立 **VU 用户态 4 KiB W^X PIE 服务进程**运行，在微内核零设备驱动代码的前提下，通过硬件 Sv39 窄映射隔离、静态 `DriverContract` 描述符、`service-pm` 服务监督树故障自愈与 `service-ipc-reg` 运行时接口通道治理实现稳定的驱动演进边界。
+ScriptOS 的设备驱动全部以独立 **VU 用户态 4 KiB W^X PIE 服务进程**运行，在微内核零设备驱动代码、零 `/dev/*` 或 `/proc/*` 伪文件（ADR-T4）的前提下，通过 `hivebase::fdt` 全量硬件拓扑发现、四级外部中断投递（`PLIC -> HVIP.VSEIP -> SYSCALL_IRQ(26) -> VU Driver`）、硬件 Sv39 窄映射隔离、静态 `DriverContract` 描述符、`service-pm` 服务监督树故障自愈与 `service-ipc-reg` 接口通道治理实现完整的用户态驱动闭环。
 
 ---
 
-## 1. 静态驱动契约（`DriverContract`）
+## 1. 静态驱动契约（`DriverContract`）与 FDT 动态设备装配
 
 `crates/sos-services/src/schema.rs` 中的 `DRIVER_CONTRACTS` 作为单一编译期事实源（纯 `const`，零堆分配）声明所有受管用户态设备驱动的版本、设备资源边界与指令契约：
 
 | 驱动服务 | 注册键 (`ServiceName`) | 契约版本 | 私有 MMIO 页 | RAMDISK 块 | 专用 DMA 块 | 内核授权边界 | 部署与监督形态 |
 |---|---|---|---|---|---|---|---|
-| `service-blk` | `"blk "` (`NAME_BLK`) | `v1.0` | `2 × 4 KiB` (`BLK_MMIO_VA = 0x40C0_0000`，FAT + Lore) | `16 × 2 MiB` (`RAMDISK_VBASE = 0x4200_0000`) | `0`（VirtIO 环位于 W 块） | `KCAP_DEV_MAP(PM)` | 常驻受监督 PIE（PID 5） |
-| `service-net` | `"net "` (`NAME_NET`) | `v1.0` | `1 × 4 KiB` (`NET_MMIO_VA = 0x40E0_0000`，`ws 0` VirtIO-net) | `0` | `1 × 2 MiB` (`NET_DMA_VA = 0x40A0_0000`) | `KCAP_DEV_MAP(PM)` | 常驻受监督 PIE（PID 8） |
+| `service-blk` | `"blk "` (`NAME_BLK`) | `v1.0` | `2 × 4 KiB` (`BLK_MMIO_VA = 0x40C0_0000`，FAT + Lore) | `16 × 2 MiB` (`RAMDISK_VBASE = 0x4200_0000`) | `0`（VirtIO 环位于 W 块） | `KCAP_DEV_MAP(PM)` + `SYSCALL_IRQ` | 常驻受监督 PIE（PID 5） |
+| `service-net` | `"net "` (`NAME_NET`) | `v1.0` | `1 × 4 KiB` (`NET_MMIO_VA = 0x40E0_0000`，按 FDT 分配 VirtIO-net) | `0` | `1 × 2 MiB` (`NET_DMA_VA = 0x40A0_0000`) | `KCAP_DEV_MAP(PM)` + `SYSCALL_IRQ` | 常驻受监督 PIE（PID 8） |
 
-### 1.1 `KCAP_DEV_MAP` 硬件隔离与监督复位不变量
+### 1.1 FDT 全量发现、四级中断路由与监督复位不变量（ADR-T9）
 
-1. **零默认设备暴露**：所有用户进程 Sv39 页表根 `root[0] = 0`，不挂载全局 MMIO 或 RAMDISK 映射；普通进程直访 `0x1000_0000` 或 `0x8A00_0000` 立即触发硬件 `scause=13` 载入页异常并被隔离回收。
-2. **仅 `PM` 私密窄映射**：微内核 `mmu::gpa_valid` / `mmu::gpa_page_valid` 强制仅持有 `KCAP_DEV_MAP` 的引导期根服务（`PM = PID 1`）可映射非可执行（`!X`）设备 MMIO 页与 RAMDISK 区块；驱动进程自身 `kernel_caps == 0`，无法自行扩展映射。其中 `ws 0` 为常驻 `service-net` 映射 VirtIO-net MMIO（默认激活 `CHANNEL_VIRTIO`），`ws >= 1` 不映射网络 MMIO（默认激活 `CHANNEL_SIMULATED`）。
-3. **UART 永久隔离**：QEMU 16550 UART 物理页（`0x1000_0000`）在微内核层永久禁止以 `U=1` 映射入任何用户进程（包括 `PM` 自身）。
-4. **控制面与数据面分离**：IPC 仅承载定长元数据；块读写与网络帧收发统一经 `service-mm::CMD_MAP` 共享块或 `PM` 预映射数据面窗口搬运，禁止以 IPC 消息流冒充大块数据面。
-5. **监督重启前 VirtIO MMIO 静默复位**：当 `service-blk` 或 `service-net` 异常终止触发 `service-pm` 监督重启时，`PM` 在清零/回收 DMA 缓冲之前先行向对应 VirtIO legacy MMIO 写入 `REG_STATUS = 0` 并对所有队列写入 `REG_QUEUE_PFN = 0`（配合驱动 `init()` 队列清零与内存屏障），确保 QEMU 释放旧 vring 游标且零残留 DMA 写回污染，随后以递增进程代数原槽位重生并重新注册契约。
+1. **HS 态零堆 FDT 硬件发现与确定性分配（`hivebase::fdt`）**：启动期一次扫描 DTB 识别 CPU 核数、`timebase-frequency`、物理内存、PLIC、UART0 与全部 `virtio,mmio` 槽位，结合实机 MMIO 头探测过滤空槽位并按 `mmio_base` 升序归一化（消除 QEMU `virt` 逆序生成节点导致的槽位漂移），按确定性策略将 `[FAT, CAS]` VirtIO-blk 对与 VirtIO-net 分配至对应交互式 Workspace，通过 `WS_OP_DEV_INFO(26)` 向持有 `KCAP_PROC` 的 `service-pm` 暴露只读拓扑与实时 PLIC 中断计数。
+2. **零默认设备暴露与仅 `PM` 私密窄映射**：所有用户进程 Sv39 页表根 `root[0] = 0`，普通进程直访 MMIO 或 RAMDISK 立即触发页异常。`service-pm` 启动驱动时动态查询 `WS_OP_DEV_INFO`，仅将分配给当前 Workspace 的设备物理页映射至 `BLK_MMIO_VA` / `NET_MMIO_VA` 并调用 `SYSCALL_IRQ(26, IRQ_OP_BIND)` 将对应 PLIC IRQ 绑定至驱动 PID；未获配物理网卡的工作区自动启用 `CHANNEL_SIMULATED`。
+3. **四级无轮询外部中断投递与防风暴遮罩**：外设触发中断后经 `PLIC Claim (HS) -> 原子遮罩该 IRQ 源并置位 WS_PENDING_IRQS + 注入 HVIP.VSEIP -> sos-kernel INTR_CAUSE_VSEXT(9) (VS) 唤醒 BlockedIrq 驱动进程 -> 驱动写 VirtIO InterruptACK 并调用 SYSCALL_IRQ(IRQ_OP_ACK) -> WS_OP_IRQ_ACK(28) 解除 PLIC 遮罩`。`service-blk` 与 `service-net` 在 VirtIO 队列等待及网络休眠步进中均使用带超时底线的 `irq_wait`，彻底消除忙等空转。
+4. **UART 与 HS 独占中断永久隔离**：QEMU 16550 UART 物理页（`0x1000_0000`）永久禁止以 `U=1` 映射入任何用户进程，且 HS 独占的 UART0 `IRQ 10` 在内核与底座双层拒绝任何客户机 `IRQ_OP_BIND`（返回 `Error::InvalidArg`，由 `caps check` 实机对抗验证）。
+5. **控制面与数据面分离**：40B IPC 仅承载定长控制元数据；块读写与网络帧收发统一经共享块或预映射 DMA 数据面窗口搬运。
+6. **崩溃自动解绑与监督重绑自愈**：驱动进程退出或异常崩溃时，`sos-kernel::proc::exit_process` 自动解绑其名下全部 IRQ 并清理挂起状态；`service-pm` 在重拉 `service-blk` 或 `service-net` 前先据 FDT 分配表对目标 VirtIO MMIO 执行 `REG_STATUS = 0` + `REG_QUEUE_PFN = 0` 静默复位，清零 DMA 块，原 PID 槽位重生（`generation` 递增）并重新执行 `(MMIO, DMA, IRQ)` 映射与 `irq_bind`。
 
 ### 1.2 驱动操作集
 
@@ -55,7 +56,9 @@ ScriptOS 的设备驱动全部以独立 **VU 用户态 4 KiB W^X PIE 服务进�
 
 1. **单一事实源**：`cap_policy::SystemPolicy.allow_experimental` 默认为 `false`（`off`），随 `CMD_SYSTEM_POLICY` 回复的 `[16..20]` 暴露给 `caps system status`。
 2. **单次审计凭证变更**：仅封存 `/bin/caps` 可执行 `caps system set-experimental <on|off>`，流程为申请单次 5 秒有效 `SYS_OP_SET_EXPERIMENTAL(4)` 凭证 → `CMD_SYSTEM_REQUEST` 核销并输出 `[service-pm][audit] system allow_experimental <old> -> <new>` → `PM_PID` 向 `IP_PID` 发送 `reg_protocol::CMD_SET_EXPERIMENTAL(12)` 同步生效（`service-ipc-reg` 严格校验 `sender == PM_PID`，非 `PM` 调用一律返回 `Error::CapDenied`；`service-ipc-reg` 被监督重启后，`PM` 自动重新推送当前 `allow_experimental` 策略）。
-3. **在线可观测**：`ps ipc` 实时展示每个已发布服务（共 7 个在线服务：`reg`、`stor`、`blk`、`vfs`、`mm`、`net`、`pm`）的指令签名、通道标签（`[stable]` / `[depr]` / `[exp]`）与全部静态 `DriverContract` 资源契约摘要：
-   ```text
-   drivers: blk v1.0 (mmio=2p ramdisk=16b), net v1.0 (mmio=1p dma=1b)
-   ```
+3. **在线可观测（`ps ipc` 与 `/bin/lsdev`）**：
+   - `ps ipc` 实时展示全系统 7 个在线服务（`reg`、`stor`、`blk`、`vfs`、`mm`、`net`、`pm`）的指令签名、通道标签（`[stable]` / `[depr]` / `[exp]`）与静态 `DriverContract` 资源契约摘要：
+     ```text
+     drivers: blk v1.0 (mmio=2p ramdisk=16b), net v1.0 (mmio=1p dma=1b)
+     ```
+   - 封存只读诊断工具 **`/bin/lsdev [-v]`**（第 52 个 `/bin` PIE）经 `service-pm::CMD_DEV_LIST(0x1E)` 结构化查询 FDT 平台摘要、每台硬件外设的 MMIO 基址/尺寸、PLIC IRQ 号、归属（`hs` / `ws<N>` / `unassigned`）、绑定的用户态驱动进程（如 `blk(pid=5)`、`net(pid=8)`）及实时 PLIC 硬件中断计数，输出纯文本表格可直接接入流式管道（如 `lsdev | grep virtio-blk`），全程不引入任何 `/dev/*` 或 `/proc/*` 伪文件。
