@@ -1,6 +1,6 @@
-# 目标演进架构决策（Target Architecture：ADR-T1 至 ADR-T8）
+# 目标演进架构决策（Target Architecture：ADR-T1 至 ADR-T9）
 
-本文档从前期架构推演（原 `D66–D139`）中去芜存菁，剥离过度密码学验证与繁琐的跨虚机自举仪式，提炼出 **8 组高度契合 ScriptOS 设计哲学**的核心演进 ADR，作为当前及后续迭代的权威设计指南。
+本文档从前期架构推演（原 `D66–D139`）中去芜存菁，剥离过度密码学验证与繁琐的跨虚机自举仪式，并针对终端会话重入与硬件设备/用户态驱动闭环补齐规范，提炼出 **9 组高度契合 ScriptOS 设计哲学**的核心演进 ADR，作为当前及后续迭代的权威设计指南。
 
 ## ADR-T1：三层版本化环境变量与“环境零特权”铁律（源自 D116 / D103）
 
@@ -41,21 +41,33 @@
   2. **从全局位掩码演进为作用域化 `Grant`**：将进程级粗粒度 `u32` 权限位渐进升级为绑定目标资源前缀/接口、权限子集、单调截止时间与委托深度的定长 `Grant` 条目，转授只能单调收窄。
   3. **账户/策略与业务文件树回滚解耦**：用户身份、管理策略（`SystemPolicy`）与凭据保存在独立于普通 `/data` 分支树的受保护记录区——**执行工作区文件快照 `rollback` 时，绝不能导致已撤销的权限或已更换的凭据被“回滚复活”**。
 
-## ADR-T6：终端会话与普通包 Shell 解耦及会话退出与整机关机分离（源自 D49 / D99 / D105–D107）
+## ADR-T6：可重入多会话 Shell、解耦 Workspace 生命周期与独立整机 `shutdown`（源自 D49 / D99 / D105–D107）
 
+- **背景与问题**：早期实现将交互 Shell 硬编码绑定为单例 `SHELL_PID = 9` 与单块 `SHELL_W_VA_PM` / `EXEC_PID_CUR` 全局状态，导致在 Shell 中再次执行 `shell`、`shell -c` 或 `shell <script.sos>` 无法重入（或争抢同一前台槽位死锁），且顶层 Shell 一旦 `exit` 或异常崩溃便直接级联关闭整个 Workspace 乃至触发整机 `SBI SRST` 关机，把“普通终端会话进程”与“Workspace / 操作系统生命周期”错误捆绑在了一起。
 - **核心决策**：
-  1. **Shell 去特权化与可崩溃替换**：交互终端会话（`TerminalSession`）的生命周期长于单个 Shell 进程。Shell 应当只是持有当前会话 `ControllerLease` 的普通用户态包，取消对固定 `SHELL_PID` 的特权依赖——既支持同工作区嵌套子 Shell 移交控制租约或切换不同风格 Shell，也保证 Shell 意外崩溃后可自动拉起新实例接管原终端会话。
-  2. **会话 `exit` 与整机 `shutdown` 严格分离**：在 Shell 中输入 `exit` 仅代表结束当前终端会话（或退出嵌套脚本/子 Shell）；整机有序落盘关机与重启必须走持有显式电源控制能力的独立受控指令（如 `shutdown` / `poweroff`），防止普通会话退出或单工作区异常误杀整机。
+  1. **多槽位可重入 `ShellSession`（无固定 `SHELL_PID` 特权锁死）**：`service-pm` 以定长多槽位会话表（`ShellSession[0..MAX_SHELL_SESSIONS]`，每会话拥有独立 2 MiB 工作块、独立前台子进程跟踪、独立后台作业归属与管道暂存）替代 `SHELL_PID == 9` 单例假设。任意 `/bin/shell` 实例启动时通过 `CMD_SHELL_INIT` 动态领用独立会话槽位，原生支持嵌套交互子 Shell（`shell`）、单行求值（`shell -c "<cmd>" [args...]`）、脚本子进程执行（`shell <script.sos> [args...]`）以及子 Shell 标准输出参与管道与重定向（如 `shell -c "..." | wc -l`），各层拥有隔离的 `cwd`、`Session Overlay` 环境变量与别名表，并准确向上层传递 `$?` 退出码。
+  2. **Workspace 生命周期与顶层 Shell 解耦（崩溃/退出自动自愈重拉）**：Workspace 的权威宿主是 `hivebase` + `sos-kernel` + 核心常驻服务群，而非某一个 Shell 进程。顶层交互 Shell 执行 `exit`（或 `Ctrl-D` EOF）以及意外崩溃退出时，仅回收该会话关联的孤儿作业与临时块，并由 `service-pm` 自动拉起全新干净的顶层交互会话（不重跑 `init.sos`，不丢失 `/data`、`/tmp`、`/pkg/@env` 与后台常驻服务状态）。
+  3. **会话 `exit` 与整机 `shutdown` 严格分离**：`exit [code]` 永远只结束当前这一层 Shell 会话；整机有序落盘关机必须显式执行受内核映像标签校验的独立命令 `/bin/shutdown`（触发 `CMD_SYSTEM_SHUTDOWN` -> `net -> vfs -> asm -> store -> blk -> ipc-reg -> mm -> pm` 有序停机链 -> `SBI SRST`）。
 
-## ADR-T7：4 KiB PIE 地址随机化、显式内存承诺与 DTB 单一拓扑源（源自 D93–D95 / D115 / D121）
+## ADR-T7：4 KiB PIE 地址随机化与显式内存承诺（源自 D93–D95 / D115）
 
 - **核心决策**：
   1. **发挥全栈 PIE 的按进程布局随机化价值**：全系统服务与命令均已构建为位置无关可执行文件（4 KiB W^X PIE）；`service-mm` 与加载器可为每个独立 Sv39 地址空间选择差异化的虚拟装载基址。在缺乏硬件真随机源时不阻塞系统启动，采用确定性流派生并显式标记 `DegradedNoEntropy`。
   2. **虚拟预留与物理承诺（Commitment）分离**：在无磁盘交换分区的配置下禁止匿名可写内存无担保超售（Overcommit）；弹性栈与运行堆在首次可写映射前先扣减工作区物理页配额承诺，保证已承诺内存不会在写时突发随机崩溃。
-  3. **DTB 启动期一次性解析为唯一硬件拓扑源**：`hivebase` 在引导期解析一次设备树（DTB）并冻结物理内存区间、在线核心数与 VirtIO 设备清单，上层驱动按受控设备能力领用资源，逐步消除各模块硬编码的物理基址与槽位常量。
 
 ## ADR-T8：每 VM 本地自治控制面与启动蓝图“下次生效”边界（源自 D132 / D134 / D135）
 
 - **核心决策**：
-  1. **每 SoS 实例本地自治**：当 `hivebase` 同时承载多个虚拟机级 Workspace（包括未来的多个独立 SoS 实例或 Linux Workspace）时，每个 SoS 内核拥有自己本地自治的 `service-pm`、`service-mm` 与存储视图，仅管理本内核对象；`hivebase` 统一调度物理帧、G 阶段页表与跨工作区受控通道，绝不把本地内存分配或进程管理变成跨 VM 远程 RPC。
+  1. **每 SoS 实例本地自治**：当 `hivebase` 同时承载多个虚拟机级 Workspace（包括多个独立 SoS 实例或未来的 Linux Workspace）时，每个 SoS 内核拥有自己本地自治的 `service-pm`、`service-mm` 与存储视图，仅管理本内核对象；`hivebase` 统一调度物理帧、G 阶段页表与跨工作区受控通道，绝不把本地内存分配或进程管理变成跨 VM 远程 RPC。
   2. **声明式启动蓝图“下次启动生效”**：系统基础服务与上层工作区加载流程支持配置替换，但整套启动蓝图的切换固定在**下一次冷启动/工作区重启（Next Boot）**时干净生效，不在运行期强行实施高风险的系统核心服务在线状态热迁移。
+
+## ADR-T9：FDT 单一硬件拓扑源、四级用户态中断投递与动态设备能力授权（源自 D80 / D121 / 设备与驱动正交化）
+
+- **背景与问题**：此前硬件发现仅从 FDT 读取了 `/memory` 容量，VirtIO 块设备与网卡的物理基址、槽位归属均靠编译期硬编码常量，且外设完成通知依赖轮询或退化自旋等待，既没有打通从硬件 PLIC 到用户态驱动的真实外部中断链路，也缺乏符合 ScriptOS 哲学的运行时硬件拓扑检视工具。
+- **核心决策**：
+  1. **HS 启动期一次性 FDT 全量拓扑发现**：`hivebase` 在 HS 引导期解析设备树（FDT）并冻结权威硬件拓扑表——涵盖物理内存区间、在线 CPU 核心数、`timebase-frequency`、PLIC 控制器、UART 以及全部在线 `virtio,mmio` 外设节点的 MMIO 基址/长度、中断号（IRQ）与实测设备类型（`blk` / `net`），按确定性物理基址顺序切分归属至对应 Workspace，并通过受控超调用 `WS_OP_DEV_INFO` 向 Guest 内核及监督服务暴露只读拓扑快照。
+  2. **四级无内核驱动的纯机制外部中断链路（`HS PLIC -> HVIP.VSEIP -> VS SYSCALL_IRQ -> VU Driver`）**：`sos-kernel` 绝不内嵌任何具体块设备或网卡驱动，仅提供最小中断转发机制：
+     - `hivebase` 在 PLIC 使能已发现外设 IRQ；收到 HS 外部中断后在 PLIC `claim` 并**立即屏蔽该电平触发 IRQ 源**（防止 VirtIO Legacy MMIO 电平中断在用户态驱动写 `INTERRUPT_ACK` 前引发中断风暴），累加硬件 IRQ 计数、置位目标 Workspace 待决位图并通过 `hvip.VSEIP`（或跨核 IPI 唤醒）注入 VS 层；
+     - `sos-kernel` 开启 `sie.SEIE`，在 VS 外部中断陷阱中经 `WS_OP_IRQ_CONSUME` 拉取本 Workspace 待决 IRQ 位图，唤醒阻塞在 `SYSCALL_IRQ(IRQ_OP_WAIT)` 上的已绑定用户态驱动进程；
+     - 用户态驱动（`service-blk` / `service-net`，均保持 `kernel_caps == 0`）读取设备寄存器并写入 `INTERRUPT_ACK` 清空设备侧中断电平后，调用 `SYSCALL_IRQ(IRQ_OP_ACK)` -> `WS_OP_IRQ_ACK` 由 `hivebase` 重新解除 PLIC 该 IRQ 屏蔽，形成零轮询、零中断风暴的闭环。
+  3. **动态 `(MMIO, DMA, IRQ)` 设备能力授权与类型化 `/bin/lsdev`**：`service-pm` 在启动与故障自愈重启（`supervise-fault`）期间依据 `WS_OP_DEV_INFO` 动态向用户态驱动授予精确的 4 KiB MMIO 页、DMA 物理块与 `IRQ_OP_BIND` 绑定（进程退出时内核自动解绑回收）。硬件拓扑、驱动绑定 PID 与实时中断计数统一经 `CMD_DEV_LIST` 类型化 RPC 由可参与管道的 `/bin/lsdev` 呈现，**绝不引入 `/dev/*` 或 `/proc/interrupts`、`/sys/*` 伪文件**。
