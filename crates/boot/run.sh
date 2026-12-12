@@ -61,7 +61,7 @@ if [ "$FW_ACTUAL_SHA256" != "$FW_EXPECTED_SHA256" ]; then
     exit 1
 fi
 
-echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 45 PIE apps / fatimg..."
+echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 50 PIE apps / fatimg..."
 (cd "${ROOT_DIR}/crates/boot" && cargo build --target riscv64gc-unknown-none-elf --release -q)
 (cd "${ROOT_DIR}/crates/sos-kernel" && cargo build --target riscv64gc-unknown-none-elf --release -q)
 (cd "${ROOT_DIR}/crates/sos-services" && cargo build --bin service-hello --target riscv64gc-unknown-none-elf --release -q)
@@ -75,7 +75,7 @@ echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 45 PIE apps / fa
     for name in echo pwd sleep wc cat head tail grep sort uniq cut tr \
         clear touch mkdir blake3sum cp dd mv write test cmp rm ls find \
         netstat snapshot rollback lore ps caps ws blktest run shell top dmesg \
-        df which free uptime uname more edit kill; do
+        df which free uptime uname more edit kill env ifconfig ping dns curl; do
         RUSTFLAGS="-C relocation-model=pic -C panic=abort -C opt-level=s" \
             cargo rustc -q --config 'profile.release.lto="fat"' -p apps --features sos-app --bin "$name" --release --target riscv64gc-unknown-none-elf -- \
                 -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=--strip-all
@@ -183,7 +183,7 @@ check_max_size "${REL_DIR}/shell" 98305
 for app in echo pwd sleep wc cat head tail grep sort uniq cut tr \
     clear touch mkdir blake3sum cp dd mv write test cmp rm ls find \
     netstat snapshot rollback lore ps caps ws blktest run top dmesg \
-    df which free uptime uname more edit kill; do
+    df which free uptime uname more edit kill env ifconfig ping dns curl; do
     check_max_size "${REL_DIR}/${app}" 48641
 done
 
@@ -258,6 +258,11 @@ def verify_commands(directory):
         "bin/more",
         "bin/edit",
         "bin/kill",
+        "bin/env",
+        "bin/ifconfig",
+        "bin/ping",
+        "bin/dns",
+        "bin/curl",
     ):
         image = (directory / Path(path).name).read_bytes()
         if image[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", image, 16) != (3, 243):
@@ -1340,6 +1345,86 @@ df
 cat /data/reboot.txt
 echo expand-reboot-end
 SOS
+    cat > "$FAT_ROOT/env-net.sos" <<'SOS'
+echo env-net-begin
+free
+which env ifconfig ping dns curl netstat
+env --help
+ifconfig --help
+ping --help
+dns --help
+curl --help
+netstat --help
+write /pkg/@env tamper || echo pkg-env-ro-ok
+lore fork env-br
+lore checkout env-br
+env status
+export OVERLAY_ONLY=ephemeral
+env status
+env base
+env set APP_ENV=prod API_URL=http://example.sos/
+echo app-env-1-$APP_ENV
+env get APP_ENV
+snapshot env-s1
+env set APP_ENV=staging
+echo app-env-2-$APP_ENV
+rollback env-s1
+echo app-env-rb-$APP_ENV
+env status
+env set APP_ENV=keep-v1
+export PROMOTED=from-overlay
+unset OVERLAY_ONLY
+env commit
+env status
+env -i CLEAN_A=1 CLEAN_B=2
+lore checkout keep
+unset --reset
+ifconfig
+dns example.sos
+dns example.sos
+dns api.sos
+dns nope.sos || echo dns-nxdomain-ok
+dns cache
+ping -c 2 10.0.2.2
+ping -c 1 example.sos
+ping -c 1 127.0.0.1
+curl -s http://example.sos/ | grep "channel: virtio"
+curl -s http://example.sos/chunked
+curl -I http://example.sos/status | head -n 1
+curl -s -f http://example.sos/missing || echo curl-404-rc-$?
+curl https://example.sos/ || echo curl-https-mvp-rc-$?
+curl -s -o /tmp/http-status.json http://example.sos/status
+cat /tmp/http-status.json
+rm /tmp/http-status.json
+ifconfig arp
+netstat -a
+ifconfig down
+ping -c 1 10.0.2.2 || echo net-down-blocked
+ifconfig up
+ifconfig chan simulated
+ping -c 1 10.0.2.2
+curl -s http://example.sos/ | grep "channel: simulated"
+ifconfig chan virtio
+curl -s http://example.sos/ | grep "channel: virtio"
+caps supervise-fault net
+ping -c 1 10.0.2.2
+curl -s http://example.sos/ | grep "channel: virtio"
+ps
+free
+echo env-net-end
+SOS
+    cat > "$FAT_ROOT/env-net-reboot.sos" <<'SOS'
+echo env-net-reboot-begin
+lore checkout env-br
+printenv APP_ENV
+printenv PROMOTED
+env status
+lore checkout keep
+env status
+ping -c 1 10.0.2.2
+curl -s http://example.sos/ | grep "channel: virtio"
+echo env-net-reboot-end
+SOS
     awk 'BEGIN { for (i = 1; i <= 30; i++) printf "line %02d payload\n", i }' > "$FAT_ROOT/long30.txt"
 fi
 MEDIA_DIR=target
@@ -1363,8 +1448,10 @@ run_qemu() {
     NET_MAC_VAL="${NET_MAC:-52:54:00:12:34:56}"
     if [ -n "${NET_UDP_LOCAL:-}" ] && [ -n "${NET_UDP_REMOTE:-}" ]; then
         NETDEV_ARG="socket,id=n1,udp=127.0.0.1:${NET_UDP_REMOTE},localaddr=127.0.0.1:${NET_UDP_LOCAL}"
+    elif [ "${NET_BACKEND:-}" = "user" ] || { [ "$MODE" = "interactive" ] && [ -z "${NET_BACKEND:-}" ]; }; then
+        NETDEV_ARG="user,id=n1"
     else
-        NETDEV_ARG="socket,id=n1,listen=:${NET_PORT}"
+        NETDEV_ARG="socket,id=n1,listen=127.0.0.1:${NET_PORT}"
     fi
     exec qemu-system-riscv64 \
         -M virt \
@@ -1409,9 +1496,10 @@ mkfifo "$INPUT_FIFO"
 QEMU_PID=""
 INJECT_PID=""
 WATCHDOG_PID=""
+NET_PEER_PID=""
 cleanup() {
     trap - 0 INT TERM HUP
-    for pid in "$WATCHDOG_PID" "$INJECT_PID" "$QEMU_PID"; do
+    for pid in "$NET_PEER_PID" "$WATCHDOG_PID" "$INJECT_PID" "$QEMU_PID"; do
         if [ -n "$pid" ]; then
             kill "$pid" 2>/dev/null || :
             wait "$pid" 2>/dev/null || :
@@ -2067,6 +2155,8 @@ inject_regression() {
     send_cmd "echo f3-f4-end" 0.1 "[ws0] / "
     # Foundation 5 E2E: 4 KiB W^X PIE Services, Unified service-mm + Online Interactive ws grow/shrink, & Service Supervision Tree
     send_cmd "/disk/f5.sos" 0.3 "[ws0] / "
+    # ADR-T1 3-Tier Versioned Env + VirtIO/Simulated Network Micro-Stack & Tools E2E
+    send_cmd "/disk/env-net.sos" 0.3 "[ws0] / "
     send_cmd "exit" 0.2
 }
 
@@ -2089,14 +2179,231 @@ inject_recovery() {
     send_cmd "history" 0.1 "[ws0] / "
     send_cmd "echo ux2-reboot-end" 0.1 "[ws0] / "
     send_cmd "/disk/expand-reboot.sos" 0.2 "[ws0] / "
+    send_cmd "/disk/env-net-reboot.sos" 0.2 "[ws0] / "
     send_cmd "sleep 30 &" 0.1 "[ws0] / "
     send_cmd "exit" 0.1
+}
+
+start_net_peer() {
+    python3 - "$NET_PORT" <<'PYNETPEER' &
+import socket, struct, sys, time
+
+port = int(sys.argv[1])
+PEER_MAC = bytes([0x52, 0x55, 0x0A, 0x00, 0x02, 0x02])
+PEER_IPS = {
+    bytes([10, 0, 2, 2]),
+    bytes([10, 0, 2, 3]),
+    bytes([10, 0, 2, 100]),
+}
+DNS_A = {
+    "example.sos": bytes([10, 0, 2, 100]),
+    "gateway.sos": bytes([10, 0, 2, 2]),
+    "dns.sos": bytes([10, 0, 2, 3]),
+}
+
+def csum(data: bytes) -> int:
+    if len(data) & 1:
+        data += b"\x00"
+    s = sum(struct.unpack(f">{len(data)//2}H", data))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return (~s) & 0xFFFF
+
+def wrap_eth_ipv4(dst_mac: bytes, src_ip: bytes, dst_ip: bytes, proto: int, payload: bytes, ident: int = 1) -> bytes:
+    total = 20 + len(payload)
+    hdr = bytearray(struct.pack(">BBHHHBBH4s4s", 0x45, 0, total, ident & 0xFFFF, 0x4000, 64, proto, 0, src_ip, dst_ip))
+    struct.pack_into(">H", hdr, 10, csum(bytes(hdr)))
+    frame = dst_mac + PEER_MAC + b"\x08\x00" + bytes(hdr) + payload
+    if len(frame) < 60:
+        frame += b"\x00" * (60 - len(frame))
+    return frame
+
+def wrap_tcp(dst_mac: bytes, src_ip: bytes, dst_ip: bytes, sport: int, dport: int, seq: int, ack: int, flags: int, body: bytes = b"") -> bytes:
+    off_flags = (5 << 12) | (flags & 0x3F)
+    hdr = bytearray(struct.pack(">HHIIHHH", sport, dport, seq & 0xFFFFFFFF, ack & 0xFFFFFFFF, off_flags, 16384, 0) + b"\x00\x00")
+    pseudo = struct.pack(">4s4sBBH", src_ip, dst_ip, 0, 6, len(hdr) + len(body))
+    struct.pack_into(">H", hdr, 16, csum(pseudo + bytes(hdr) + body))
+    return wrap_eth_ipv4(dst_mac, src_ip, dst_ip, 6, bytes(hdr) + body)
+
+def recv_exact(sock: socket.socket, n: int) -> bytes:
+    out = bytearray()
+    while len(out) < n:
+        chunk = sock.recv(n - len(out))
+        if not chunk:
+            return b""
+        out.extend(chunk)
+    return bytes(out)
+
+def send_frame(sock: socket.socket, frame: bytes) -> None:
+    sock.sendall(struct.pack(">I", len(frame)) + frame)
+
+def parse_qname(msg: bytes, off: int):
+    labels = []
+    while off < len(msg):
+        ln = msg[off]
+        off += 1
+        if ln == 0:
+            return ".".join(labels).lower(), off
+        if ln > 63 or off + ln > len(msg):
+            return None, off
+        labels.append(msg[off:off+ln].decode("ascii", "replace"))
+        off += ln
+    return None, off
+
+def encode_name(name: str) -> bytes:
+    return b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.split(".") if p) + b"\x00"
+
+sock = None
+deadline = time.time() + 30.0
+while time.time() < deadline:
+    try:
+        s = socket.create_connection(("127.0.0.1", port), timeout=1.0)
+        s.settimeout(None)
+        sock = s
+        break
+    except OSError:
+        time.sleep(0.05)
+if sock is None:
+    sys.exit(0)
+
+tcp_sessions = {}
+ident_seq = 100
+try:
+    while True:
+        hdr = recv_exact(sock, 4)
+        if not hdr:
+            break
+        (flen,) = struct.unpack(">I", hdr)
+        if flen == 0 or flen > 4096:
+            break
+        frame = recv_exact(sock, flen)
+        if len(frame) < 14:
+            continue
+        guest_mac = frame[6:12]
+        etype = struct.unpack_from(">H", frame, 12)[0]
+        if etype == 0x0806 and len(frame) >= 42:  # ARP
+            oper = struct.unpack_from(">H", frame, 20)[0]
+            sha, spa, tpa = frame[22:28], frame[28:32], frame[38:42]
+            if oper == 1 and tpa in PEER_IPS:
+                arp = struct.pack(">HHBBH", 1, 0x0800, 6, 4, 2) + PEER_MAC + tpa + sha + spa
+                rep = sha + PEER_MAC + b"\x08\x06" + arp
+                if len(rep) < 60:
+                    rep += b"\x00" * (60 - len(rep))
+                send_frame(sock, rep)
+        elif etype == 0x0800 and len(frame) >= 34:  # IPv4
+            ip = frame[14:]
+            ihl = (ip[0] & 0x0F) * 4
+            tlen = struct.unpack_from(">H", ip, 2)[0]
+            if ihl < 20 or len(ip) < tlen:
+                continue
+            proto = ip[9]
+            src_ip, dst_ip = ip[12:16], ip[16:20]
+            if dst_ip not in PEER_IPS:
+                continue
+            pay = ip[ihl:tlen]
+            ident_seq += 1
+            if proto == 1 and len(pay) >= 8 and pay[0] == 8 and pay[1] == 0:  # ICMP Echo
+                icmp = bytearray(pay)
+                icmp[0] = 0
+                icmp[2:4] = b"\x00\x00"
+                struct.pack_into(">H", icmp, 2, csum(bytes(icmp)))
+                send_frame(sock, wrap_eth_ipv4(guest_mac, dst_ip, src_ip, 1, bytes(icmp), ident_seq))
+            elif proto == 17 and len(pay) >= 20:  # UDP
+                sport, dport, ulen = struct.unpack_from(">HHH", pay, 0)
+                if dport != 53 or ulen < 20:
+                    continue
+                dns_req = pay[8:ulen]
+                txid = dns_req[0:2]
+                qname, qend = parse_qname(dns_req, 12)
+                if qname is None or qend + 4 > len(dns_req):
+                    continue
+                question = dns_req[12:qend+4]
+                if qname in DNS_A:
+                    ans = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 120, 4) + DNS_A[qname]
+                    dns_rep = txid + struct.pack(">HHHHH", 0x8180, 1, 1, 0, 0) + question + ans
+                elif qname == "api.sos":
+                    target_wire = encode_name("example.sos")
+                    ans1 = b"\xc0\x0c" + struct.pack(">HHIH", 5, 1, 120, len(target_wire)) + target_wire
+                    target_off = 12 + len(question) + 12
+                    ptr_target = struct.pack(">H", 0xC000 | target_off)
+                    ans2 = ptr_target + struct.pack(">HHIH", 1, 1, 120, 4) + DNS_A["example.sos"]
+                    dns_rep = txid + struct.pack(">HHHHH", 0x8180, 1, 2, 0, 0) + question + ans1 + ans2
+                else:
+                    dns_rep = txid + struct.pack(">HHHHH", 0x8183, 1, 0, 0, 0) + question
+                uhdr = bytearray(struct.pack(">HHHH", 53, sport, 8 + len(dns_rep), 0))
+                pseudo = struct.pack(">4s4sBBH", dst_ip, src_ip, 0, 17, 8 + len(dns_rep))
+                uc = csum(pseudo + bytes(uhdr) + dns_rep)
+                struct.pack_into(">H", uhdr, 6, uc or 0xFFFF)
+                send_frame(sock, wrap_eth_ipv4(guest_mac, dst_ip, src_ip, 17, bytes(uhdr) + dns_rep, ident_seq))
+            elif proto == 6 and len(pay) >= 20:  # TCP
+                sport, dport, seq, ack, off_fl = struct.unpack_from(">HHIIH", pay, 0)
+                thl = ((off_fl >> 12) & 0x0F) * 4
+                fl = off_fl & 0x3F
+                tdata = pay[thl:] if thl <= len(pay) else b""
+                if fl & 0x04:
+                    tcp_sessions.pop((src_ip, sport, dport), None)
+                    continue
+                if dport not in (80, 8080):
+                    adv = max(1, len(tdata))
+                    send_frame(sock, wrap_tcp(guest_mac, dst_ip, src_ip, dport, sport, 0, seq + adv, 0x14))
+                    continue
+                key = (src_ip, sport, dport)
+                if fl & 0x02:
+                    srv_seq = 0x534F5300
+                    tcp_sessions[key] = {"seq": srv_seq + 1, "buf": bytearray(), "done": False}
+                    send_frame(sock, wrap_tcp(guest_mac, dst_ip, src_ip, dport, sport, srv_seq, seq + 1, 0x12))
+                    continue
+                sess = tcp_sessions.get(key)
+                if not sess:
+                    continue
+                if tdata:
+                    sess["buf"].extend(tdata)
+                    ack_no = seq + len(tdata)
+                    if not sess["done"] and b"\r\n\r\n" in sess["buf"]:
+                        first_line = sess["buf"].split(b"\r\n", 1)[0].decode("ascii", "replace")
+                        parts = first_line.split()
+                        method = parts[0] if len(parts) >= 1 else "GET"
+                        path = parts[1] if len(parts) >= 2 else "/"
+                        is_head = (method == "HEAD")
+                        if path == "/":
+                            body = b"ScriptOS network stack ok\nchannel: virtio\n"
+                            hdrs = f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                            resp = hdrs if is_head else (hdrs + body)
+                        elif path == "/status":
+                            body = b'{"stack":"scriptos-net","channel":"virtio","ok":true}\n'
+                            hdrs = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                            resp = hdrs if is_head else (hdrs + body)
+                        elif path == "/chunked":
+                            hdrs = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                            cbody = b"9\r\nScriptOS-\r\nB\r\nchunked-ok\n\r\n0\r\n\r\n"
+                            resp = hdrs if is_head else (hdrs + cbody)
+                        else:
+                            body = b"not found\n"
+                            hdrs = f"HTTP/1.1 404 Not Found\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                            resp = hdrs if is_head else (hdrs + body)
+                        send_frame(sock, wrap_tcp(guest_mac, dst_ip, src_ip, dport, sport, sess["seq"], ack_no, 0x18, resp))
+                        sess["seq"] += len(resp)
+                        send_frame(sock, wrap_tcp(guest_mac, dst_ip, src_ip, dport, sport, sess["seq"], ack_no, 0x11))
+                        sess["seq"] += 1
+                        sess["done"] = True
+                    else:
+                        send_frame(sock, wrap_tcp(guest_mac, dst_ip, src_ip, dport, sport, sess["seq"], ack_no, 0x10))
+                elif fl & 0x01:
+                    send_frame(sock, wrap_tcp(guest_mac, dst_ip, src_ip, dport, sport, sess["seq"], seq + 1, 0x10))
+                    tcp_sessions.pop(key, None)
+except OSError:
+    pass
+finally:
+    sock.close()
+PYNETPEER
+    NET_PEER_PID=$!
 }
 
 test_boot() {
     : > "$LOG"
     run_qemu < "$INPUT_FIFO" > "$LOG" 2>&1 &
     QEMU_PID=$!
+    start_net_peer
     python3 - "$QEMU_PID" <<'PYTIME' &
 import os, signal, sys, time
 time.sleep(420)
@@ -2117,8 +2424,13 @@ PYTIME
         exit 1
     fi
     QEMU_PID=""
-    kill "$WATCHDOG_PID" 2>/dev/null || :
-    wait "$WATCHDOG_PID" 2>/dev/null || :
+    for aux_pid in "$NET_PEER_PID" "$WATCHDOG_PID"; do
+        if [ -n "$aux_pid" ]; then
+            kill "$aux_pid" 2>/dev/null || :
+            wait "$aux_pid" 2>/dev/null || :
+        fi
+    done
+    NET_PEER_PID=""
     WATCHDOG_PID=""
     wait "$INJECT_PID"
     INJECT_PID=""
@@ -2237,9 +2549,9 @@ for pat, desc in [
     (r"\[ws0\] / > echo -n abc \| wc -c\n3\n", "echo -n abc | wc -c == 3"),
     (r"\[ws0\] / > cat /tmp/echo-cfg\.txt\nhello world\n", "echo redirect + cat exact hello world"),
     (r"\[ws0\] / > wc -c /tmp/echo-cfg\.txt\n12\n", "echo \"hello world\" is exact 12 bytes"),
-    (r"\[ws0\] / > ls /bin \| wc -l\n45\n", "ls /bin | wc -l == 45"),
-    (r"\[ws0\] / > wc -l /tmp/ls-pipe\.txt\n45\n", "ls /bin > file has 45 plain lines"),
-    (r"\[ws0\] / > ls -1 /bin \| wc -l\n45\n", "ls -1 /bin | wc -l == 45"),
+    (r"\[ws0\] / > ls /bin \| wc -l\n50\n", "ls /bin | wc -l == 50"),
+    (r"\[ws0\] / > wc -l /tmp/ls-pipe\.txt\n50\n", "ls /bin > file has 50 plain lines"),
+    (r"\[ws0\] / > ls -1 /bin \| wc -l\n50\n", "ls -1 /bin | wc -l == 50"),
 ]:
     if not re.search(pat, sec_plain, re.M):
         sys.exit(f"UX-1 验收失败 [{desc}]: 未匹配 {pat!r}\n{sec_plain}")
@@ -2262,19 +2574,20 @@ ls_bin_plain = ansi_re.sub("", ls_bin_raw).strip()
 ls_bin_rows = [line for line in ls_bin_plain.splitlines() if line.strip()]
 if "\x1b[32mdmesg\x1b[0m" not in ls_bin_raw or "\x1b[32mecho\x1b[0m" not in ls_bin_raw or "\x1b[32mkill\x1b[0m" not in ls_bin_raw:
     sys.exit(f"UX-1 验收失败: ls /bin 命令应为绿色且包含 dmesg/kill\n{ls_bin_raw!r}")
-if not (4 <= len(ls_bin_rows) <= 8):
-    sys.exit(f"UX-1 验收失败: ls /bin 应渲染为 4..8 行多列布局，实际 {len(ls_bin_rows)} 行\n{ls_bin_plain}")
+if not (4 <= len(ls_bin_rows) <= 9):
+    sys.exit(f"UX-1 验收失败: ls /bin 应渲染为 4..9 行多列布局，实际 {len(ls_bin_rows)} 行\n{ls_bin_plain}")
 for r in ls_bin_rows:
     if len(r) > 80:
         sys.exit(f"UX-1 验收失败: ls /bin 行宽超过 80 列 ({len(r)}): {r!r}")
 
-# 2d. Verify piped/redirected ls /bin produced ZERO ANSI escape codes (exact byte count of 45 plain names + newlines)
+# 2d. Verify piped/redirected ls /bin produced ZERO ANSI escape codes (exact byte count of 50 plain names + newlines)
 bin_names = [
     "echo", "ls", "cat", "mkdir", "rm", "write", "ps", "snapshot", "rollback", "caps",
     "blktest", "run", "ws", "shell", "wc", "touch", "pwd", "clear", "sleep", "cmp",
     "blake3sum", "find", "cp", "mv", "head", "tail", "grep", "test", "lore", "netstat",
     "sort", "uniq", "dd", "tr", "cut", "top", "dmesg",
     "df", "which", "free", "uptime", "uname", "more", "edit", "kill",
+    "env", "ifconfig", "ping", "dns", "curl",
 ]
 expected_ls_bin_bytes = sum(len(n) + 1 for n in bin_names)
 if not re.search(rf"\[ws0\] / > wc -c /tmp/ls-pipe\.txt\n{expected_ls_bin_bytes}\n", sec_plain, re.M):
@@ -2291,7 +2604,7 @@ if not m_badge:
 
 print(
     f"[UX-1] quiet boot banner, dmesg+clear (PLIC IRQ 10), echo -n, 80-col colored ls /bin "
-    f"({len(ls_bin_rows)} rows, 45 plain piped), [ws0] red/green prompt verified"
+    f"({len(ls_bin_rows)} rows, 50 plain piped), [ws0] red/green prompt verified"
 )
 PYUX1
 # B 首次收到消息后启动。后台日志可能插在 A 提示符和 switch 命令之间。
@@ -3077,7 +3390,7 @@ def forbid(pat, desc, text=sec):
         sys.exit(f"UX-R1 验收失败 [{desc}]: 不应出现 {pat!r}\n--- UX-R1 section ---\n{text}")
 
 # 1. 16 KiB stdout pipe capture (no clipping on ls -l /bin or top -b)
-require(r"^45$", "ls -l /bin | wc -l 完整捕获 45 行")
+require(r"^50$", "ls -l /bin | wc -l 完整捕获 50 行")
 require(r"^24$", "top -b | wc -l 完整捕获 24 行")
 forbid(r"pipe output truncated", "ls -l /bin 与 top -b 不应触发 16 KiB 截断警告")
 
@@ -3233,7 +3546,7 @@ require(r"^/data\s+lore\s+rw\s+branch=keep \d+/16383 KiB \(vol 32768 KiB, a0\)$"
 require(r"^/safe\s+lore-safe\s+rw\(lease\)\s+per-package timeboxed CAP_SAFE_ACCESS$", "df /safe 状态", sux2, "Batch-UX-2")
 require(r"^/tmp\s+ramfs\s+rw\s+ephemeral per-app ramfs$", "df /tmp 状态", sux2, "Batch-UX-2")
 require(r"^/disk\s+fat32\s+rw\s+[1-9]\d* KiB$", "df /disk 容量", sux2, "Batch-UX-2")
-require(r"^/bin\s+sysimg\s+ro\s+45 system PIEs \([1-9]\d* KiB\)$", "df /bin 45 system PIEs", sux2, "Batch-UX-2")
+require(r"^/bin\s+sysimg\s+ro\s+50 system PIEs \([1-9]\d* KiB\)$", "df /bin 50 system PIEs", sux2, "Batch-UX-2")
 require(r"^/pkg\s+pkgfs\s+ro\s+4 active packages$", "df /pkg 活动包计数", sux2, "Batch-UX-2")
 require(r"^/trash\s+lore-ro\s+ro\s+1 archived workspaces$", "df /trash 归档计数", sux2, "Batch-UX-2")
 require(r"^/shadow\s+lore-ro\s+ro\s+2 shadow views$", "df /shadow 视图计数", sux2, "Batch-UX-2")
@@ -3301,7 +3614,7 @@ require(r"^\[workspaces\] \*0:ws0\(FG\)  1:ws1\(FRZ\)$", "Ctrl-] l 输出紧凑�
 require(r"\[ws1\] /tmp > ", "Ctrl-] 1 瞬时切换前台至 ws 1", sux3, "Batch-UX-3")
 require(r"\[ws0\] / > more --help", "Ctrl-] 0 瞬时切换前台回 ws 0", sux3, "Batch-UX-3")
 require(r"^more - Interactive terminal pager \(transparent pass-through when piped\)$", "more --help", sux3, "Batch-UX-3")
-require(r"^\[ws0\] / > ls /bin \| more \| wc -l\n45$", "ls /bin | more | wc -l 管道透传精确 45 行", sux3, "Batch-UX-3")
+require(r"^\[ws0\] / > ls /bin \| more \| wc -l\n50$", "ls /bin | more | wc -l 管道透传精确 50 行", sux3, "Batch-UX-3")
 require(r"--More--\(\d+%\)", "more 交互模式显示 --More-- 提示条", sux3, "Batch-UX-3")
 require(r"^line 30 payload$", "more 按 Space 翻页显示到第 30 行", sux3, "Batch-UX-3")
 require(r"^edit - Lightweight 80x24 full-screen text editor$", "edit --help", sux3, "Batch-UX-3")
@@ -3313,7 +3626,7 @@ require(r"\[ws0\] / > cat /tmp/edited\.txt\nhello editor\nline two$", "cat /tmp/
 
 print(
     f"[Round-2A/2B-2/UX-2/UX-3] Shell essentials + live top + ws1->ws0 sync OK; "
-    f"45/45 PIEs, ws naming ([dev]/[lab]), Ctrl-] hotkeys, /bin/more & /bin/edit verified"
+    f"50/50 PIEs, ws naming ([dev]/[lab]), Ctrl-] hotkeys, /bin/more & /bin/edit verified"
 )
 
 # 6. Foundation 1 & 2 (Boot 1): 4-Core Attention SMP + Live lore gc Dual-Arena Compaction
@@ -3466,6 +3779,53 @@ print(
     f"[Foundation-5 Boot1] 9x 4KiB W^X PIE services, online ws0 grow/shrink (32->40->32 MiB, pools={pools_mib} MiB), "
     f"& 6/6 supervised service fault recovery (0 block/page leaks, ABA InvalidPid) OK"
 )
+
+# 9. ADR-T1 3-Tier Versioned Env + VirtIO/Simulated Network Micro-Stack & Tools (Boot 1)
+sen = section_plain("env-net-begin", "env-net-end", "ADR-T1&Net-Boot1")
+for bin_n in ("env", "ifconfig", "ping", "dns", "curl", "netstat"):
+    require(rf"^/bin/{bin_n}  \(system PIE\)$", f"which {bin_n}", sen, "ADR-T1&Net-Boot1")
+require(r"^env - Inspect and manage 3-tier versioned workspace environment \(ADR-T1\)$", "env --help", sen, "ADR-T1&Net-Boot1")
+require(r"^ifconfig - Inspect and configure ScriptOS network interface & channels$", "ifconfig --help", sen, "ADR-T1&Net-Boot1")
+require(r"^ping - Send ICMPv4 Echo Request probes via service-net$", "ping --help", sen, "ADR-T1&Net-Boot1")
+require(r"^dns - Resolve IPv4 hostnames and manage service-net DNS cache$", "dns --help", sen, "ADR-T1&Net-Boot1")
+require(r"^curl - Minimal zero-heap HTTP/1\.x client over service-net$", "curl --help", sen, "ADR-T1&Net-Boot1")
+require(r"^netstat - Show service-net channel throughput and protocol statistics$", "netstat --help", sen, "ADR-T1&Net-Boot1")
+require(r"^pkg-env-ro-ok$", "直接写入 /pkg/@env 被 EROFS 拦截", sen, "ADR-T1&Net-Boot1")
+require(r"^env status -> base_rev=0 base=1 effective=\d+ overlay=\+\d+/-\d+$", "初始 env status base_rev=0", sen, "ADR-T1&Net-Boot1")
+require(r"^  OVERLAY_ONLY=ephemeral \[overlay\]$", "export OVERLAY_ONLY 进入 Session Overlay", sen, "ADR-T1&Net-Boot1")
+require(r"^env set -> ok \(rev 1, 3 vars\)$", "env set CAS 更新 Workspace Base 至 rev 1", sen, "ADR-T1&Net-Boot1")
+require(r"^app-env-1-prod$", "Shell 自动同步 Base 更新 ($APP_ENV=prod)", sen, "ADR-T1&Net-Boot1")
+require(r"^prod$", "env get APP_ENV 直读 Layer 3 快照", sen, "ADR-T1&Net-Boot1")
+require(r"^app-env-2-staging$", "env set APP_ENV=staging 生效", sen, "ADR-T1&Net-Boot1")
+require(r"^app-env-rb-prod$", "rollback env-s1 自动回滚 Workspace Base 至 APP_ENV=prod", sen, "ADR-T1&Net-Boot1")
+require(r"^env commit -> ok \(rev 3, \d+ vars\)$", "env commit 将 Session Overlay 提升为 Workspace Base", sen, "ADR-T1&Net-Boot1")
+require(r"^  PROMOTED=from-overlay \[base\]$", "env commit 后 PROMOTED 成为 [base] 且裁剪冗余 Overlay", sen, "ADR-T1&Net-Boot1")
+require(r"^CLEAN_A=1\nCLEAN_B=2$", "env -i 构造纯净排序快照", sen, "ADR-T1&Net-Boot1")
+require(r"^eth0: flags=UP channel=virtio mtu 1500$", "ifconfig 显示 eth0 UP channel=virtio", sen, "ADR-T1&Net-Boot1")
+require(r"^      inet 10\.0\.2\.15/24  gw 10\.0\.2\.2  dns 10\.0\.2\.3$", "ifconfig 默认 IPv4/GW/DNS", sen, "ADR-T1&Net-Boot1")
+require(r"^example\.sos -> 10\.0\.2\.100 \(ttl=120s, src=wire, time=\d+\.\dms\)$", "dns example.sos 首次经 UDP:53 wire 解析", sen, "ADR-T1&Net-Boot1")
+require(r"^example\.sos -> 10\.0\.2\.100 \(ttl=\d+s, src=cache, time=0\.0ms\)$", "dns example.sos 二次命中本地 DNS 缓存", sen, "ADR-T1&Net-Boot1")
+require(r"^api\.sos -> 10\.0\.2\.100 \(ttl=120s, src=wire, time=\d+\.\dms\)$", "dns api.sos CNAME 压缩指针链解析", sen, "ADR-T1&Net-Boot1")
+require(r"^dns-nxdomain-ok$", "dns NXDOMAIN 返回非零码", sen, "ADR-T1&Net-Boot1")
+require(r"^2 packets transmitted, 2 packets received, 0% packet loss$", "ping -c 2 10.0.2.2 零丢包往返", sen, "ADR-T1&Net-Boot1")
+require(r"^40 bytes from 10\.0\.2\.100: icmp_seq=1 ttl=64 time=\d+\.\d ms$", "ping -c 1 example.sos DNS+ICMP 往返", sen, "ADR-T1&Net-Boot1")
+require(r"^40 bytes from 127\.0\.0\.1: icmp_seq=1 ttl=64 time=0\.0 ms$", "ping 127.0.0.1 本地零帧回环", sen, "ADR-T1&Net-Boot1")
+require(r"^channel: virtio$", "curl -> grep 4KiB 流式管道经真实 VirtIO-net 获取 HTTP 正文", sen, "ADR-T1&Net-Boot1")
+require(r"^ScriptOS-chunked-ok$", "curl HTTP/1.1 Transfer-Encoding: chunked 解码", sen, "ADR-T1&Net-Boot1")
+require(r"^HTTP/1\.1 200 OK$", "curl -I HEAD 请求流式管道输出", sen, "ADR-T1&Net-Boot1")
+require(r"^curl-404-rc-22$", "curl -f 404 返回标准退出码 22", sen, "ADR-T1&Net-Boot1")
+require(r"^curl-https-mvp-rc-2$", "curl https:// 按 MVP 无过度密码学策略明确提示并返回 2", sen, "ADR-T1&Net-Boot1")
+require(r'^\{"stack":"scriptos-net","channel":"virtio","ok":true\}$', "curl -o 落盘至 VFS /tmp 文件无冲突", sen, "ADR-T1&Net-Boot1")
+require(r"^10\.0\.2\.2 -> 52:55:0a:00:02:02 dev eth0$", "ifconfig arp 显示真实 L2 邻居学习结果", sen, "ADR-T1&Net-Boot1")
+require(r"^      proto icmp_tx=\d+ icmp_rx=\d+ arp_hit=\d+ arp_miss=\d+ dns_q=\d+ tcp_conn=\d+$", "netstat -a 完整协议遥测", sen, "ADR-T1&Net-Boot1")
+require(r"^net-down-blocked$", "ifconfig down 阻断网络发包", sen, "ADR-T1&Net-Boot1")
+require(r"^ifconfig: channel -> simulated$", "ifconfig chan simulated 热切换渠道", sen, "ADR-T1&Net-Boot1")
+require(r"^channel: simulated$", "SimulatedChannel 内置 VirtualPeer 响应 curl", sen, "ADR-T1&Net-Boot1")
+require(r"^caps supervise-fault service-net \(pid 8\) -> ok \(respawns=2, stale_handle=InvalidPid\)$", "service-net 崩溃自愈 respawn #2", sen, "ADR-T1&Net-Boot1")
+sen_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", sen, re.M)
+if len(sen_free_b) != 2 or sen_free_b[0] != sen_free_b[1]:
+    sys.exit(f"ADR-T1&Net 验收失败: env/网络工具执行前后 2MiB 块池出现泄漏: {sen_free_b}\n{sen}")
+print("[ADR-T1 & Net Boot1] 3-tier versioned env (/pkg/@env CAS + rollback) & VirtIO/Simulated ARP/ICMP/DNS/TCP-HTTP tools (50 PIEs, 0 leaks) OK")
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
 assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关机"
@@ -3654,6 +4014,23 @@ gc_hits = re.findall(r"^lore gc -> ok \(reclaimed \d+ objs / \d+ bytes, sectors 
 if gc_hits != ["1", "0"]:
     sys.exit(f"Foundation-2 扩容验收失败: 期望扩容后 2 次 lore gc 依次落入 arena 1 -> 0，实际 {gc_hits}\n{exp_sec}")
 print("[Foundation-2 Boot2] Live 32 MiB -> 48 MiB volume growth (49152 KiB, balanced 24575 KiB dual-arena, 0 data loss) OK")
+
+# ADR-T1 & Net (Boot 2): Cold-Reboot & Post-GC Persistence of Branch-Scoped /pkg/@env + VirtIO Stack Ready
+m_en_rb = re.search(r"^env-net-reboot-begin\n(.*?)^env-net-reboot-end\n", log, re.M | re.S)
+if not m_en_rb:
+    sys.exit("ADR-T1&Net 冷重启验收失败: reboot.log 缺少 env-net-reboot-begin..env-net-reboot-end 区间")
+en_rb = m_en_rb.group(1)
+for pat, desc in [
+    (r"^keep-v1$", "冷重启并完成双区 GC 后切入 env-br 分支自动恢复 APP_ENV=keep-v1"),
+    (r"^from-overlay$", "冷重启后恢复 env commit 提升的 PROMOTED=from-overlay"),
+    (r"^env status -> base_rev=3 base=\d+ effective=\d+ overlay=\+0/-0$", "冷重启后 env-br base_rev=3 零脏覆盖"),
+    (r"^env status -> base_rev=0 base=1 effective=1 overlay=\+0/-0$", "切回 keep 分支后自动恢复其独立基线 base_rev=0"),
+    (r"^1 packets transmitted, 1 packets received, 0% packet loss$", "冷重启后 VirtIO ping 正常往返"),
+    (r"^channel: virtio$", "冷重启后 VirtIO curl 流式管道正常往返"),
+]:
+    if not re.search(pat, en_rb, re.M):
+        sys.exit(f"ADR-T1&Net 冷重启验收失败 [{desc}]: 未匹配 {pat!r}\n--- env-net reboot ---\n{en_rb}")
+print("[ADR-T1 & Net Boot2] Cold-reboot + post-GC branch-scoped /pkg/@env persistence & VirtIO HTTP/ICMP verified OK")
 PYR2REBOOT
 python3 - "$FIRST_LOG" "$LOG" <<'PY'
 from pathlib import Path

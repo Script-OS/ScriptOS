@@ -230,11 +230,12 @@ fn launch_target_maps_known_apps_and_rejects_unknown() {
 #[test]
 fn bin_table_tags_are_unique() {
     use sos_services::bin_protocol::{
-        tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG, TAG_EDIT,
-        TAG_FREE, TAG_KILL, TAG_LORE, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_SHELL, TAG_SORT,
-        TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
+        tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CURL, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG,
+        TAG_DNS, TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_MORE, TAG_MV,
+        TAG_NETSTAT, TAG_PING, TAG_SHELL, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ,
+        TAG_UPTIME, TAG_WC, TAG_WHICH,
     };
-    assert_eq!(BIN_APPS.len(), 45);
+    assert_eq!(BIN_APPS.len(), 50);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -280,8 +281,18 @@ fn bin_table_tags_are_unique() {
     assert_eq!(BIN_APPS[43].tag, TAG_EDIT);
     assert_eq!(BIN_APPS[44].name, "kill");
     assert_eq!(BIN_APPS[44].tag, TAG_KILL);
+    assert_eq!(BIN_APPS[45].name, "env");
+    assert_eq!(BIN_APPS[45].tag, TAG_ENV);
+    assert_eq!(BIN_APPS[46].name, "ifconfig");
+    assert_eq!(BIN_APPS[46].tag, TAG_IFCONFIG);
+    assert_eq!(BIN_APPS[47].name, "ping");
+    assert_eq!(BIN_APPS[47].tag, TAG_PING);
+    assert_eq!(BIN_APPS[48].name, "dns");
+    assert_eq!(BIN_APPS[48].tag, TAG_DNS);
+    assert_eq!(BIN_APPS[49].name, "curl");
+    assert_eq!(BIN_APPS[49].tag, TAG_CURL);
     assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX);
-    let mut seen = [0u32; 45];
+    let mut seen = [0u32; 50];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.tag, tag_from_name(a.name));
         for t in seen.iter() {
@@ -2383,4 +2394,127 @@ fn f5_supervised_service_parser_and_net_sync_l2_frame_codec() {
     assert!(PS_HELP.contains("ps stats 9"));
     assert!(KILL_HELP.contains("protected <= 9"));
     assert!(WS_HELP.contains("Grow workspace RAM by N x 2 MiB blocks"));
+}
+
+#[test]
+fn adr_t1_and_net_tools_cli_parsers_and_help_widths() {
+    use apps::cmd::{
+        encode_exec_argv, parse_curl_args, parse_dns_args, parse_http_url, parse_ipv4_addr,
+        parse_ipv4_cidr, parse_netstat_args, parse_ping_args, CurlArgErr, CurlCmd, DnsCmd,
+        HttpUrlErr, NetstatCmd, ParsedHttpUrl, PingCmd, CURL_HELP, DNS_HELP, ENV_HELP,
+        IFCONFIG_HELP, NETSTAT_HELP, PING_HELP,
+    };
+
+    // 1. All 6 new/upgraded help menus fit strictly inside <= 78 columns.
+    for (name, menu) in [
+        ("env", ENV_HELP),
+        ("ifconfig", IFCONFIG_HELP),
+        ("ping", PING_HELP),
+        ("dns", DNS_HELP),
+        ("curl", CURL_HELP),
+        ("netstat", NETSTAT_HELP),
+    ] {
+        for (idx, line) in menu.lines().enumerate() {
+            assert!(
+                line.len() <= 78,
+                "{name} help line {} exceeds 78 cols ({}): {:?}",
+                idx + 1,
+                line.len(),
+                line
+            );
+        }
+    }
+
+    // 2. IPv4 literal & CIDR parsing.
+    assert_eq!(parse_ipv4_addr("10.0.2.15"), Some([10, 0, 2, 15]));
+    assert_eq!(parse_ipv4_addr("0.0.0.0"), Some([0, 0, 0, 0]));
+    assert_eq!(parse_ipv4_addr("256.0.0.1"), None);
+    assert_eq!(parse_ipv4_addr("10.0.2"), None);
+    assert_eq!(parse_ipv4_addr("10.01.2.3"), None);
+    assert_eq!(parse_ipv4_cidr("10.0.2.15/24"), Some(([10, 0, 2, 15], 24)));
+    assert_eq!(parse_ipv4_cidr("0.0.0.0/24"), None);
+    assert_eq!(parse_ipv4_cidr("10.0.2.15/33"), None);
+
+    // 3. HTTP URL & curl CLI parser (including MVP https rejection & relative -o path encoding).
+    assert_eq!(
+        parse_http_url("http://example.sos:8080/status?x=1"),
+        Ok(ParsedHttpUrl {
+            host: "example.sos",
+            port: 8080,
+            path: "/status?x=1",
+        })
+    );
+    assert_eq!(
+        parse_http_url("example.sos"),
+        Ok(ParsedHttpUrl {
+            host: "example.sos",
+            port: 80,
+            path: "/",
+        })
+    );
+    assert_eq!(
+        parse_http_url("https://example.sos/"),
+        Err(HttpUrlErr::UnsupportedHttps)
+    );
+    assert_eq!(
+        parse_curl_args(&["-s", "-i", "-o", "/tmp/out.txt", "http://example.sos/"]),
+        Ok(CurlCmd::Run(apps::cmd::CurlOpts {
+            url: ParsedHttpUrl {
+                host: "example.sos",
+                port: 80,
+                path: "/",
+            },
+            silent: true,
+            include_headers: true,
+            head_only: false,
+            fail_on_error: false,
+            timeout_ms: 3000,
+            out_path: Some("/tmp/out.txt"),
+        }))
+    );
+    assert_eq!(
+        parse_curl_args(&["https://example.sos/"]),
+        Err(CurlArgErr::UnsupportedHttps)
+    );
+
+    let mut encoded = [0u8; 256];
+    let n = encode_exec_argv(
+        b"curl",
+        b"-s -o page.txt http://example.sos/",
+        b"/tmp",
+        &mut encoded,
+    )
+    .unwrap();
+    assert_eq!(
+        &encoded[..n],
+        b"-s\0-o\0/tmp/page.txt\0http://example.sos/\0"
+    );
+
+    // 4. ping / dns / netstat parsers.
+    assert_eq!(
+        parse_ping_args(&["-c", "2", "-W", "500", "-s", "64", "10.0.2.2"]),
+        Ok(PingCmd::Run(apps::cmd::PingOpts {
+            target: "10.0.2.2",
+            count: 2,
+            timeout_ms: 500,
+            payload_len: 64,
+        }))
+    );
+    assert!(parse_ping_args(&["-c", "0", "10.0.2.2"]).is_err());
+    assert_eq!(
+        parse_dns_args(&["api.sos", "@10.0.2.3"]),
+        Ok(DnsCmd::Resolve {
+            host: "api.sos",
+            server: [10, 0, 2, 3],
+        })
+    );
+    assert_eq!(parse_dns_args(&["cache"]), Ok(DnsCmd::Cache));
+    assert_eq!(parse_dns_args(&["flush"]), Ok(DnsCmd::Flush));
+    assert_eq!(
+        parse_dns_args(&["server", "10.0.2.3"]),
+        Ok(DnsCmd::ServerSet([10, 0, 2, 3]))
+    );
+    assert_eq!(parse_netstat_args(&[]), Ok(NetstatCmd::Compact));
+    assert_eq!(parse_netstat_args(&["-a"]), Ok(NetstatCmd::Full));
+    assert_eq!(parse_netstat_args(&["-i"]), Ok(NetstatCmd::Full));
 }

@@ -32,9 +32,13 @@
 #![no_std]
 
 #[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
+pub mod env_ops;
+#[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
 pub mod file_ops;
 #[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
 pub mod file_readers;
+#[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
+pub mod net_ops;
 #[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
 pub mod sys_ops;
 #[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
@@ -1158,7 +1162,14 @@ Workspaces & Monitor:
   df / free / uptime  Show space table, MM memory pools, or system uptime
   uname [-a|-s|-r|-m] Print OS name, version, architecture, or full info
   which <cmd...>      Locate builtins, /bin PIEs, or active /pkg packages
-  netstat             Show on-demand network channel metrics
+  env [subcmd]        Inspect or commit 3-tier versioned workspace env
+
+Networking (service-net):
+  ifconfig [subcmd]   Inspect or configure eth0, channel, IPv4/GW/DNS & ARP
+  ping [opts] <host>  Send ICMPv4 echo probes with DNS & RTT telemetry
+  dns <host|subcmd>   Resolve IPv4 hostnames or manage DNS cache & server
+  curl [opts] <url>   Fetch HTTP/1.x URLs to stdout/pipes or VFS files
+  netstat [-a|-i]     Show channel throughput or full NIC & protocol stats
 
 Packages & Security:
   pkg <subcmd>        List, apply, or export Cordis package graphs
@@ -1188,7 +1199,7 @@ Files & Text:
 Shell Builtins:
   cd [path | -]       Change dir (bare -> /data; '-' -> previous dir)
   jobs / fg [job]     List background jobs or bring a job to foreground
-  export / unset      Manage environment variables (printenv to inspect)
+  export / unset      Manage session overlay env (printenv / env commit)
   alias / unalias     List, define, or remove service aliases (with call)
   history [-w|-c]     Show, save (/disk/.history), or clear history
   feat / about        Show ScriptOS capabilities and system overview
@@ -1714,6 +1725,451 @@ Examples:
   run /disk/wasi_demo.wasm greet world
 ";
 
+    /// `/bin/env` 80 列分组帮助菜单（ADR-T1 轻量三层版本化环境变量）。
+    pub const ENV_HELP: &str = "\
+env - Inspect and manage 3-tier versioned workspace environment (ADR-T1)
+
+Usage:
+  env [-i] [-u KEY]... [KEY=VAL]... Print effective (or modified) snapshot
+  env status                        Show Base rev, counts & overlay diff
+  env base                          Print Workspace Base (/pkg/@env)
+  env get <KEY>                     Print value of KEY from snapshot
+  env set <KEY=VAL...>              CAS-update Workspace Base in Lore tree
+  env unset <KEY...>                CAS-remove keys from Workspace Base
+  env commit                        Promote session effective env to Base
+
+Examples:
+  env | grep PATH                   Filter canonical read-only env snapshot
+  env set APP_ENV=prod              Persist APP_ENV in branch Base
+  export DEBUG=1 && env status      Inspect session overlay vs Base
+";
+
+    /// `/bin/ifconfig` 80 列分组帮助菜单。
+    pub const IFCONFIG_HELP: &str = "\
+ifconfig - Inspect and configure ScriptOS network interface & channels
+
+Usage:
+  ifconfig [eth0|status]            Show NIC state, MAC, IPv4/GW/DNS & stats
+  ifconfig [eth0] up | down         Bring logical network link up or down
+  ifconfig inet <ip>/<prefix>       Configure IPv4 CIDR (e.g. 10.0.2.15/24)
+  ifconfig gw <ip>                  Configure default IPv4 gateway
+  ifconfig dns <ip>                 Configure default DNS resolver IPv4
+  ifconfig chan <virtio|simulated>  Hot-switch active L2 network channel
+  ifconfig arp [flush]              Show or flush L2 ARP neighbor cache
+
+Examples:
+  ifconfig                          Inspect eth0 address, channel & stats
+  ifconfig chan simulated           Switch to simulated VirtualPeer channel
+  ifconfig inet 10.0.2.15/24        Set eth0 IPv4 address and /24 prefix
+";
+
+    /// `/bin/ping` 80 列分组帮助菜单。
+    pub const PING_HELP: &str = "\
+ping - Send ICMPv4 Echo Request probes via service-net
+
+Usage: ping [-c <count>] [-W <timeout_ms>] [-s <bytes>] <host|ipv4>
+
+Options:
+  -c <count>             Number of probes to send (1..=64, default: 4)
+  -W <timeout_ms>        Per-probe timeout in ms (50..=15000, def: 1000)
+  -s <bytes>             ICMP payload size in bytes (0..=512, default: 32)
+  -h | --help            Show this help message
+
+Examples:
+  ping -c 2 10.0.2.2     Probe default gateway with 2 ICMP packets
+  ping -c 1 example.sos  Resolve hostname via DNS and send 1 probe
+";
+
+    /// `/bin/dns` 80 列分组帮助菜单。
+    pub const DNS_HELP: &str = "\
+dns - Resolve IPv4 hostnames and manage service-net DNS cache
+
+Usage:
+  dns <hostname> [@<server_ip>]     Resolve IPv4 A/CNAME record
+  dns cache                         List active cached DNS entries & TTLs
+  dns flush                         Flush dynamic DNS cache entries
+  dns server [ipv4]                 Show or update default DNS server IPv4
+
+Examples:
+  dns example.sos                   Resolve example.sos via configured DNS
+  dns api.sos @10.0.2.3             Query specific DNS server IPv4
+  dns cache                         Inspect cached A records and TTLs
+";
+
+    /// `/bin/curl` 80 列分组帮助菜单。
+    pub const CURL_HELP: &str = "\
+curl - Minimal zero-heap HTTP/1.x client over service-net
+
+Usage: curl [options] <http://host[:port][/path]>
+
+Options:
+  -s | --silent          Quiet mode (suppress save summary on -o)
+  -i | --include         Include HTTP response headers in output
+  -I | --head            Send HTTP HEAD request and print headers only
+  -f | --fail            Exit with status 22 on HTTP 4xx/5xx responses
+  -m <timeout_ms>        Request timeout in ms (100..=30000, def: 3000)
+  -o <path>              Write response to VFS file instead of stdout
+  -h | --help            Show this help message
+
+Examples:
+  curl -s http://example.sos/ | grep ScriptOS
+  curl -I http://example.sos/status
+  curl -s -o /tmp/status.json http://example.sos/status
+";
+
+    /// `/bin/netstat` 80 列分组帮助菜单。
+    pub const NETSTAT_HELP: &str = "\
+netstat - Show service-net channel throughput and protocol statistics
+
+Usage: netstat [-a|-i|-h|--help]
+
+Options:
+  (none)                 Print compact channel throughput line (bps)
+  -a | --all | -i        Print full NIC, IPv4, RX/TX & protocol tables
+  -h | --help            Show this help message
+
+Examples:
+  netstat                Print compact throughput summary
+  netstat -a             Inspect full eth0, ICMP/DNS/TCP & cache tables
+";
+
+    /// 解析点分十进制 IPv4 地址（严格 4 段 `0..=255`，拒绝前导零歧义外空段，host 可测）。
+    pub fn parse_ipv4_addr(s: &str) -> Option<[u8; 4]> {
+        let mut out = [0u8; 4];
+        let mut parts = s.split('.');
+        for slot in &mut out {
+            let seg = parts.next()?;
+            if seg.is_empty() || seg.len() > 3 || !seg.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            if seg.len() > 1 && seg.starts_with('0') {
+                return None;
+            }
+            let mut val = 0u16;
+            for b in seg.bytes() {
+                val = val * 10 + u16::from(b - b'0');
+            }
+            if val > 255 {
+                return None;
+            }
+            *slot = val as u8;
+        }
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(out)
+    }
+
+    /// 解析 `<ipv4>/<prefix>` CIDR（`prefix` 位于 `0..=32`，拒绝 `0.0.0.0`，host 可测）。
+    pub fn parse_ipv4_cidr(s: &str) -> Option<([u8; 4], u8)> {
+        let (ip_str, pfx_str) = s.split_once('/')?;
+        let ip = parse_ipv4_addr(ip_str)?;
+        if ip == [0, 0, 0, 0] || pfx_str.is_empty() || pfx_str.len() > 2 {
+            return None;
+        }
+        if !pfx_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut pfx = 0u16;
+        for b in pfx_str.bytes() {
+            pfx = pfx * 10 + u16::from(b - b'0');
+        }
+        if pfx > 32 {
+            return None;
+        }
+        Some((ip, pfx as u8))
+    }
+
+    /// 解析后的 HTTP URL（纯切片借用，零堆分配，host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct ParsedHttpUrl<'a> {
+        pub host: &'a str,
+        pub port: u16,
+        pub path: &'a str,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum HttpUrlErr {
+        UnsupportedHttps,
+        InvalidUrl,
+    }
+
+    /// 解析 `http://host[:port][/path]`（允许省略 `http://`，拒绝 `https://` 或其他 scheme，host 可测）。
+    pub fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl<'_>, HttpUrlErr> {
+        if raw.is_empty() {
+            return Err(HttpUrlErr::InvalidUrl);
+        }
+        let rest = if let Some(after) = raw.strip_prefix("http://") {
+            after
+        } else if raw.starts_with("https://") {
+            return Err(HttpUrlErr::UnsupportedHttps);
+        } else if raw.contains("://") {
+            return Err(HttpUrlErr::InvalidUrl);
+        } else {
+            raw
+        };
+        let (authority, path) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, "/"),
+        };
+        if authority.is_empty() || authority.contains([' ', '\t', '@']) {
+            return Err(HttpUrlErr::InvalidUrl);
+        }
+        let (host, port) = if let Some((h, p_str)) = authority.rsplit_once(':') {
+            if h.is_empty() || p_str.is_empty() || p_str.len() > 5 {
+                return Err(HttpUrlErr::InvalidUrl);
+            }
+            let mut p = 0u32;
+            for b in p_str.bytes() {
+                if !b.is_ascii_digit() {
+                    return Err(HttpUrlErr::InvalidUrl);
+                }
+                p = p * 10 + u32::from(b - b'0');
+            }
+            if p == 0 || p > 65535 {
+                return Err(HttpUrlErr::InvalidUrl);
+            }
+            (h, p as u16)
+        } else {
+            (authority, 80u16)
+        };
+        if host.len() > 127 || path.len() > 380 {
+            return Err(HttpUrlErr::InvalidUrl);
+        }
+        Ok(ParsedHttpUrl { host, port, path })
+    }
+
+    /// `/bin/ping` 解析结果（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct PingOpts<'a> {
+        pub target: &'a str,
+        pub count: u16,
+        pub timeout_ms: u32,
+        pub payload_len: usize,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum PingCmd<'a> {
+        Help,
+        Run(PingOpts<'a>),
+    }
+
+    pub fn parse_ping_args<'a>(args: &[&'a str]) -> Result<PingCmd<'a>, ()> {
+        if args.is_empty() {
+            return Err(());
+        }
+        let mut count: u16 = 4;
+        let mut timeout_ms: u32 = 1000;
+        let mut payload_len: usize = 32;
+        let mut target: Option<&'a str> = None;
+        let mut i = 0usize;
+        while i < args.len() {
+            match args[i] {
+                "-h" | "--help" => return Ok(PingCmd::Help),
+                "help" if i == 0 && args.len() == 1 => return Ok(PingCmd::Help),
+                "-c" => {
+                    let val = args.get(i + 1).ok_or(())?;
+                    let n = parse_pos_u32(val).ok_or(())?;
+                    if n > 64 {
+                        return Err(());
+                    }
+                    count = n as u16;
+                    i += 2;
+                }
+                "-W" => {
+                    let val = args.get(i + 1).ok_or(())?;
+                    let ms = parse_pos_u32(val).ok_or(())?;
+                    timeout_ms = ms.clamp(50, 15_000);
+                    i += 2;
+                }
+                "-s" => {
+                    let val = args.get(i + 1).ok_or(())?;
+                    let sz = if *val == "0" {
+                        0
+                    } else {
+                        parse_pos_u32(val).ok_or(())? as usize
+                    };
+                    if sz > 512 {
+                        return Err(());
+                    }
+                    payload_len = sz;
+                    i += 2;
+                }
+                s if !s.starts_with('-') && target.is_none() => {
+                    target = Some(s);
+                    i += 1;
+                }
+                _ => return Err(()),
+            }
+        }
+        Ok(PingCmd::Run(PingOpts {
+            target: target.ok_or(())?,
+            count,
+            timeout_ms,
+            payload_len,
+        }))
+    }
+
+    /// `/bin/dns` 解析结果（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum DnsCmd<'a> {
+        Help,
+        Cache,
+        Flush,
+        ServerGet,
+        ServerSet([u8; 4]),
+        Resolve {
+            host: &'a str,
+            server: [u8; 4],
+        },
+    }
+
+    pub fn parse_dns_args<'a>(args: &[&'a str]) -> Result<DnsCmd<'a>, ()> {
+        match args {
+            [] | ["-h" | "--help" | "help"] => Ok(DnsCmd::Help),
+            ["cache"] => Ok(DnsCmd::Cache),
+            ["flush"] => Ok(DnsCmd::Flush),
+            ["server"] => Ok(DnsCmd::ServerGet),
+            ["server", ip_str] => Ok(DnsCmd::ServerSet(parse_ipv4_addr(ip_str).ok_or(())?)),
+            [host] if !host.starts_with('-') && !host.starts_with('@') => Ok(DnsCmd::Resolve {
+                host,
+                server: [0, 0, 0, 0],
+            }),
+            [host, srv] if !host.starts_with('-') && srv.starts_with('@') => {
+                let ip = parse_ipv4_addr(&srv[1..]).ok_or(())?;
+                Ok(DnsCmd::Resolve { host, server: ip })
+            }
+            [srv, host] if srv.starts_with('@') && !host.starts_with('-') => {
+                let ip = parse_ipv4_addr(&srv[1..]).ok_or(())?;
+                Ok(DnsCmd::Resolve { host, server: ip })
+            }
+            _ => Err(()),
+        }
+    }
+
+    /// `/bin/curl` 解析结果（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct CurlOpts<'a> {
+        pub url: ParsedHttpUrl<'a>,
+        pub silent: bool,
+        pub include_headers: bool,
+        pub head_only: bool,
+        pub fail_on_error: bool,
+        pub timeout_ms: u32,
+        pub out_path: Option<&'a str>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum CurlCmd<'a> {
+        Help,
+        Run(CurlOpts<'a>),
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum CurlArgErr {
+        UnsupportedHttps,
+        InvalidUrl,
+        Usage,
+    }
+
+    pub fn parse_curl_args<'a>(args: &[&'a str]) -> Result<CurlCmd<'a>, CurlArgErr> {
+        if args.is_empty() {
+            return Err(CurlArgErr::Usage);
+        }
+        let mut silent = false;
+        let mut include_headers = false;
+        let mut head_only = false;
+        let mut fail_on_error = false;
+        let mut timeout_ms = 3000u32;
+        let mut out_path: Option<&'a str> = None;
+        let mut raw_url: Option<&'a str> = None;
+        let mut i = 0usize;
+        while i < args.len() {
+            match args[i] {
+                "-h" | "--help" => return Ok(CurlCmd::Help),
+                "help" if i == 0 && args.len() == 1 => return Ok(CurlCmd::Help),
+                "-s" | "--silent" => {
+                    silent = true;
+                    i += 1;
+                }
+                "-i" | "--include" => {
+                    include_headers = true;
+                    i += 1;
+                }
+                "-I" | "--head" => {
+                    head_only = true;
+                    i += 1;
+                }
+                "-f" | "--fail" => {
+                    fail_on_error = true;
+                    i += 1;
+                }
+                "-sI" | "-Is" => {
+                    silent = true;
+                    head_only = true;
+                    i += 1;
+                }
+                "-si" | "-is" => {
+                    silent = true;
+                    include_headers = true;
+                    i += 1;
+                }
+                "-sf" | "-fs" => {
+                    silent = true;
+                    fail_on_error = true;
+                    i += 1;
+                }
+                "-o" => {
+                    let p = args.get(i + 1).copied().filter(|s| !s.is_empty()).ok_or(CurlArgErr::Usage)?;
+                    out_path = Some(p);
+                    i += 2;
+                }
+                "-m" => {
+                    let v = args.get(i + 1).ok_or(CurlArgErr::Usage)?;
+                    let ms = parse_pos_u32(v).ok_or(CurlArgErr::Usage)?;
+                    timeout_ms = ms.clamp(100, 30_000);
+                    i += 2;
+                }
+                s if !s.starts_with('-') && raw_url.is_none() => {
+                    raw_url = Some(s);
+                    i += 1;
+                }
+                _ => return Err(CurlArgErr::Usage),
+            }
+        }
+        let url_str = raw_url.ok_or(CurlArgErr::Usage)?;
+        let url = parse_http_url(url_str).map_err(|e| match e {
+            HttpUrlErr::UnsupportedHttps => CurlArgErr::UnsupportedHttps,
+            HttpUrlErr::InvalidUrl => CurlArgErr::InvalidUrl,
+        })?;
+        Ok(CurlCmd::Run(CurlOpts {
+            url,
+            silent,
+            include_headers,
+            head_only,
+            fail_on_error,
+            timeout_ms,
+            out_path,
+        }))
+    }
+
+    /// `/bin/netstat` 解析结果（host 可测）。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum NetstatCmd {
+        Help,
+        Compact,
+        Full,
+    }
+
+    pub fn parse_netstat_args(args: &[&str]) -> Result<NetstatCmd, ()> {
+        match args {
+            [] => Ok(NetstatCmd::Compact),
+            ["-h" | "--help" | "help"] => Ok(NetstatCmd::Help),
+            ["-a" | "--all" | "-i"] => Ok(NetstatCmd::Full),
+            _ => Err(()),
+        }
+    }
+
     /// about 正文。
     pub const ABOUT_BODY: &str = "ScriptOS - a RISC-V microkernel research OS (QEMU virt): HS hypervisor (hivebase) + VS kernel + 4 KiB W^X PIE service supervision tree (pm/mm/ipc-reg/store/blk/vfs/assembler/net/shell) with capabilities, CoW-snapshot filesystem and dynamic workspaces\n";
     /// about 尾句（不指向 demo）。
@@ -1722,11 +2178,12 @@ Examples:
     pub const FEAT_LINES: &[&str] = &[
         "ScriptOS features:\n",
         "  fs:      ls/cat/mkdir/rm/write/wc/head/tail/touch/cmp/blake3sum/find/cp/mv + snapshot/rollback + lore (lorefs CoW snapshots at /, tmpfs at /tmp)\n",
+        "  env:     env [status|base|set|unset|commit] + export/unset (ADR-T1 3-tier branch-versioned workspace environment)\n",
         "  caps:    caps [pid] - per-process cap snapshots + timeboxed grants + vfs interception + F5 service supervision\n",
         "  crash:   run crash - F1b death records, system survives (isolation)\n",
         "  blk:     blktest - RAM disk shared-block data plane\n",
         "  wasm:    wasm executor (env.* + optional WASI Preview 1)\n",
-        "  net:     resident supervised network service (virtio/simulated + UDP Lore sync)\n",
+        "  net:     service-net micro-stack (virtio/simulated + ifconfig/ping/dns/curl/netstat + UDP Lore sync)\n",
         "  ws:      ws create [--compute] / list / switch / grow / shrink / freeze / thaw / daemon / destroy\n",
         "try 'help' for the command list\n",
     ];
@@ -2713,6 +3170,29 @@ Examples:
                 }
                 argv_len = append(out, argv_len, word)?;
                 idx += 1;
+            }
+            return Some(argv_len);
+        }
+        if cmd == b"curl" {
+            let mut pos = 0usize;
+            let mut resolve_next = false;
+            while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                let word = &tok_buf[..tn];
+                if resolve_next {
+                    resolve_next = false;
+                    let mut path = [0u8; SHELL_PATH_MAX];
+                    let n = resolve_path(cwd, word, &mut path);
+                    if n > 0 {
+                        argv_len = append(out, argv_len, &path[..n])?;
+                    } else {
+                        argv_len = append(out, argv_len, word)?;
+                    }
+                } else {
+                    if word == b"-o" {
+                        resolve_next = true;
+                    }
+                    argv_len = append(out, argv_len, word)?;
+                }
             }
             return Some(argv_len);
         }

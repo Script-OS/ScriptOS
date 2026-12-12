@@ -48,9 +48,8 @@ use sos_services::chan_frame::{
 use sos_services::console::{putdec, puthex, puthex32, puthex8, putstr};
 use sos_services::mm_protocol::{decode_mem_info_reply, CMD_MEM_INFO, PERM_RW};
 use sos_services::net_protocol::{
-    CHANNEL_VIRTIO, CMD_METRICS as NET_CMD_METRICS, CMD_RECV as NET_CMD_RECV,
-    CMD_SEND as NET_CMD_SEND, CMD_SWITCH as NET_CMD_SWITCH, ERR_SUCCESS as NET_ERR_SUCCESS,
-    NET_PID,
+    CHANNEL_VIRTIO, CMD_RECV as NET_CMD_RECV, CMD_SEND as NET_CMD_SEND,
+    CMD_SWITCH as NET_CMD_SWITCH, ERR_SUCCESS as NET_ERR_SUCCESS, NET_PID,
 };
 use sos_services::package_image::ActiveSelection;
 use sos_services::pm_protocol::{
@@ -103,35 +102,7 @@ fn parse_u64(s: &str) -> Option<u64> {
 // ---------------------------------------------------------------------------
 
 pub fn netstat() -> u32 {
-    if arg_str(0).is_some_and(is_help_opt) && arg_str(1).is_none() {
-        putstr(
-            "netstat - Query on-demand network channel metrics\n\n\
-Usage: netstat\n\n\
-Example: netstat\n",
-        );
-        return 0;
-    }
-    let msg = client::send_msg_mut();
-    *msg = Message::new();
-    msg.payload[0] = NET_CMD_METRICS;
-    let serr = syscall::ipc_send(NET_PID, msg);
-    if serr != Error::Success {
-        putstr("netstat -> not running\n");
-        return 0;
-    }
-    let reply = client::wait_reply(NET_PID, NET_CMD_METRICS);
-    let err = client::vu32(&reply, 4);
-    let bps = client::vu64(&reply, 8);
-    if err == 0 {
-        putstr("netstat -> throughput ");
-        putdec(bps as usize);
-        putstr(" bps\n");
-    } else {
-        putstr("netstat -> err ");
-        putdec(err as usize);
-        putstr("\n");
-    }
-    0
+    crate::net_ops::netstat()
 }
 
 // ---------------------------------------------------------------------------

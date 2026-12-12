@@ -26,7 +26,7 @@ mod service_call;
 use apps::client;
 #[cfg(target_arch = "riscv64")]
 use apps::cmd::{
-    classify, command_path, conditional_chain, encode_exec_argv, env_get, env_pack, env_set,
+    classify, command_path, conditional_chain, encode_exec_argv, env_get, env_set,
     env_unset, exit_protocol, expand_line, has_unclosed_quote, is_help_opt_bytes, join_tokens,
     parse_fg_arg, parse_jobs_arg, parse_stage, path_next, plan_cd, resolve_path, split_background,
     split_cmd, split_pipes, unquote_single, vfs_err_msg, CdErr, CdPlan, CommandStage, FgCmd,
@@ -64,8 +64,13 @@ use sos_services::store_protocol::ASM_PID;
 use sos_services::syscall;
 #[cfg(target_arch = "riscv64")]
 use sos_services::vfs_protocol::{
-    CMD_LS, CMD_READ, CMD_RM, CMD_STAT, CMD_WRITE, DATA_OFF, ERR_CAP_DENIED, ERR_ISDIR,
-    ERR_NAMETOOLONG, ERR_NOENT, ERR_NOTDIR, PATH_OFF, VFS_PID, WRITE_APPEND,
+    CMD_LS, CMD_READ, CMD_RM, CMD_STAT, CMD_WRITE, CMD_WS_ENV_LOAD, DATA_OFF, ERR_CAP_DENIED,
+    ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOTDIR, PATH_OFF, VFS_PID, WRITE_APPEND,
+};
+#[cfg(target_arch = "riscv64")]
+use sos_services::ws_env::{
+    canonical_set, canonical_unset, default_base_packed, encode_canonical, merge_three_tier,
+    prune_overlay_against_base, validate_canonical,
 };
 
 /// 独立 2MiB 非可执行（`PERM_RW`）共享数据面块基址（与 4KiB W^X PIE 代码/栈分离）。
@@ -198,10 +203,27 @@ static EVAL_SLOTS: EvalSlots = EvalSlots(core::cell::UnsafeCell::new(
 struct EnvBuf(core::cell::UnsafeCell<[u8; ENV_MAX]>);
 #[cfg(target_arch = "riscv64")]
 unsafe impl Sync for EnvBuf {}
+/// ADR-T1 Layer 3 归并后有效环境快照（`Workspace Base ⊕ Session Overlay`，按 ASCII 键升序规范化）。
 #[cfg(target_arch = "riscv64")]
 static ENV: EnvBuf = EnvBuf(core::cell::UnsafeCell::new([0; ENV_MAX]));
 #[cfg(target_arch = "riscv64")]
 static ENV_LEN: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+/// ADR-T1 Layer 1 `Workspace Base` 本地镜像（来自 `/pkg/@env` 单调版本元数据）。
+#[cfg(target_arch = "riscv64")]
+static BASE_ENV: EnvBuf = EnvBuf(core::cell::UnsafeCell::new([0; ENV_MAX]));
+#[cfg(target_arch = "riscv64")]
+static BASE_ENV_LEN: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+#[cfg(target_arch = "riscv64")]
+static BASE_REV: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+/// ADR-T1 Layer 2 `Session Overlay` 会话增量覆盖集与删除墓碑集。
+#[cfg(target_arch = "riscv64")]
+static OVERLAY_SET: EnvBuf = EnvBuf(core::cell::UnsafeCell::new([0; ENV_MAX]));
+#[cfg(target_arch = "riscv64")]
+static OVERLAY_SET_LEN: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+#[cfg(target_arch = "riscv64")]
+static OVERLAY_TOMB: EnvBuf = EnvBuf(core::cell::UnsafeCell::new([0; ENV_MAX]));
+#[cfg(target_arch = "riscv64")]
+static OVERLAY_TOMB_LEN: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
 // Aliases use the same packed key/value format but stay local to this Shell.
 #[cfg(target_arch = "riscv64")]
 static ALIASES: EnvBuf = EnvBuf(core::cell::UnsafeCell::new([0; ENV_MAX]));
@@ -249,9 +271,8 @@ fn shell_main() -> u32 {
     client::receive_go();
     unsafe {
         core::ptr::write_volatile((SELF_BASE + LAST_STATUS_OFF) as *mut u32, 0);
-        let n = env_pack(&[(b"PATH", b"/bin:/pkg")], &mut *ENV.0.get()).unwrap_or(4);
-        core::ptr::write_volatile(ENV_LEN.0.get(), n as u32);
     }
+    init_three_tier_env();
 
     // cwd 初始 = "/"。
     unsafe {
@@ -1102,6 +1123,7 @@ fn initialize_session(workspace: usize) {
     use sos_services::shell_protocol::{workspace_init, WORKSPACE_INIT_VA};
     use sos_services::vfs_protocol::FS_CONTENT_MAX;
 
+    sync_workspace_base_env();
     hist_load_file();
     line_reset();
     if workspace >= 2 {
@@ -1408,6 +1430,9 @@ fn exec_cmd(cmd: &[u8], arg: &[u8], input: Option<&[u8]>, capture: bool, depth: 
         return Launch::Script(client::vu32(&reply, 16) as usize);
     }
     client::probe_exit(pid);
+    if cmd_may_mutate_base_env(cmd) {
+        sync_workspace_base_env();
+    }
     let status = read_last_status();
     set_last_status(status);
     if status == 130 {
@@ -1580,6 +1605,7 @@ fn try_eval_native_pipeline(
         set_last_status(126);
         return true;
     }
+    sync_workspace_base_env();
     let status = client::vu32(&reply, 16);
     set_last_status(status);
     if status == 130 {
@@ -2354,6 +2380,87 @@ Usage: unalias <name...> | -a\n\
 }
 
 #[cfg(target_arch = "riscv64")]
+fn cmd_may_mutate_base_env(cmd: &[u8]) -> bool {
+    let base = cmd.strip_prefix(b"/bin/").unwrap_or(cmd);
+    matches!(
+        base,
+        b"env" | b"rollback" | b"lore" | b"snapshot" | b"caps" | b"run"
+    )
+}
+
+#[cfg(target_arch = "riscv64")]
+fn rebuild_effective_env() -> bool {
+    unsafe {
+        let blen = (core::ptr::read_volatile(BASE_ENV_LEN.0.get()) as usize).min(ENV_MAX);
+        let slen = (core::ptr::read_volatile(OVERLAY_SET_LEN.0.get()) as usize).min(ENV_MAX);
+        let tlen = (core::ptr::read_volatile(OVERLAY_TOMB_LEN.0.get()) as usize).min(ENV_MAX);
+        let base = &(&*BASE_ENV.0.get())[..blen];
+        let oset = &(&*OVERLAY_SET.0.get())[..slen];
+        let tomb = &(&*OVERLAY_TOMB.0.get())[..tlen];
+        if let Ok(elen) = merge_three_tier(base, oset, tomb, &mut *ENV.0.get()) {
+            core::ptr::write_volatile(ENV_LEN.0.get(), elen as u32);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn init_three_tier_env() {
+    unsafe {
+        let blen = default_base_packed(&mut *BASE_ENV.0.get()).unwrap_or(4);
+        let slen = encode_canonical(&[], &mut *OVERLAY_SET.0.get()).unwrap_or(4);
+        let tlen = encode_canonical(&[], &mut *OVERLAY_TOMB.0.get()).unwrap_or(4);
+        core::ptr::write_volatile(BASE_ENV_LEN.0.get(), blen as u32);
+        core::ptr::write_volatile(BASE_REV.0.get(), 0);
+        core::ptr::write_volatile(OVERLAY_SET_LEN.0.get(), slen as u32);
+        core::ptr::write_volatile(OVERLAY_TOMB_LEN.0.get(), tlen as u32);
+    }
+    let _ = rebuild_effective_env();
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn sync_workspace_base_env() {
+    let (mut err, mut plen, mut rev) = vfs_request(CMD_WS_ENV_LOAD, b"/", DATA_OFF, 0, 0);
+    if err == ERR_CAP_DENIED && shell_fs_regrant() {
+        (err, plen, rev) = vfs_request(CMD_WS_ENV_LOAD, b"/", DATA_OFF, 0, 0);
+    }
+    if err != 0 {
+        return;
+    }
+    let n = (plen as usize).min(ENV_MAX);
+    if n < 4 {
+        return;
+    }
+    let mut tmp = [0u8; ENV_MAX];
+    for (i, slot) in tmp[..n].iter_mut().enumerate() {
+        *slot = unsafe { core::ptr::read_volatile((DATA_VA + i) as *const u8) };
+    }
+    if validate_canonical(&tmp[..n]).is_err() {
+        return;
+    }
+    unsafe {
+        (&mut *BASE_ENV.0.get())[..n].copy_from_slice(&tmp[..n]);
+        core::ptr::write_volatile(BASE_ENV_LEN.0.get(), n as u32);
+        core::ptr::write_volatile(BASE_REV.0.get(), rev as u32);
+        let slen = (core::ptr::read_volatile(OVERLAY_SET_LEN.0.get()) as usize).min(ENV_MAX);
+        let tlen = (core::ptr::read_volatile(OVERLAY_TOMB_LEN.0.get()) as usize).min(ENV_MAX);
+        let (new_slen, new_tlen) = prune_overlay_against_base(
+            &(&*BASE_ENV.0.get())[..n],
+            &mut *OVERLAY_SET.0.get(),
+            slen,
+            &mut *OVERLAY_TOMB.0.get(),
+            tlen,
+        );
+        core::ptr::write_volatile(OVERLAY_SET_LEN.0.get(), new_slen as u32);
+        core::ptr::write_volatile(OVERLAY_TOMB_LEN.0.get(), new_tlen as u32);
+    }
+    let _ = rebuild_effective_env();
+}
+
+#[cfg(target_arch = "riscv64")]
 fn export_cmd(arg: &[u8]) -> u32 {
     let mut i = 0usize;
     while i < arg.len() && arg[i] != b'=' && arg[i] != b' ' {
@@ -2363,6 +2470,15 @@ fn export_cmd(arg: &[u8]) -> u32 {
         return printenv_cmd(b"");
     }
     let key = &arg[..i];
+    if is_help_opt_bytes(key) && arg[i..].trim_ascii().is_empty() {
+        putstr(
+            "export - Set variable in Shell Session Overlay (ADR-T1 Layer 2)\n\n\
+Usage: export [KEY=VAL]\n\
+  (none)     Print effective environment variables\n\
+  KEY=VAL    Override or add KEY in current session (use 'env commit' to persist)\n",
+        );
+        return 0;
+    }
     let raw_val = if i < arg.len() && (arg[i] == b'=' || arg[i] == b' ') {
         let mut j = i + 1;
         while j < arg.len() && arg[j] == b' ' {
@@ -2377,28 +2493,99 @@ fn export_cmd(arg: &[u8]) -> u32 {
         Some(n) => &val_buf[..n],
         None => raw_val,
     };
-    let plen = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
-    if let Some(n) = env_set(unsafe { &mut *ENV.0.get() }, plen, key, val) {
-        unsafe { core::ptr::write_volatile(ENV_LEN.0.get(), n as u32) };
-        0
-    } else {
-        putstr("shell: environment full\n");
-        1
+    unsafe {
+        let blen = (core::ptr::read_volatile(BASE_ENV_LEN.0.get()) as usize).min(ENV_MAX);
+        let slen = (core::ptr::read_volatile(OVERLAY_SET_LEN.0.get()) as usize).min(ENV_MAX);
+        let tlen = (core::ptr::read_volatile(OVERLAY_TOMB_LEN.0.get()) as usize).min(ENV_MAX);
+        let Ok((new_tlen, _)) = canonical_unset(&mut *OVERLAY_TOMB.0.get(), tlen, key) else {
+            putstr("export: invalid variable name\n");
+            return 1;
+        };
+        let new_slen = if env_get(&(&*BASE_ENV.0.get())[..blen], key) == Some(val) {
+            let Ok((ns, _)) = canonical_unset(&mut *OVERLAY_SET.0.get(), slen, key) else {
+                putstr("export: invalid variable name\n");
+                return 1;
+            };
+            ns
+        } else {
+            let Ok(ns) = canonical_set(&mut *OVERLAY_SET.0.get(), slen, key, val) else {
+                putstr("shell: environment full\n");
+                return 1;
+            };
+            ns
+        };
+        core::ptr::write_volatile(OVERLAY_TOMB_LEN.0.get(), new_tlen as u32);
+        core::ptr::write_volatile(OVERLAY_SET_LEN.0.get(), new_slen as u32);
+        if !rebuild_effective_env() {
+            core::ptr::write_volatile(OVERLAY_TOMB_LEN.0.get(), tlen as u32);
+            core::ptr::write_volatile(OVERLAY_SET_LEN.0.get(), slen as u32);
+            let _ = rebuild_effective_env();
+            putstr("shell: environment full\n");
+            return 1;
+        }
     }
+    0
 }
 
 #[cfg(target_arch = "riscv64")]
 fn unset_cmd(arg: &[u8]) -> u32 {
-    let mut i = 0usize;
-    while i < arg.len() && arg[i] != b' ' {
-        i += 1;
-    }
-    if i == 0 {
+    let (first, rest) = split_cmd(arg);
+    if first.is_empty() {
         return 1;
     }
-    let plen = unsafe { core::ptr::read_volatile(ENV_LEN.0.get()) as usize };
-    if let Some(n) = env_unset(unsafe { &mut *ENV.0.get() }, plen, &arg[..i]) {
-        unsafe { core::ptr::write_volatile(ENV_LEN.0.get(), n as u32) };
+    if is_help_opt_bytes(first) && rest.is_empty() {
+        putstr(
+            "unset - Mask or clear variables in Shell Session Overlay (ADR-T1 Layer 2)\n\n\
+Usage: unset <KEY> | unset -o <KEY> | unset --reset\n\
+  <KEY>      Unset KEY in session (adds tombstone if KEY exists in Base)\n\
+  -o <KEY>   Drop session override/tombstone for KEY, restoring Base\n\
+  --reset    Clear entire Session Overlay back to committed Workspace Base\n",
+        );
+        return 0;
+    }
+    if first == b"--reset" && rest.is_empty() {
+        unsafe {
+            let slen = encode_canonical(&[], &mut *OVERLAY_SET.0.get()).unwrap_or(4);
+            let tlen = encode_canonical(&[], &mut *OVERLAY_TOMB.0.get()).unwrap_or(4);
+            core::ptr::write_volatile(OVERLAY_SET_LEN.0.get(), slen as u32);
+            core::ptr::write_volatile(OVERLAY_TOMB_LEN.0.get(), tlen as u32);
+        }
+        let _ = rebuild_effective_env();
+        return 0;
+    }
+    let (overlay_only, key_tok) = if first == b"-o" {
+        let (k, tail) = split_cmd(rest);
+        if k.is_empty() || !tail.is_empty() {
+            putstr("usage: unset [-o] <KEY> | unset --reset\n");
+            return 2;
+        }
+        (true, k)
+    } else {
+        (false, first)
+    };
+    unsafe {
+        let blen = (core::ptr::read_volatile(BASE_ENV_LEN.0.get()) as usize).min(ENV_MAX);
+        let slen = (core::ptr::read_volatile(OVERLAY_SET_LEN.0.get()) as usize).min(ENV_MAX);
+        let tlen = (core::ptr::read_volatile(OVERLAY_TOMB_LEN.0.get()) as usize).min(ENV_MAX);
+        let Ok((new_slen, _)) = canonical_unset(&mut *OVERLAY_SET.0.get(), slen, key_tok) else {
+            return 1;
+        };
+        let new_tlen = if !overlay_only && env_get(&(&*BASE_ENV.0.get())[..blen], key_tok).is_some()
+        {
+            let Ok(nt) = canonical_set(&mut *OVERLAY_TOMB.0.get(), tlen, key_tok, b"") else {
+                return 1;
+            };
+            nt
+        } else {
+            let Ok((nt, _)) = canonical_unset(&mut *OVERLAY_TOMB.0.get(), tlen, key_tok) else {
+                return 1;
+            };
+            nt
+        };
+        core::ptr::write_volatile(OVERLAY_SET_LEN.0.get(), new_slen as u32);
+        core::ptr::write_volatile(OVERLAY_TOMB_LEN.0.get(), new_tlen as u32);
+    }
+    if rebuild_effective_env() {
         0
     } else {
         1

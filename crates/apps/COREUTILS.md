@@ -1,6 +1,6 @@
 # ScriptOS Coreutils 与 `/bin/shell` 规范（`crates/apps`）
 
-本 crate 收录 ScriptOS 默认的交互式 `/bin/shell` 与全部 `/bin` 原生命令行工具（当前共 45 个二进制；连同 `crates/sos-services` 的 9 个系统服务，全系统共 **54 个** 4 KiB W^X PIE ELF）。参考 `uutils/coreutils` 的“薄入口 + 共享核心库 + 宿主单测”工程组织，但遵循 ScriptOS 原生进程与 IPC 契约。
+本 crate 收录 ScriptOS 默认的交互式 `/bin/shell` 与全部 `/bin` 原生命令行工具（当前共 50 个二进制；连同 `crates/sos-services` 的 9 个系统服务，全系统共 **59 个** 4 KiB W^X PIE ELF）。参考 `uutils/coreutils` 的“薄入口 + 共享核心库 + 宿主单测”工程组织，但遵循 ScriptOS 原生进程与 IPC 契约。
 
 ## 1. 目录结构与依赖边界
 
@@ -13,13 +13,15 @@ crates/apps/
 ├── new-command.sh        # 新命令脚手架生成脚本
 ├── src/
 │   ├── lib.rs            # 共享库：参数解析 (cmd)、行编辑 (line_edit)、服务客户端 (client)
+│   ├── env_ops.rs        # ADR-T1 轻量三层版本化环境变量管理实现（env）
+│   ├── net_ops.rs        # 用户态网络与协议工具集实现（ifconfig / ping / dns / curl / netstat）
 │   ├── file_readers.rs   # 4KiB PIE 文件读取与分页实现（cat / head / tail / more）
 │   ├── edit_ops.rs       # 纯文档模型 EditDoc（host 可测）与 4KiB PIE 全屏编辑器（edit）
 │   ├── text_filters.rs   # 4KiB PIE 文本过滤实现（grep / sort / uniq / cut / tr）
 │   ├── file_ops.rs       # 4KiB PIE 文件与工具实现（clear / touch / mkdir / write / cp / mv / dd / test / cmp / blake3sum / ls / rm / find）
-│   ├── sys_ops.rs        # 4KiB PIE 系统与服务命令实现（netstat / snapshot / rollback / lore / ps / caps / ws / blktest / run / dmesg / df / which / free / uptime / uname / kill）
+│   ├── sys_ops.rs        # 4KiB PIE 系统与服务命令实现（snapshot / rollback / lore / ps / caps / ws / blktest / run / dmesg / df / which / free / uptime / uname / kill）
 │   ├── top_ops.rs        # 4KiB PIE Linux 风格实时系统与 Workspace 监控器实现（top）
-│   └── bin/<name>.rs     # 各独立命令入口（全部 45/45 个 4KiB W^X PIE，含分离数据面的 shell.rs）
+│   └── bin/<name>.rs     # 各独立命令入口（全部 50/50 个 4KiB W^X PIE，含分离数据面的 shell.rs）
 └── tests/                # 宿主端单元与集成测试（cmd_tests.rs / line_edit_tests.rs）
 ```
 
@@ -51,7 +53,9 @@ crates/apps/
   - `run <echo|hello|wasm|net|crash|/vfs/path>` 可启动内置包或 VFS 文件。`run echo` 将实参逐词转发给封存的 `/bin/echo` PIE，与显式执行 `run /bin/echo` 使用同一路径。
   - `snapshot <name>` / `rollback <name>` / `lore <status|gc|branches|init|fork|handoff|trash|sync|archive|shadow|commit|discard|merge|checkout|log>`：`WorkspaceOverlay` 增量运维、`lore status` 实时显示当前分支/脏条目/空间与双区卷容量、`lore gc` 执行可达根集 Mark-and-Sweep CAS 垃圾回收与崩溃安全双区乒乓压缩、W2 三模式模板初始化（`full-copy`/`shared-base`/`seed-copy`）、W3 父子 `fork()` 与零拷贝 CAS `handoff`、W5 只读 `/trash` 回收站归档/恢复/持久清除、D2 应用级同步标记（`sync mark|class|list`）与便携离线归档（`archive export|import`）、D3 离线、跨 VM 与跨 QEMU 实时增量 BLAKE3 CAS 同步（`sync export-delta|import-delta`、经 32 字节 `ws_chan` 邮箱运行的 `sync serve-ws <peer-ws> [branch]` / `sync pull-ws <peer-ws> <target-branch>`，以及经本机常驻 `service-net` L2 帧 `ETHERTYPE_LORE_SYNC = 0x88B6` 跨 QEMU UDP 隧道运行的 `sync serve-net [branch]` / `sync pull-net <target-branch>`）、只读 `/shadow` 远端视图（`shadow list|mount|drop`）及 `.lww` 分支合并；
   - `ws <list|create [--compute] [name]|rename <id|name> <new>|attention <id|name> <high|normal|low|1..10000>|switch <id|name>|status <id|name>|logs <id|name> [--clear]|irqs|restart <id|name>|destroy <id|name>|freeze <id|name>|thaw <id|name>|daemon <id|name> <on|off>|quota <id|name>|grow <id|name> <n>|shrink <id|name> <n>|send <id|name> <msg>|recv|chan [id|name]>`：一等交互式工作区（默认 `ws create [name]` 激活 `Standby` `ws 1` 或动态分配 32 MiB RAM + 32 MiB 私有 RAMDISK 创建 `ws 2..7`，支持在线 `ws grow` 扩容至最高 `64 MiB` 及 `service-mm` 协同安全 `ws shrink` 缩容）与显式 `--compute` 并行计算工作区全生命周期（全部运行于 4 核对称无绑定注意力 `vtime` SMP 调度池）、在线注意力权重调节（`ws attention`）、PLIC UART0 RX 硬件中断计数观测（`ws irqs`）、自定义 ASCII 命名与 `NAME`/`WT`/`HART`/`MIG` 对齐表格展示、HiveBase 全局 `Ctrl-]` (`0x1D`) + `0..7`/`l`/`Ctrl-]` 快速切屏与摘要热键、非 Daemon 后台冻融与守护模式控制、每工作区 4 KiB 虚拟控制台日志隔离与 `ws logs` 查询、跨核执行切片与迁移观测及跨 Workspace 受控指标通道通信；
-  - `blktest` / `netstat`：块设备数据面自检（按工作区实际 `DISK_RAM` 容量动态校验 65536 或 16384 扇区）与常驻 `service-net`（PID 8）网络渠道指标实时查询。
+  - `env`（`ADR-T1` 轻量三层版本化环境变量）：裸 `env`（或 `env [-i] [-u K] [K=V...]`）流式输出当前进程只读启动快照，`env status` 对比 `/pkg/@env` `Workspace Base`（`base_rev`）与 `Session Overlay` 差异，`env base` 查看已提交基线，`env get/set/unset/commit` 以单调 `revision` CAS 原子读写分支持久基线；
+  - `ifconfig` / `ping` / `dns` / `curl` / `netstat [-a|-i]`：基于 `service-net`（PID 8）40B IPC 控制面 + `0x4060_0000` 2 MiB 共享块数据面的零内核膨胀网络工具集——`ifconfig` 查看或配置 `eth0` 状态、`virtio|simulated` 渠道热切换、IPv4 CIDR、网关、DNS 与 ARP 邻居缓存；`ping [-c] [-W] [-s]` 支持 DNS 解析、ICMPv4 往返 RTT 统计与 `Ctrl-C` 中断；`dns` 支持 RFC 1035 `A`/`CNAME` 查询（含 `@server` 指定）、缓存查看与刷新；`curl [-s] [-i] [-I] [-f] [-m] [-o path]` 支持 HTTP/1.x `GET`/`HEAD`、`Content-Length` 与 `chunked` 解码，既可经 `sos_app::write` 无损接入 4 KiB 流式管道也可零冲突落盘至 VFS；`netstat` 保留精简吞吐单行并在 `-a`/`-i` 下输出完整网卡、协议计数器及 ARP/DNS 表；
+  - `blktest`：块设备共享内存数据面往返自检。
 
 ## 4. 新增命令
 

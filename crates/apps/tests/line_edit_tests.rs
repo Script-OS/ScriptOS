@@ -364,4 +364,26 @@ fn ux2_subcommand_pkg_and_path_tab_completion() {
     ));
     assert_eq!(&line[..len], b"ls /pkg/community/");
     assert_eq!(cur, len);
+
+    // Verify Tab command & subcommand completion for ADR-T1 `env` and network tools.
+    for cmd in [
+        b"env".as_slice(),
+        b"ifconfig",
+        b"ping",
+        b"dns",
+        b"curl",
+        b"netstat",
+    ] {
+        let mut hit: [&[u8]; 4] = [&[]; 4];
+        let n = filter_commands(cmd, &mut hit);
+        assert!(hit[..n].contains(&cmd), "missing command completion for {cmd:?}");
+    }
+    assert_eq!(filter_subcommands(b"env", b"com", &mut out), 1);
+    assert_eq!(out[0], b"commit");
+    assert_eq!(filter_subcommands(b"ifconfig", b"ch", &mut out), 1);
+    assert_eq!(out[0], b"chan");
+    assert_eq!(filter_subcommands(b"dns", b"fl", &mut out), 1);
+    assert_eq!(out[0], b"flush");
+    assert_eq!(filter_subcommands(b"netstat", b"-a", &mut out), 1);
+    assert_eq!(out[0], b"-a");
 }

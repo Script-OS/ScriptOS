@@ -322,6 +322,16 @@ pub fn subcommands_for(cmd: &[u8]) -> &'static [&'static [u8]] {
         b"top" => &[b"-b", b"--batch", b"-n", b"-d", b"--help"],
         b"dmesg" => &[b"-c", b"--clear", b"--help"],
         b"uname" => &[b"-a", b"-s", b"-r", b"-m", b"--help"],
+        b"env" => &[
+            b"status", b"base", b"get", b"set", b"unset", b"commit", b"-i", b"-u", b"--help",
+        ],
+        b"ifconfig" => &[
+            b"status", b"up", b"down", b"inet", b"gw", b"dns", b"chan", b"arp", b"--help",
+        ],
+        b"dns" => &[b"cache", b"flush", b"server", b"--help"],
+        b"netstat" => &[b"-a", b"--all", b"-i", b"--help"],
+        b"ping" => &[b"-c", b"-W", b"-s", b"--help"],
+        b"curl" => &[b"-s", b"-i", b"-I", b"-f", b"-m", b"-o", b"--help"],
         _ => &[],
     }
 }

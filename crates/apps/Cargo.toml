@@ -2,7 +2,7 @@
 name = "apps"
 version = "0.1.0"
 edition = "2021"
-description = "系统命令应用 crate（Task M1/M2/Shell-app/M5/M6/M7/M8/A5/UX-1/UX-2/UX-3/F3）：apps::cmd + 45 命令 app"
+description = "系统命令应用 crate（Task M1/M2/Shell-app/M5/M6/M7/M8/A5/UX-1/UX-2/UX-3/F3/ADR-T1/Net）：apps::cmd + 50 命令 app"
 
 # 依赖：shared/ 公共契约（Message/Error/syscall 编号，D31）与 sos-services
 # 支持库（syscall ecall 封装 / console 打印 / pm 协议常量 / vfs 协议常量 /
@@ -238,4 +238,29 @@ required-features = ["sos-app"]
 [[bin]]
 name = "kill"
 path = "src/bin/kill.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "env"
+path = "src/bin/env.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "ifconfig"
+path = "src/bin/ifconfig.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "ping"
+path = "src/bin/ping.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "dns"
+path = "src/bin/dns.rs"
+required-features = ["sos-app"]
+
+[[bin]]
+name = "curl"
+path = "src/bin/curl.rs"
 required-features = ["sos-app"]
