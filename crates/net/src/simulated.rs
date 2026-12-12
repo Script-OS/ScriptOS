@@ -17,6 +17,7 @@
 //! ≥ 13Kbps，余量 ≥ 4×（违反 → pm PANIC 可见，禁止放宽为「打印两行即可」）。
 
 use crate::channel::{ChannelError, ChannelMetrics, TICKS_PER_SEC};
+use crate::proto::{VirtualPeer, DEFAULT_GUEST_MAC};
 
 /// 每帧最大字节（与 virtio FRAME_BUF_SIZE 对齐；POC 帧 1024B）。
 pub const SIM_FRAME_MAX: usize = 2048;
@@ -26,8 +27,12 @@ pub const SIM_QUEUE_CAP: usize = 8;
 pub const SIM_RATE_BPS: u64 = 384;
 /// 默认每帧最小延迟（ticks；1s @ 10MHz）。
 pub const SIM_MIN_DELAY_TICKS: u64 = TICKS_PER_SEC;
+/// 内置虚拟 L2 网关对端（ARP/ICMP/DNS/TCP-HTTP）模拟往返延迟（2ms @ 10MHz）。
+pub const SIM_PEER_DELAY_TICKS: u64 = TICKS_PER_SEC / 500;
 
-/// 模拟渠道驱动（回环：send 入队 → 截止时间后 recv 原样返回）。
+/// 模拟渠道驱动：
+/// - 原始 L2 帧（如 `0x88B5` `run net`、`0x88B6` Lore 同步及测试帧）：走 `min_delay_ticks` + `rate_bps` Token Bucket 回环；
+/// - 标准 ARP / IPv4 帧（发往虚拟 LAN `10.0.2.2` / `10.0.2.3` / `10.0.2.100`）：由内置零堆 [`VirtualPeer`] 生成真实协议应答帧。
 pub struct SimulatedChannel {
     /// 帧缓冲基址（调用方块内；队列容量 × SIM_FRAME_MAX 字节）。
     bufs: usize,
@@ -37,6 +42,8 @@ pub struct SimulatedChannel {
     lens: [usize; SIM_QUEUE_CAP],
     /// 每槽入队时刻（ticks）。
     enqueued: [u64; SIM_QUEUE_CAP],
+    /// 是否为虚拟 L2 对端生成的协议应答帧（使用 `SIM_PEER_DELAY_TICKS` 往返，不污染慢速回环桶）。
+    peer_fast: [bool; SIM_QUEUE_CAP],
     /// bucket 允许的下一帧可用时刻（帧长成比例推进）。
     next_ready: u64,
     rate_bps: u64,
@@ -44,6 +51,7 @@ pub struct SimulatedChannel {
     /// 注入时间源（rdtime ticks；服务侧 syscall 10）。
     clock: fn() -> u64,
     metrics: ChannelMetrics,
+    peer: VirtualPeer,
 }
 
 impl SimulatedChannel {
@@ -55,12 +63,18 @@ impl SimulatedChannel {
             count: 0,
             lens: [0; SIM_QUEUE_CAP],
             enqueued: [0; SIM_QUEUE_CAP],
+            peer_fast: [false; SIM_QUEUE_CAP],
             next_ready: 0,
             rate_bps: SIM_RATE_BPS,
             min_delay_ticks: SIM_MIN_DELAY_TICKS,
             clock,
             metrics: ChannelMetrics::default(),
+            peer: VirtualPeer::new(),
         }
+    }
+
+    pub const fn mac_address(&self) -> [u8; 6] {
+        DEFAULT_GUEST_MAC
     }
 
     /// 自定义限速/延迟参数（host 测试与服务参数校调用；须在首帧 send 前设定）。
@@ -69,12 +83,35 @@ impl SimulatedChannel {
         self.min_delay_ticks = min_delay_ticks;
     }
 
+    fn enqueue_frame(&mut self, frame: &[u8], now: u64, fast: bool) -> Result<(), ChannelError> {
+        if frame.len() > SIM_FRAME_MAX {
+            return Err(ChannelError::BufferTooSmall);
+        }
+        if self.count >= SIM_QUEUE_CAP {
+            return Err(ChannelError::NotReady);
+        }
+        let slot = (self.head + self.count) % SIM_QUEUE_CAP;
+        let base = self.bufs + slot * SIM_FRAME_MAX;
+        for (i, b) in frame.iter().enumerate() {
+            // SAFETY：bufs 为调用方提供的已映射块内地址（容量 = 队列 × 帧长）。
+            unsafe { core::ptr::write_volatile((base + i) as *mut u8, *b) };
+        }
+        self.lens[slot] = frame.len();
+        self.enqueued[slot] = now;
+        self.peer_fast[slot] = fast;
+        self.count += 1;
+        Ok(())
+    }
+
     /// 队首帧的可用时刻（延迟 + token bucket 合成；队空 → 0）。
     fn front_ready(&self) -> u64 {
         if self.count == 0 {
             return 0;
         }
         let head = self.head;
+        if self.peer_fast[head] {
+            return self.enqueued[head].saturating_add(SIM_PEER_DELAY_TICKS);
+        }
         let base = self.enqueued[head].saturating_add(self.min_delay_ticks);
         if base > self.next_ready {
             base
@@ -93,16 +130,19 @@ impl SimulatedChannel {
             return Err(ChannelError::NotReady);
         }
         let now = (self.clock)();
-        let slot = (self.head + self.count) % SIM_QUEUE_CAP;
-        let base = self.bufs + slot * SIM_FRAME_MAX;
-        // 帧拷贝（volatile 逐字节——调用方块内数据面纪律）
-        for (i, b) in data.iter().enumerate() {
-            // SAFETY：bufs 为调用方提供的已映射块内地址（容量 = 队列 × 帧长）。
-            unsafe { core::ptr::write_volatile((base + i) as *mut u8, *b) };
+        if VirtualPeer::handles_frame(data) {
+            let mut peer = self.peer;
+            let mut push_err = Ok(());
+            peer.process_frame(data, |rep| {
+                if push_err.is_ok() {
+                    push_err = self.enqueue_frame(rep, now, true);
+                }
+            });
+            push_err?;
+            self.peer = peer;
+        } else {
+            self.enqueue_frame(data, now, false)?;
         }
-        self.lens[slot] = data.len();
-        self.enqueued[slot] = now;
-        self.count += 1;
         self.metrics.tx_frames += 1;
         self.metrics.tx_bytes += data.len() as u64;
         if self.metrics.start_ticks == 0 {
@@ -126,16 +166,19 @@ impl SimulatedChannel {
         if len > buf.len() {
             return Err(ChannelError::BufferTooSmall);
         }
+        let is_fast = self.peer_fast[self.head];
         let base = self.bufs + self.head * SIM_FRAME_MAX;
         for i in 0..len {
             // SAFETY：bufs 为调用方块内地址。
             buf[i] = unsafe { core::ptr::read_volatile((base + i) as *const u8) };
         }
-        // 消费 + bucket 推进（帧长成比例——token bucket 限速语义）
+        // 消费 + bucket 推进（仅慢速原始帧推进 token bucket，虚拟 L2 协议应答帧不干扰回环带宽）
         self.head = (self.head + 1) % SIM_QUEUE_CAP;
         self.count -= 1;
-        self.next_ready =
-            ready.saturating_add((len as u64).saturating_mul(TICKS_PER_SEC) / self.rate_bps.max(1));
+        if !is_fast {
+            self.next_ready = ready
+                .saturating_add((len as u64).saturating_mul(TICKS_PER_SEC) / self.rate_bps.max(1));
+        }
         self.metrics.rx_frames += 1;
         self.metrics.rx_bytes += len as u64;
         self.metrics.end_ticks = now;

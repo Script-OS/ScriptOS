@@ -4,7 +4,7 @@
 //! 显式记录每条服务指令的操作码、数据面参数类型、返回类型与所需的 Capability 门禁位。
 
 use crate::blk_protocol::{self, BLK_PID, NAME_BLK};
-use crate::cap_protocol::{self, CAP_FS_READ, CAP_FS_WRITE, CAP_STORE_READ};
+use crate::cap_protocol::{self, CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_STORE_READ};
 use crate::mm_protocol;
 use crate::net_protocol::{self, NAME_NET};
 use crate::pm_protocol::{self, IP_PID, MM_PID, PM_PID};
@@ -385,10 +385,14 @@ pub const BLK_OPS: &[OpcodeSpec] = &[
 ];
 
 pub const NET_OPS: &[OpcodeSpec] = &[
-    OpcodeSpec::new(net_protocol::CMD_SEND, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"send"),
-    OpcodeSpec::new(net_protocol::CMD_RECV, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"recv"),
-    OpcodeSpec::new(net_protocol::CMD_METRICS, ARG_NONE, RET_U64_PAIR, 0, *b"metr"),
-    OpcodeSpec::new(net_protocol::CMD_SWITCH, ARG_SCALAR, RET_STATUS, 0, *b"swch"),
+    OpcodeSpec::new(net_protocol::CMD_SEND, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"send"),
+    OpcodeSpec::new(net_protocol::CMD_RECV, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"recv"),
+    OpcodeSpec::new(net_protocol::CMD_METRICS, ARG_NONE, RET_U64_PAIR, CAP_IPC_USE as u8, *b"metr"),
+    OpcodeSpec::new(net_protocol::CMD_SWITCH, ARG_SCALAR, RET_STATUS, CAP_IPC_USE as u8, *b"swch"),
+    OpcodeSpec::new(net_protocol::CMD_IFCONFIG, ARG_INLINE_U32, RET_U64_PAIR, CAP_IPC_USE as u8, *b"ifcf"),
+    OpcodeSpec::new(net_protocol::CMD_PING, ARG_SCALAR, RET_U64_PAIR, CAP_IPC_USE as u8, *b"ping"),
+    OpcodeSpec::new(net_protocol::CMD_DNS, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"dns "),
+    OpcodeSpec::new(net_protocol::CMD_HTTP, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"http"),
 ];
 
 /// K4 用户态设备驱动静态接口契约描述（纯 `const`，零堆分配）。
@@ -466,6 +470,20 @@ pub const VFS_OPS: &[OpcodeSpec] = &[
         RET_U64_PAIR,
         CAP_FS_WRITE as u8,
         *b"merg",
+    ),
+    OpcodeSpec::new(
+        vfs_protocol::CMD_WS_ENV_LOAD,
+        ARG_BLOCK_REF,
+        RET_U64_PAIR,
+        CAP_FS_READ as u8,
+        *b"envl",
+    ),
+    OpcodeSpec::new(
+        vfs_protocol::CMD_WS_ENV_COMMIT,
+        ARG_BLOCK_REF,
+        RET_U64_PAIR,
+        CAP_FS_WRITE as u8,
+        *b"envc",
     ),
 ];
 
@@ -586,7 +604,7 @@ mod tests {
         );
         let page = decode_query_reply(&qrep).unwrap();
         assert_eq!(page.total_services, 6);
-        assert_eq!(page.total_ops, 6);
+        assert_eq!(page.total_ops, VFS_OPS.len() as u8);
         assert_eq!(page.version, SCHEMA_VERSION);
         assert_eq!(page.returned_ops, 2);
         assert_eq!(page.service_tag, NAME_VFS);

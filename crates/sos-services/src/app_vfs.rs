@@ -432,6 +432,56 @@ impl Client {
         decode_volume_usage_reply(&reply.payload, CMD_VOLUME_USAGE).map_err(|_| ERR_STORE)
     }
 
+    /// ADR-T1：读取当前分支已提交的 Workspace Base 环境（规范 `count: u32 LE | K=V\0...`），返回 `(bytes_len, revision)`。
+    pub fn ws_env_load(&mut self, out: &mut [u8]) -> Result<(usize, u32), u32> {
+        let reply = self.request(CMD_WS_ENV_LOAD, b"/", &[], 0, 0)?;
+        let len = copy_work_data(&reply, out)?;
+        let rev = value64(&reply, 16) as u32;
+        Ok((len, rev))
+    }
+
+    /// ADR-T1：按 `expected_rev` CAS 提交新的规范 Workspace Base 环境至 `/pkg/@env`；
+    /// 成功返回 `Ok((new_rev, var_count))`，版本冲突返回 `Err((ERR_ENV_CONFLICT, actual_rev))`。
+    pub fn ws_env_commit(
+        &mut self,
+        expected_rev: u32,
+        packed: &[u8],
+    ) -> Result<(u32, u32), (u32, u32)> {
+        app_fs::check_path(b"/").map_err(|e| (e, 0))?;
+        if packed.len() < 4 || packed.len() > shared::startup::ENV_SIZE {
+            return Err((ERR_INVALID_ARG, 0));
+        }
+        let slot = self.bind().map_err(|e| (e, 0))?;
+        unsafe {
+            core::ptr::copy_nonoverlapping(b"/".as_ptr(), (app_fs::WORK_VA + PATH_OFF) as *mut u8, 1);
+            core::ptr::copy_nonoverlapping(
+                packed.as_ptr(),
+                (app_fs::WORK_VA + DATA_OFF) as *mut u8,
+                packed.len(),
+            );
+        }
+        let mut msg = Message::new();
+        msg.payload[0] = CMD_WS_ENV_COMMIT;
+        msg.payload[16..20].copy_from_slice(&1u32.to_le_bytes());
+        msg.payload[24..28].copy_from_slice(&(packed.len() as u32).to_le_bytes());
+        msg.payload[28..32].copy_from_slice(&expected_rev.to_le_bytes());
+        let mut send_err = syscall::handle_send(slot, &msg);
+        if send_err == Error::InvalidPid {
+            let _ = syscall::handle_drop(slot);
+            self.slot = None;
+            let (merr, fresh) = syscall::handle_mint(VFS_PID, HANDLE_RIGHT_SEND);
+            check(merr).map_err(|e| (e, 0))?;
+            self.slot = Some(fresh);
+            send_err = syscall::handle_send(fresh, &msg);
+        }
+        check(send_err).map_err(|e| (e, 0))?;
+        let reply = receive(VFS_PID, CMD_WS_ENV_COMMIT).map_err(|e| (e, 0))?;
+        match status(&reply) {
+            0 => Ok((value64(&reply, 8) as u32, value64(&reply, 16) as u32)),
+            err => Err((err, value64(&reply, 16) as u32)),
+        }
+    }
+
     fn fetch(
         &mut self,
         op: u8,

@@ -617,6 +617,10 @@ impl VirtioChannel {
     pub fn metrics(&self) -> ChannelMetrics {
         self.metrics
     }
+
+    pub const fn mac_address(&self) -> [u8; 6] {
+        self.mac
+    }
 }
 
 #[cfg(test)]

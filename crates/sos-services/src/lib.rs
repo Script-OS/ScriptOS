@@ -36,6 +36,7 @@ pub mod service_image;
 pub mod system_image;
 pub mod wasm;
 pub mod wasm_wasi;
+pub mod ws_env;
 #[cfg(target_arch = "riscv64")]
 pub mod app_vfs;
 
@@ -1376,6 +1377,16 @@ pub mod bin_protocol {
     pub const TAG_EDIT: u32 = 0x7469_6465; // "edit"
     /// **Foundation 3**：kill（第 45 槽；"kill"）。
     pub const TAG_KILL: u32 = 0x6C6C_696B; // "kill"
+    /// **ADR-T1**：env（第 46 槽；"env "）。
+    pub const TAG_ENV: u32 = 0x2076_6E65; // "env "
+    /// **Net Tools**：ifconfig（第 47 槽；"ifco"）。
+    pub const TAG_IFCONFIG: u32 = 0x6F63_6669; // "ifco"
+    /// **Net Tools**：ping（第 48 槽；"ping"）。
+    pub const TAG_PING: u32 = 0x676E_6970; // "ping"
+    /// **Net Tools**：dns（第 49 槽；"dns "）。
+    pub const TAG_DNS: u32 = 0x2073_6E64; // "dns "
+    /// **Net Tools**：curl（第 50 槽；"curl"）。
+    pub const TAG_CURL: u32 = 0x6C72_7563; // "curl"
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -1580,6 +1591,26 @@ pub mod bin_protocol {
             tag: TAG_KILL,
             name: "kill",
         },
+        BinApp {
+            tag: TAG_ENV,
+            name: "env",
+        },
+        BinApp {
+            tag: TAG_IFCONFIG,
+            name: "ifconfig",
+        },
+        BinApp {
+            tag: TAG_PING,
+            name: "ping",
+        },
+        BinApp {
+            tag: TAG_DNS,
+            name: "dns",
+        },
+        BinApp {
+            tag: TAG_CURL,
+            name: "curl",
+        },
     ];
 }
 
@@ -1764,6 +1795,33 @@ pub mod net_protocol {
     pub const CMD_SWITCH: u8 = 4;
     /// 命令 5：shutdown（pm → net：走 pm 退出协议）。
     pub const CMD_SHUTDOWN: u8 = 5;
+    /// 命令 6：ifconfig（查询/配置网卡状态、IPv4/掩码/网关/DNS 及 ARP/DNS 缓存）。
+    pub const CMD_IFCONFIG: u8 = 6;
+    /// 命令 7：ping（发送单次 ICMPv4 Echo Request 并阻塞等待 Echo Reply 或超时）。
+    pub const CMD_PING: u8 = 7;
+    /// 命令 8：dns（解析主机名 IPv4 地址：字面量 / 静态表 / 缓存 / UDP:53 RFC 1035 A 查询）。
+    pub const CMD_DNS: u8 = 8;
+    /// 命令 9：http（发起单流 TCP + HTTP/1.x GET/HEAD 请求，响应头与正文写入调用方共享工作块）。
+    pub const CMD_HTTP: u8 = 9;
+
+    /// `CMD_IFCONFIG` 子操作码（编码于 `payload[1]`）。
+    pub const IFCFG_OP_GET: u8 = 0;
+    pub const IFCFG_OP_SET_LINK: u8 = 1;
+    pub const IFCFG_OP_SET_IPV4: u8 = 2;
+    pub const IFCFG_OP_SET_GW: u8 = 3;
+    pub const IFCFG_OP_SET_DNS: u8 = 4;
+    pub const IFCFG_OP_FLUSH_ARP: u8 = 5;
+    pub const IFCFG_OP_FLUSH_DNS: u8 = 6;
+
+    /// `CMD_DNS` 子操作码与解析来源标签。
+    pub const DNS_OP_RESOLVE: u8 = 0;
+    pub const DNS_SRC_LITERAL: u8 = 0;
+    pub const DNS_SRC_CACHE: u8 = 1;
+    pub const DNS_SRC_WIRE: u8 = 2;
+
+    /// `CMD_HTTP` 请求方法（编码于 `payload[1]`）。
+    pub const HTTP_METHOD_GET: u8 = 0;
+    pub const HTTP_METHOD_HEAD: u8 = 1;
     /// 渠道 id：virtio（真实设备 + 宿主 echo helper 往返）。
     pub const CHANNEL_VIRTIO: u32 = 1;
     /// 渠道 id：simulated（内部回环 + token bucket 限速）。
@@ -1869,8 +1927,127 @@ pub mod net_protocol {
     pub const ERR_DEVICE: u32 = 4;
     /// 缓冲不足（帧大于缓冲上限）。
     pub const ERR_BUF_TOO_SMALL: u32 = 5;
-    /// 权限拒绝（非授权发送方请求关机）。
+    /// 权限拒绝（缺少 `CAP_IPC_USE` 或受限包尝试篡改网卡全局配置）。
     pub const ERR_CAP_DENIED: u32 = 6;
+    /// 网卡处于管理关闭态（`eth0 down`）。
+    pub const ERR_NET_DOWN: u32 = 7;
+    /// ARP/ICMP/DNS/TCP 等待超时。
+    pub const ERR_TIMEOUT: u32 = 8;
+    /// 目标网络不可达（无网关或 ARP 解析失败）。
+    pub const ERR_UNREACHABLE: u32 = 9;
+    /// DNS 域名不存在或无 A 记录（`NXDOMAIN` / 空应答）。
+    pub const ERR_DNS_NXDOMAIN: u32 = 10;
+    /// TCP 对端拒绝连接（收到 `RST`）。
+    pub const ERR_CONN_REFUSED: u32 = 11;
+    /// 远端协议响应格式非法（DNS/HTTP 报文畸形）。
+    pub const ERR_PROTOCOL: u32 = 12;
+
+    /// ARP 缓存快照上限（与 `crates/net` 保持一致）。
+    pub const ARP_SNAPSHOT_CAP: usize = 8;
+    /// DNS 缓存快照上限（与 `crates/net` 保持一致）。
+    pub const DNS_SNAPSHOT_CAP: usize = 8;
+    pub const DNS_NAME_SNAPSHOT_MAX: usize = 48;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(C)]
+    pub struct ArpSnapshotEntry {
+        pub ip: [u8; 4],
+        pub mac: [u8; 6],
+        pub valid: u8,
+        pub _pad: u8,
+    }
+
+    impl ArpSnapshotEntry {
+        pub const EMPTY: Self = Self {
+            ip: [0; 4],
+            mac: [0; 6],
+            valid: 0,
+            _pad: 0,
+        };
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(C)]
+    pub struct DnsSnapshotEntry {
+        pub ip: [u8; 4],
+        pub ttl_secs: u32,
+        pub name_len: u8,
+        pub valid: u8,
+        pub _pad: [u8; 2],
+        pub name: [u8; DNS_NAME_SNAPSHOT_MAX],
+    }
+
+    impl DnsSnapshotEntry {
+        pub const EMPTY: Self = Self {
+            ip: [0; 4],
+            ttl_secs: 0,
+            name_len: 0,
+            valid: 0,
+            _pad: [0; 2],
+            name: [0; DNS_NAME_SNAPSHOT_MAX],
+        };
+    }
+
+    /// `CMD_IFCONFIG` (`IFCFG_OP_GET`) 写入调用方共享工作块的完整网卡与微协议栈快照。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(C)]
+    pub struct NetIfSnapshot {
+        pub active_channel: u32,
+        pub link_up: u8,
+        pub prefix_len: u8,
+        pub mac: [u8; 6],
+        pub ipv4: [u8; 4],
+        pub gateway: [u8; 4],
+        pub dns_server: [u8; 4],
+        pub mtu: u16,
+        pub arp_count: u8,
+        pub dns_count: u8,
+        pub rx_frames: u64,
+        pub rx_bytes: u64,
+        pub tx_frames: u64,
+        pub tx_bytes: u64,
+        pub throughput_bps: u64,
+        pub drops: u32,
+        pub arp_hits: u32,
+        pub arp_misses: u32,
+        pub icmp_rx: u32,
+        pub icmp_tx: u32,
+        pub dns_queries: u32,
+        pub tcp_conns: u32,
+        pub _reserved: u32,
+        pub arp_entries: [ArpSnapshotEntry; ARP_SNAPSHOT_CAP],
+        pub dns_entries: [DnsSnapshotEntry; DNS_SNAPSHOT_CAP],
+    }
+
+    impl NetIfSnapshot {
+        pub const EMPTY: Self = Self {
+            active_channel: CHANNEL_VIRTIO,
+            link_up: 1,
+            prefix_len: 24,
+            mac: [0; 6],
+            ipv4: [0; 4],
+            gateway: [0; 4],
+            dns_server: [0; 4],
+            mtu: 1500,
+            arp_count: 0,
+            dns_count: 0,
+            rx_frames: 0,
+            rx_bytes: 0,
+            tx_frames: 0,
+            tx_bytes: 0,
+            throughput_bps: 0,
+            drops: 0,
+            arp_hits: 0,
+            arp_misses: 0,
+            icmp_rx: 0,
+            icmp_tx: 0,
+            dns_queries: 0,
+            tcp_conns: 0,
+            _reserved: 0,
+            arp_entries: [ArpSnapshotEntry::EMPTY; ARP_SNAPSHOT_CAP],
+            dns_entries: [DnsSnapshotEntry::EMPTY; DNS_SNAPSHOT_CAP],
+        };
+    }
 
     #[cfg(test)]
     mod result_tests {
@@ -2104,6 +2281,14 @@ pub mod vfs_protocol {
     pub const CMD_GC_COMPACT: u8 = 35;
     /// 查询 Lore 卷动态容量与双区使用率透传（需 `CAP_FS_READ`）。
     pub const CMD_VOLUME_USAGE: u8 = 36;
+    /// ADR-T1：读取当前分支已提交的 Workspace Base 环境快照（`/pkg/@env` `SENV\x01`；
+    /// 未初始化时返回 `revision = 0` 与默认规范基线字节）。
+    /// 回复：`val0 = bytes_len`, `val1 = revision as u64`，规范字节写入 `DATA_OFF`。
+    pub const CMD_WS_ENV_LOAD: u8 = 37;
+    /// ADR-T1：按 `offset = expected_rev` CAS 原子提交 Workspace Base 环境快照至 `/pkg/@env`
+    /// （仅更新当前分支 `base_root` 中的 `/pkg/@env`，保留 `WorkspaceOverlay` 内未提交用户脏文件）。
+    /// 回复：成功 `val0 = new_rev`, `val1 = var_count`；版本冲突返回 `ERR_ENV_CONFLICT` 且 `val1 = actual_rev`。
+    pub const CMD_WS_ENV_COMMIT: u8 = 38;
 
     pub use super::store_protocol::{
         decode_gc_compact_reply, decode_volume_usage_reply, encode_gc_compact_reply,
@@ -2125,6 +2310,8 @@ pub mod vfs_protocol {
     pub const ERR_NAMETOOLONG: u32 = shared::app_fs::NAME_TOO_LONG;
     /// 只读挂载（FS-FAT `/disk`）。客户端打印名 `EROFS`。
     pub const ERR_ROFS: u32 = 11;
+    /// Workspace Base 环境快照 CAS 版本号不匹配（`val1` 返回当前真实 `revision`）。
+    pub const ERR_ENV_CONFLICT: u32 = 12;
     // ---- 挂载表（静态，D51；动态 mount/unmount = Deferred）----
     /// `/`：lorefs 后端（lore 仓库当前分支 tip）。
     pub const MOUNT_ROOT: &str = "lorefs";
@@ -3131,15 +3318,16 @@ pub mod bump {
 #[cfg(test)]
 mod bin_table_tests {
     use super::bin_protocol::{
-        tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG, TAG_EDIT,
-        TAG_FREE, TAG_KILL, TAG_LORE, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_SORT, TAG_TOP, TAG_TR,
-        TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
+        tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CURL, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG, TAG_DNS,
+        TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_MORE, TAG_MV,
+        TAG_NETSTAT, TAG_PING, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC,
+        TAG_WHICH,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
-    fn bin_table_has_45_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 45);
+    fn bin_table_has_50_unique_entries() {
+        assert_eq!(BIN_APPS.len(), 50);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
         assert_eq!(BIN_APPS[23].name, "mv");
@@ -3182,6 +3370,16 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[43].tag, TAG_EDIT);
         assert_eq!(BIN_APPS[44].name, "kill");
         assert_eq!(BIN_APPS[44].tag, TAG_KILL);
+        assert_eq!(BIN_APPS[45].name, "env");
+        assert_eq!(BIN_APPS[45].tag, TAG_ENV);
+        assert_eq!(BIN_APPS[46].name, "ifconfig");
+        assert_eq!(BIN_APPS[46].tag, TAG_IFCONFIG);
+        assert_eq!(BIN_APPS[47].name, "ping");
+        assert_eq!(BIN_APPS[47].tag, TAG_PING);
+        assert_eq!(BIN_APPS[48].name, "dns");
+        assert_eq!(BIN_APPS[48].tag, TAG_DNS);
+        assert_eq!(BIN_APPS[49].name, "curl");
+        assert_eq!(BIN_APPS[49].tag, TAG_CURL);
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(
                 a.tag,

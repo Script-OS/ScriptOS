@@ -21,6 +21,7 @@
 
 pub mod channel;
 pub mod echo;
+pub mod proto;
 pub mod simulated;
 pub mod virtio;
 

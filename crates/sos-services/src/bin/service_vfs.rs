@@ -128,9 +128,10 @@ use sos_services::vfs_protocol::{
     CMD_RELEASE_PKG_TMP, CMD_RESTORE_TRASH, CMD_RM, CMD_ROLLBACK, CMD_SET_SYNC_CLASS, CMD_SHUTDOWN,
     CMD_SNAPSHOT, CMD_STAT, CMD_SYNC_ADV_BUILD, CMD_SYNC_APPLY_RAW_DELTA, CMD_SYNC_DELTA_FROM_WANT,
     CMD_SYNC_EXPORT_DELTA, CMD_SYNC_IMPORT_DELTA, CMD_SYNC_WANT_BUILD, CMD_TRASH_BRANCH,
-    CMD_VOLUME_USAGE, CMD_WRITE, DATA_OFF,
-    ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
-    ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC,
+    CMD_VOLUME_USAGE, CMD_WRITE, CMD_WS_ENV_COMMIT, CMD_WS_ENV_LOAD, DATA_OFF,
+    ERR_BADPATH, ERR_CAP_DENIED, ERR_ENV_CONFLICT, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR,
+    ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE, ERR_SUCCESS,
+    FS_CONTENT_MAX, GO_MAGIC,
     MOUNT_DISK, MOUNT_ROOT, MOUNT_SHADOW, MOUNT_TMP, MOUNT_TRASH, NAME_VFS, SCRATCH_VA,
     STORE_IO_OFF, STORE_IO_SIZE, VFS_CACHE_VA, WRITE_APPEND,
 };
@@ -1485,7 +1486,7 @@ pub extern "C" fn rust_main() -> ! {
             | CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA
             | CMD_SYNC_IMPORT_DELTA | CMD_DROP_SHADOW | CMD_SYNC_ADV_BUILD
             | CMD_SYNC_WANT_BUILD | CMD_SYNC_DELTA_FROM_WANT | CMD_SYNC_APPLY_RAW_DELTA
-            | CMD_GC_COMPACT | CMD_VOLUME_USAGE => {
+            | CMD_GC_COMPACT | CMD_VOLUME_USAGE | CMD_WS_ENV_LOAD | CMD_WS_ENV_COMMIT => {
                 handle_fs(cmd, &msg, &tmpfs)
             }
             CMD_SHUTDOWN => {
@@ -1595,7 +1596,7 @@ fn wait_exit_approval() -> ! {
             | CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA
             | CMD_SYNC_IMPORT_DELTA | CMD_DROP_SHADOW | CMD_SYNC_ADV_BUILD
             | CMD_SYNC_WANT_BUILD | CMD_SYNC_DELTA_FROM_WANT | CMD_SYNC_APPLY_RAW_DELTA
-            | CMD_GC_COMPACT | CMD_VOLUME_USAGE => {
+            | CMD_GC_COMPACT | CMD_VOLUME_USAGE | CMD_WS_ENV_LOAD | CMD_WS_ENV_COMMIT => {
                 reply(cmd, ERR_STORE, 0, 0)
             }
             CMD_SHUTDOWN => {
@@ -1652,7 +1653,8 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         | CMD_SYNC_ADV_BUILD
         | CMD_SYNC_WANT_BUILD
         | CMD_SYNC_DELTA_FROM_WANT
-        | CMD_VOLUME_USAGE => CAP_FS_READ,
+        | CMD_VOLUME_USAGE
+        | CMD_WS_ENV_LOAD => CAP_FS_READ,
         _ => CAP_FS_WRITE,
     };
     let (cap_err, package_id) = pm_cap_query(requester, needed);
@@ -1729,6 +1731,8 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
                 | CMD_SYNC_APPLY_RAW_DELTA
                 | CMD_GC_COMPACT
                 | CMD_VOLUME_USAGE
+                | CMD_WS_ENV_LOAD
+                | CMD_WS_ENV_COMMIT
         ))
         || path_len > shared::app_fs::PATH_MAX
         || data_len > FS_CONTENT_MAX
@@ -1737,10 +1741,15 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         reply(cmd, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    // FS-2/FS-3 + W2/W5/D2：读取 payload[28..32] 参数。
+    // FS-2/FS-3 + W2/W5/D2 + ADR-T1：读取 payload[28..32] 参数。
     let io_off = if matches!(
         cmd,
-        CMD_READ | CMD_WRITE | CMD_LIST_BRANCHES | CMD_INIT_TEMPLATE | CMD_SET_SYNC_CLASS
+        CMD_READ
+            | CMD_WRITE
+            | CMD_LIST_BRANCHES
+            | CMD_INIT_TEMPLATE
+            | CMD_SET_SYNC_CLASS
+            | CMD_WS_ENV_COMMIT
     ) {
         payload_u32(msg, 28)
     } else {
@@ -1918,6 +1927,14 @@ fn dispatch(
         }
         CMD_VOLUME_USAGE => {
             fs_store_passthrough(CMD_VOLUME_USAGE, STORE_CMD_VOLUME_USAGE);
+            return;
+        }
+        CMD_WS_ENV_LOAD => {
+            fs_ws_env_load(data_off);
+            return;
+        }
+        CMD_WS_ENV_COMMIT => {
+            fs_ws_env_commit(io_off, data_off, data_len);
             return;
         }
         _ => {}
@@ -3367,6 +3384,137 @@ fn fs_store_passthrough(vfs_cmd: u8, store_cmd: u8) {
         payload_u64(&st_reply, 16),
         payload_u64(&st_reply, 24),
     );
+}
+
+/// ADR-T1：Workspace Base 环境元数据在 Lore 树内的受保护宿主路径（被只读 `pkgfs` 挂载遮蔽，普通 `/pkg` 路径不可伪造）。
+const WS_ENV_BACKING_PATH: &str = "/pkg/@env";
+
+fn fs_ws_env_load(data_off: usize) {
+    let st = match ensure_overlay() {
+        Ok(s) => s,
+        Err(e) => {
+            reply(CMD_WS_ENV_LOAD, fs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let store = StoreIpc::new();
+    match st.overlay.read(&store, WS_ENV_BACKING_PATH) {
+        Ok(raw) => match sos_services::ws_env::decode_senv(&raw) {
+            Ok((rev, packed)) => {
+                if data_off > sos_services::store_protocol::MEGAPAGE - packed.len() {
+                    reply(CMD_WS_ENV_LOAD, ERR_INVALID_ARG, 0, 0);
+                    return;
+                }
+                block_write(data_off, packed);
+                reply(CMD_WS_ENV_LOAD, ERR_SUCCESS, packed.len() as u64, rev as u64);
+            }
+            Err(_) => reply(CMD_WS_ENV_LOAD, ERR_STORE, 0, 0),
+        },
+        Err(FsError::NotFound { .. }) => {
+            let mut def = [0u8; 128];
+            let n = sos_services::ws_env::default_base_packed(&mut def).unwrap_or(4);
+            if data_off > sos_services::store_protocol::MEGAPAGE - n {
+                reply(CMD_WS_ENV_LOAD, ERR_INVALID_ARG, 0, 0);
+                return;
+            }
+            block_write(data_off, &def[..n]);
+            reply(CMD_WS_ENV_LOAD, ERR_SUCCESS, n as u64, 0);
+        }
+        Err(e) => reply(CMD_WS_ENV_LOAD, fs_err_code(&e), 0, 0),
+    }
+}
+
+fn fs_ws_env_commit(expected_rev: u32, data_off: usize, data_len: usize) {
+    if !(4..=shared::startup::ENV_SIZE).contains(&data_len)
+        || data_off > sos_services::store_protocol::MEGAPAGE - data_len
+    {
+        reply(CMD_WS_ENV_COMMIT, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut packed = vec![0u8; data_len];
+    block_read(data_off, &mut packed);
+    let Ok(var_count) = sos_services::ws_env::validate_canonical(&packed) else {
+        reply(CMD_WS_ENV_COMMIT, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let st = match ensure_overlay() {
+        Ok(s) => s,
+        Err(e) => {
+            reply(CMD_WS_ENV_COMMIT, fs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    let mut store = StoreIpc::new();
+    let current_rev = match st.overlay.read(&store, WS_ENV_BACKING_PATH) {
+        Ok(raw) => match sos_services::ws_env::decode_senv(&raw) {
+            Ok((rev, _)) => rev,
+            Err(_) => {
+                reply(CMD_WS_ENV_COMMIT, ERR_STORE, 0, 0);
+                return;
+            }
+        },
+        Err(FsError::NotFound { .. }) => 0,
+        Err(e) => {
+            reply(CMD_WS_ENV_COMMIT, fs_err_code(&e), 0, 0);
+            return;
+        }
+    };
+    if current_rev != expected_rev {
+        reply(CMD_WS_ENV_COMMIT, ERR_ENV_CONFLICT, 0, current_rev as u64);
+        return;
+    }
+    let Some(new_rev) = current_rev.checked_add(1) else {
+        reply(CMD_WS_ENV_COMMIT, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let mut senv_buf = vec![0u8; sos_services::ws_env::SENV_HEADER_LEN + data_len];
+    let Ok(senv_len) = sos_services::ws_env::encode_senv(new_rev, &packed, &mut senv_buf) else {
+        reply(CMD_WS_ENV_COMMIT, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let now = syscall::time();
+    let res = if st.overlay.dirty_count() == 0 {
+        (|| -> Result<(), FsError> {
+            match st.overlay.stat_meta("/pkg") {
+                Ok((EntryKind::Dir, _, _)) => {}
+                Err(FsError::NotFound { .. }) => st.overlay.mkdir("/pkg", now)?,
+                Ok(_) => {
+                    return Err(FsError::NotADirectory {
+                        path: String::from("/pkg"),
+                    })
+                }
+                Err(e) => return Err(e),
+            }
+            st.overlay.write(WS_ENV_BACKING_PATH, &senv_buf[..senv_len], now)?;
+            let _ = st.overlay.commit(&mut store)?;
+            Ok(())
+        })()
+    } else {
+        (|| -> Result<(), FsError> {
+            let mut base_ov =
+                WorkspaceOverlay::mount(st.ws_id, &store, st.overlay.base_root())?
+                    .with_tree_cap(FS_CONTENT_MAX);
+            match base_ov.stat_meta("/pkg") {
+                Ok((EntryKind::Dir, _, _)) => {}
+                Err(FsError::NotFound { .. }) => base_ov.mkdir("/pkg", now)?,
+                Ok(_) => {
+                    return Err(FsError::NotADirectory {
+                        path: String::from("/pkg"),
+                    })
+                }
+                Err(e) => return Err(e),
+            }
+            base_ov.write(WS_ENV_BACKING_PATH, &senv_buf[..senv_len], now)?;
+            let _ = base_ov.commit(&mut store)?;
+            let _ = base_ov.merge_overlay(&st.overlay);
+            st.overlay = base_ov;
+            Ok(())
+        })()
+    };
+    match res {
+        Ok(()) => reply(CMD_WS_ENV_COMMIT, ERR_SUCCESS, new_rev as u64, var_count as u64),
+        Err(e) => reply(CMD_WS_ENV_COMMIT, fs_err_code(&e), 0, 0),
+    }
 }
 
 // ---- WorkspaceOverlay 文件写入实现 ----
