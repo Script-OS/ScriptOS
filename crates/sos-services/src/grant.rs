@@ -624,6 +624,39 @@ impl GrantTable {
         }
     }
 
+    /// 查询 `grantor_pid` 对目标 `(req_rights, req_deadline, req_scope)` 可单调派生出的最大子深度（`< parent.max_depth`）。
+    /// 若不存在任何单源基础权限或活跃授权同时覆盖该权限位、作用域与截止时间（或持有深度已归零），返回 `None`。
+    pub fn max_delegable_depth(
+        &mut self,
+        grantor_pid: u16,
+        grantor_base_caps: u32,
+        req_rights: u32,
+        req_deadline: u64,
+        req_scope: &GrantScope,
+        now: u64,
+    ) -> Option<u8> {
+        if req_rights == 0 || (req_rights & !ALL_USER_CAP_MASK) != 0 || req_deadline <= now {
+            return None;
+        }
+        self.sweep_expired_for(grantor_pid, now);
+        if (grantor_base_caps & req_rights) == req_rights {
+            return Some(GRANT_MAX_DEPTH - 1);
+        }
+        self.slots
+            .iter()
+            .filter(|p| {
+                p.is_active()
+                    && p.pid == grantor_pid
+                    && p.deadline > now
+                    && p.max_depth > 0
+                    && (p.rights & req_rights) == req_rights
+                    && req_deadline <= p.deadline
+                    && p.scope.contains_scope(req_scope)
+            })
+            .map(|p| p.max_depth - 1)
+            .max()
+    }
+
     /// 统计指定 `pid` 当前未过期的活跃 `ScopedGrant` 条数。
     pub fn active_count_for(&mut self, pid: u16, now: u64) -> usize {
         self.sweep_expired_for(pid, now);
@@ -1362,5 +1395,36 @@ mod tests {
         };
         encode_list_entry_reply(&mut buf, Error::Success, Some(&info));
         assert_eq!(decode_list_entry_reply(&buf), Ok(info));
+    }
+
+    #[test]
+    fn max_delegable_depth_tracks_inherited_subshell_bounds() {
+        let mut table = GrantTable::new();
+        let data_pfx = GrantScope::path_prefix(b"/data").unwrap();
+        let sub_pfx = GrantScope::path_prefix(b"/data/sub").unwrap();
+        let root_pfx = GrantScope::path_prefix(b"/").unwrap();
+        assert!(table.grant(ScopedGrant {
+            pid: 10,
+            max_depth: 2,
+            rights: CAP_FS_READ,
+            deadline: 500,
+            scope: data_pfx,
+        }));
+        assert_eq!(
+            table.max_delegable_depth(10, CAP_IPC_USE, CAP_FS_READ, 400, &sub_pfx, 100),
+            Some(1)
+        );
+        assert_eq!(
+            table.max_delegable_depth(10, CAP_IPC_USE, CAP_FS_READ | CAP_FS_WRITE, 400, &sub_pfx, 100),
+            None
+        );
+        assert_eq!(
+            table.max_delegable_depth(10, CAP_IPC_USE, CAP_FS_READ, 400, &root_pfx, 100),
+            None
+        );
+        assert_eq!(
+            table.max_delegable_depth(10, CAP_IPC_USE, CAP_FS_READ, 600, &sub_pfx, 100),
+            None
+        );
     }
 }

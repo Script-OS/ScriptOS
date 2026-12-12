@@ -29,7 +29,9 @@ use shared::{
     WEIGHT_PROC_FG,
 };
 use sos_services::action_view::{
-    decode_action_query_reply, encode_action_query_by_name, ActionEntry, ActionTarget,
+    decode_action_mutation, decode_action_query_reply, encode_action_mutation,
+    encode_action_query_by_name, ActionEntry, ActionMutation, ActionTarget, ActionView,
+    MAX_ACTIONS,
 };
 use sos_services::asm_protocol::{CMD_ACTIVE_PACKAGES, CMD_BOOT_GRAPH};
 use sos_services::bin_protocol::{
@@ -48,11 +50,12 @@ use sos_services::cap_policy::{
     BP_FLAG_HAS_PACKAGES, BP_FLAG_HAS_USER_CAPS, MAX_WORKSPACES, POLICY_WIRE_MAX,
 };
 use sos_services::cap_protocol::{
-    CAP_FS_READ, CAP_FS_WRITE, CAP_QUERY_PACKAGE_OFF, CAP_SAFE_ACCESS, CAP_TARGET_CALLER_SHELL,
-    CAP_TARGET_USER, CMD_CAP_GRANT, CMD_CAP_GRANT_SCOPED, CMD_CAP_LIST_GRANTS, CMD_CAP_QUERY,
-    CMD_CAP_QUERY_SCOPED, CMD_CAP_REVOKE, CMD_CAP_REVOKE_SCOPED, CMD_CAP_TEMPLATE, CMD_PKG_SAFE,
-    CMD_SYSTEM_POLICY, CMD_SYSTEM_REQUEST, CMD_SYSTEM_TICKET, PKG_SAFE_GRANT, PKG_SAFE_NAME_MAX,
-    PKG_SAFE_REVOKE, SYS_OP_SET_EXPERIMENTAL, SYS_OP_SET_MAX_SAFE_TTL, SYS_OP_SET_USER_CAPS,
+    CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_QUERY_PACKAGE_OFF, CAP_SAFE_ACCESS,
+    CAP_TARGET_CALLER_SHELL, CAP_TARGET_USER, CMD_CAP_GRANT, CMD_CAP_GRANT_SCOPED,
+    CMD_CAP_LIST_GRANTS, CMD_CAP_QUERY, CMD_CAP_QUERY_SCOPED, CMD_CAP_REVOKE,
+    CMD_CAP_REVOKE_SCOPED, CMD_CAP_TEMPLATE, CMD_PKG_SAFE, CMD_SYSTEM_POLICY, CMD_SYSTEM_REQUEST,
+    CMD_SYSTEM_TICKET, PKG_SAFE_GRANT, PKG_SAFE_NAME_MAX, PKG_SAFE_REVOKE,
+    SYS_OP_SET_EXPERIMENTAL, SYS_OP_SET_MAX_SAFE_TTL, SYS_OP_SET_USER_CAPS,
     SYS_OP_SET_WS_QUOTA, TMPL_OP_APPLY, TMPL_OP_GET, TMPL_OP_REGISTER, USER_ID,
 };
 use sos_services::grant::{
@@ -97,16 +100,17 @@ use sos_services::pm_protocol::{
     encode_dev_list_entry_reply, encode_dev_list_summary_reply, encode_job_info_reply,
     encode_proc_maps_reply, encode_proc_stats_reply, JobInfo, ProcMapInfo, ProcStats,
     BLUEPRINT_OP_CLEAR, BLUEPRINT_OP_STAGE, BLUEPRINT_OP_STATUS, CMD_BLUEPRINT, CMD_CHECK_HANDLE,
-    CMD_DEV_LIST, CMD_EXEC_BG, CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS, CMD_PIPE_GO,
-    CMD_PIPE_STAGE, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_SHELL_INIT, CMD_SUPERVISE_FAULT,
-    CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB, CMD_WS_OP, DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID,
-    JOB_NAME_MAX, JOB_STATE_DONE, JOB_STATE_RUNNING, KILL_TARGET_JOB, KILL_TARGET_PID,
-    LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MAX_JOBS,
-    MAX_SHELL_SESSIONS, MM_PID, PM_PID, SHELL_INIT_FLAG_FIRST_BOOT, SHELL_INIT_FLAG_TOP_LEVEL,
+    CMD_DEV_LIST, CMD_EXEC_BG, CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS, CMD_MIRROR_ACTION,
+    CMD_PIPE_GO, CMD_PIPE_STAGE, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_SHELL_INIT,
+    CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB, CMD_WS_OP, DEV_LIST_OP_ENTRY,
+    DEV_LIST_OP_SUMMARY, IP_PID, JOB_NAME_MAX, JOB_STATE_DONE, JOB_STATE_RUNNING, KILL_TARGET_JOB,
+    KILL_TARGET_PID, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK,
+    MAX_JOBS, MAX_SHELL_SESSIONS, MM_PID, PM_PID, SHELL_INIT_FLAG_FIRST_BOOT,
+    SHELL_INIT_FLAG_TOP_LEVEL,
 };
 use sos_services::protocol::{CMD_CREATE, CMD_EXIT_REQUEST};
 use sos_services::reg_protocol::{
-    CMD_ACTION_QUERY, CMD_DEREG_PROC, CMD_LOOKUP, CMD_REGISTER, CMD_REG_OP,
+    CMD_ACTION_QUERY, CMD_ACTION_SET, CMD_DEREG_PROC, CMD_LOOKUP, CMD_REGISTER, CMD_REG_OP,
     CMD_SET_EXPERIMENTAL, CMD_SHUTDOWN as CMD_REG_SHUTDOWN, CMD_VALIDATE_GRAPH, NAME_MM, NAME_PM,
 };
 use sos_services::schema::{
@@ -190,6 +194,11 @@ static POLICY: PolicyCell = PolicyCell(UnsafeCell::new(SystemGate::new()));
 
 struct TmplCell(UnsafeCell<TemplateTable>);
 unsafe impl Sync for TmplCell {}
+
+struct MirroredActionsCell(UnsafeCell<ActionView>);
+unsafe impl Sync for MirroredActionsCell {}
+static MIRRORED_ACTIONS: MirroredActionsCell =
+    MirroredActionsCell(UnsafeCell::new(ActionView::new()));
 static TEMPLATES: TmplCell = TmplCell(UnsafeCell::new(TemplateTable::new()));
 
 struct RespawnCell(UnsafeCell<[u32; MAX_PROCS]>);
@@ -579,6 +588,48 @@ fn resolve_caller_shell_pid(sender: usize) -> usize {
     }
 }
 
+/// 判断发起者是否归属于顶层登录会话（`SESSIONS[0]`，`is_top_level == true`）且非受限包进程。
+/// 嵌套子 Shell（`SESSIONS[1..3]`）及其派生的 `/bin/caps`、`/bin/ws` 等命令严格返回 `false`，
+/// 从根源阻断子会话绕过 `GrantTable` 单调继承边界自提权或篡改系统级策略。
+fn caller_in_top_level_session(sender: usize) -> bool {
+    process_package(sender).is_none()
+        && owner_session_idx(sender)
+            .is_some_and(|si| unsafe { (&*SESSIONS.0.get())[si].is_top_level })
+}
+
+/// 判断发起者是否有权管理目标进程 `target`（顶层会话可管理任意用户进程；嵌套子会话仅限自身会话及名下子作业）。
+fn caller_can_manage_target(sender: usize, target: usize) -> bool {
+    if caller_in_top_level_session(sender) {
+        return true;
+    }
+    let Some(caller_si) = owner_session_idx(sender) else {
+        return false;
+    };
+    if owner_session_idx(target) == Some(caller_si) {
+        return true;
+    }
+    let caller_shell = unsafe { (&*SESSIONS.0.get())[caller_si].pid };
+    unsafe {
+        (&*JOBS.0.get())
+            .iter()
+            .any(|j| j.used && j.owner_shell_pid == caller_shell && j.pid == target)
+    }
+}
+
+/// 封存 `/bin/*` 系统工具存放在只读启动 `system_image` 中，作为 OS 控制面按 `CAP_IPC_USE`（对 `pm  `）门控派生；
+/// 同时对活跃 `ShellSession` 始终保留 `/bin/caps` 与 `/bin/shutdown` 紧急恢复/关机能力，杜绝 `minimal` 模板锁死会话或迫使 Shell 自提权。
+fn check_sealed_bin_exec_cap(sender: usize, tag: u32) -> Error {
+    if matches!(tag, TAG_CAPS | TAG_SHUTDOWN) && is_shell_session(sender) {
+        return Error::Success;
+    }
+    cap_query_scoped_impl(
+        sender,
+        CAP_IPC_USE,
+        &QueryScope::ServiceTag(NAME_PM.to_le_bytes()),
+    )
+    .0
+}
+
 struct MsgCell(UnsafeCell<Message>);
 unsafe impl Sync for MsgCell {}
 static REPLY: MsgCell = MsgCell(UnsafeCell::new(Message::new()));
@@ -710,6 +761,7 @@ pub extern "C" fn rust_main() -> ! {
             CMD_NET_DEMO => handle_net_demo(sender),
             CMD_WS_OP => handle_ws_op(sender, &msg),
             CMD_BLUEPRINT => handle_blueprint(sender, &msg),
+            CMD_MIRROR_ACTION => handle_mirror_action(sender, &msg),
             CMD_CHECK_HANDLE => handle_check_handle(sender),
             other => {
                 klog("[service-pm] unknown command ");
@@ -1131,11 +1183,48 @@ fn restore_cordis_graph_in_ip() {
         } else {
             catalog.initial_selection_for_ws(syscall::my_ws_id())
         };
+        unsafe {
+            (&mut *MIRRORED_ACTIONS.0.get()).retain_active_packages(sel);
+        }
         let mut greq = Message::new();
         greq.payload[0] = CMD_BOOT_GRAPH;
         greq.payload[8..16].copy_from_slice(&sel.to_u64().to_le_bytes());
         if syscall::ipc_send(IP_PID, &greq) == Error::Success {
             let _ = j_wait_msg(|m| m.sender as usize == IP_PID && m.payload[0] == CMD_BOOT_GRAPH);
+        }
+    }
+}
+
+fn replay_mirrored_actions_to_ip() {
+    let mut snapshot = [None; MAX_ACTIONS];
+    let mut count = 0usize;
+    unsafe {
+        let view = &*MIRRORED_ACTIONS.0.get();
+        while let Some(entry) = view.nth(count) {
+            if count >= MAX_ACTIONS {
+                break;
+            }
+            snapshot[count] = Some(entry);
+            count += 1;
+        }
+    }
+    for entry in snapshot[..count].iter().flatten() {
+        let mutation = match entry.target {
+            ActionTarget::TypedRpc { iface, op } => ActionMutation::BindRpc {
+                name: entry.name,
+                iface,
+                op,
+            },
+            ActionTarget::Package { slot, realm } => ActionMutation::BindPkg {
+                name: entry.name,
+                slot,
+                realm,
+            },
+        };
+        let mut req = Message::new();
+        encode_action_mutation(&mut req.payload, CMD_ACTION_SET, &mutation);
+        if syscall::ipc_send(IP_PID, &req) == Error::Success {
+            let _ = j_wait_msg(|m| m.sender as usize == IP_PID && m.payload[0] == CMD_ACTION_SET);
         }
     }
 }
@@ -1150,6 +1239,25 @@ fn reseed_ip_after_respawn() {
     pm_seed_schema(NAME_VFS, VFS_PID, VFS_OPS, true);
     pm_seed_schema(NAME_NET, NET_PID, NET_OPS, true);
     restore_cordis_graph_in_ip();
+    replay_mirrored_actions_to_ip();
+}
+
+fn handle_mirror_action(sender: usize, msg: &Message) {
+    let mut rep = Message::new();
+    rep.payload[0] = CMD_MIRROR_ACTION;
+    let status = if sender != ASM_PID {
+        obs_cap_check(sender, true);
+        Error::CapDenied
+    } else {
+        match decode_action_mutation(&msg.payload, CMD_MIRROR_ACTION)
+            .and_then(|m| unsafe { (&mut *MIRRORED_ACTIONS.0.get()).apply_mutation(m) })
+        {
+            Ok(_) => Error::Success,
+            Err(err) => err,
+        }
+    };
+    rep.payload[4..8].copy_from_slice(&(status as u32).to_le_bytes());
+    let _ = syscall::ipc_send(sender, &rep);
 }
 
 /// 清零共享 DMA 块前先复位 VirtIO legacy MMIO 设备、确认残留中断线并解绑 QueuePFN，杜绝宿主设备悬空游标越界读零描述符。
@@ -1283,7 +1391,9 @@ fn respawn_supervised_service(dying: usize, svc_name: &'static str, cause: u32) 
 fn handle_supervise_fault(sender: usize, msg: &Message) {
     let mut rep = Message::new();
     rep.payload[0] = CMD_SUPERVISE_FAULT;
-    if !is_shell_session(sender) && !is_caps_command(sender) {
+    if (!is_shell_session(sender) && !is_caps_command(sender))
+        || !caller_in_top_level_session(sender)
+    {
         obs_cap_check(sender, true);
         rep.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
         let _ = syscall::ipc_send(sender, &rep);
@@ -2504,12 +2614,11 @@ fn cap_query_scoped_impl(target: usize, cap: u32, scope: &QueryScope) -> (Error,
             }
             if let QueryScope::PathSample { len, bytes } = scope {
                 let sample = &bytes[..(*len as usize).min(GRANT_SAMPLE_MAX)];
-                if cap == CAP_FS_READ
-                    && (path_within_prefix(b"/app", sample) || path_within_prefix(b"/deps", sample))
-                {
-                    return (Error::Success, 0, 0);
-                }
-                if path_within_prefix(b"/mnt", sample) {
+                if path_within_prefix(b"/app", sample) || path_within_prefix(b"/deps", sample) {
+                    if cap == CAP_FS_READ {
+                        return (Error::Success, 0, 0);
+                    }
+                } else if path_within_prefix(b"/mnt", sample) {
                     if (package.caps & cap) != cap {
                         return (Error::CapDenied, 0, 0);
                     }
@@ -2522,6 +2631,12 @@ fn cap_query_scoped_impl(target: usize, cap: u32, scope: &QueryScope) -> (Error,
                             now,
                         )
                     };
+                } else if !path_within_prefix(b"/data", sample)
+                    && !path_within_prefix(b"/safe", sample)
+                    && !path_within_prefix(b"/tmp", sample)
+                {
+                    // ADR-T2：受限包进程对 7 根之外的路径（`/`、`/pkg`、`/bin`、`/trash`、`/shadow` 及根文件）零可见。
+                    return (Error::CapDenied, 0, 0);
                 }
             }
         }
@@ -3025,13 +3140,17 @@ fn query_running_selection() -> ActiveSelection {
 fn handle_blueprint(sender: usize, msg: &Message) {
     let mut rep = Message::new();
     rep.payload[0] = CMD_BLUEPRINT;
-    if (!is_ws_command(sender) && !is_shell_session(sender)) || process_package(sender).is_some() {
+    let op = msg.payload[1];
+    if (!is_ws_command(sender) && !is_shell_session(sender))
+        || process_package(sender).is_some()
+        || (matches!(op, BLUEPRINT_OP_CLEAR | BLUEPRINT_OP_STAGE)
+            && !caller_in_top_level_session(sender))
+    {
         obs_cap_check(sender, true);
         rep.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
         let _ = syscall::ipc_send(sender, &rep);
         return;
     }
-    let op = msg.payload[1];
     match op {
         BLUEPRINT_OP_CLEAR => {
             let err = store_save_blueprint_bytes(&[]).err().unwrap_or(Error::Success);
@@ -3339,7 +3458,7 @@ fn handle_pkg_safe(msg: &Message) {
     let name_len = raw[2] as usize;
     let ttl_ms = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
     let max_ttl = unsafe { (&*POLICY.0.get()).policy.max_safe_ttl_ms };
-    let status = if !is_caps_command(sender) {
+    let status = if !is_caps_command(sender) || !caller_in_top_level_session(sender) {
         Error::CapDenied
     } else if !matches!(op, PKG_SAFE_GRANT | PKG_SAFE_REVOKE) {
         Error::InvalidArg
@@ -3389,7 +3508,8 @@ fn handle_cap_grant(msg: &Message) {
     let target = target_raw as usize;
     let cap = payload_u32(msg, 12);
     let deadline = payload_u64(msg, 16);
-    let manages_caps = is_shell_session(sender) || is_caps_command(sender);
+    let manages_caps =
+        (is_shell_session(sender) || is_caps_command(sender)) && caller_in_top_level_session(sender);
     let status = if !manages_caps
         || target_raw == CAP_TARGET_USER as u64
         || target_raw <= NET_PID as u64
@@ -3434,7 +3554,15 @@ fn handle_cap_revoke(msg: &Message) {
         target_in
     };
     let cap = payload_u32(msg, 12);
-    let status = if is_shell_session(sender) || is_caps_command(sender) {
+    let can_revoke = (is_shell_session(sender) || is_caps_command(sender))
+        && if target == CAP_TARGET_USER {
+            caller_in_top_level_session(sender)
+        } else {
+            target > NET_PID as u32
+                && (target as usize) < MAX_PROCS
+                && caller_can_manage_target(sender, target as usize)
+        };
+    let status = if can_revoke {
         cap_revoke_impl(target, cap);
         Error::Success
     } else {
@@ -3510,11 +3638,45 @@ fn handle_cap_grant_scoped(sender: usize, msg: &Message) {
                                 Ok(()) => Error::Success,
                                 Err(e) => e,
                             }
-                        } else if is_shell_session(sender) || is_caps_command(sender) {
+                        } else if (is_shell_session(sender) || is_caps_command(sender))
+                            && caller_in_top_level_session(sender)
+                        {
                             if unsafe { (*GRANTS.0.get()).grant(entry) } {
                                 Error::Success
                             } else {
                                 Error::NoFreeSlot
+                            }
+                        } else if (is_shell_session(sender) || is_caps_command(sender))
+                            && caller_can_manage_target(sender, target)
+                        {
+                            // ADR-T5：嵌套子会话严禁绕过父授权凭空签发能力，强制走 `delegate_narrowed` 单调收窄校验。
+                            let grantor = resolve_caller_shell_pid(sender);
+                            let grantor_base = base_unscoped_caps_of(grantor);
+                            let mut narrowed = entry;
+                            if req.max_depth == GRANT_MAX_DEPTH {
+                                if let Some(avail) = unsafe {
+                                    (*GRANTS.0.get()).max_delegable_depth(
+                                        grantor as u16,
+                                        grantor_base,
+                                        narrowed.rights,
+                                        narrowed.deadline,
+                                        &narrowed.scope,
+                                        now,
+                                    )
+                                } {
+                                    narrowed.max_depth = narrowed.max_depth.min(avail);
+                                }
+                            }
+                            match unsafe {
+                                (*GRANTS.0.get()).delegate_narrowed(
+                                    grantor as u16,
+                                    grantor_base,
+                                    narrowed,
+                                    now,
+                                )
+                            } {
+                                Ok(()) => Error::Success,
+                                Err(e) => e,
                             }
                         } else {
                             Error::CapDenied
@@ -3546,8 +3708,9 @@ fn handle_cap_revoke_scoped(sender: usize, msg: &Message) {
             } else {
                 target_in as usize
             };
-            let authorized =
-                is_shell_session(sender) || is_caps_command(sender) || sender == target;
+            let authorized = (sender == target)
+                || ((is_shell_session(sender) || is_caps_command(sender))
+                    && caller_can_manage_target(sender, target));
             if !authorized
                 || target_in == TARGET_USER_U16
                 || target <= NET_PID
@@ -3702,25 +3865,30 @@ fn handle_cap_template(sender: usize, msg: &Message) {
         }
         TMPL_OP_REGISTER => {
             reply.payload[0] = CMD_CAP_TEMPLATE;
-            let status = match decode_tmpl_register_req(&raw) {
-                Some(tmpl) => {
-                    let max_ttl = unsafe { (&*POLICY.0.get()).policy.max_safe_ttl_ms };
-                    match unsafe { (*TEMPLATES.0.get()).register(tmpl, max_ttl) } {
-                        Ok(()) => {
-                            save_persisted_policy();
-                            audit_str("[service-pm][audit] template register ");
-                            audit_bytes(tmpl.name_bytes());
-                            audit_str(" caps=");
-                            audit_hex8(tmpl.caps as usize);
-                            audit_str(" ttl_ms=");
-                            audit_dec(tmpl.ttl_ms as usize);
-                            audit_str("\n");
-                            Error::Success
+            let status = if !caller_in_top_level_session(sender) {
+                obs_cap_check(sender, true);
+                Error::CapDenied
+            } else {
+                match decode_tmpl_register_req(&raw) {
+                    Some(tmpl) => {
+                        let max_ttl = unsafe { (&*POLICY.0.get()).policy.max_safe_ttl_ms };
+                        match unsafe { (*TEMPLATES.0.get()).register(tmpl, max_ttl) } {
+                            Ok(()) => {
+                                save_persisted_policy();
+                                audit_str("[service-pm][audit] template register ");
+                                audit_bytes(tmpl.name_bytes());
+                                audit_str(" caps=");
+                                audit_hex8(tmpl.caps as usize);
+                                audit_str(" ttl_ms=");
+                                audit_dec(tmpl.ttl_ms as usize);
+                                audit_str("\n");
+                                Error::Success
+                            }
+                            Err(e) => e.to_error(),
                         }
-                        Err(e) => e.to_error(),
                     }
+                    None => Error::InvalidArg,
                 }
-                None => Error::InvalidArg,
             };
             reply.payload[4..8].copy_from_slice(&(status as u32).to_le_bytes());
         }
@@ -3734,8 +3902,14 @@ fn handle_cap_template(sender: usize, msg: &Message) {
                         } else {
                             target_pid_in
                         };
-                        let (st, ec, dl) =
-                            apply_template_to_pid(target_pid, &name_buf[..name_len as usize]);
+                        let (st, ec, dl) = apply_template_to_pid(
+                            sender,
+                            target_pid,
+                            &name_buf[..name_len as usize],
+                        );
+                        if st == Error::CapDenied {
+                            obs_cap_check(sender, true);
+                        }
                         (st, ec, dl, target_pid)
                     }
                     None => (Error::InvalidArg, 0, 0, 0),
@@ -3753,7 +3927,7 @@ fn handle_cap_template(sender: usize, msg: &Message) {
     let _ = syscall::ipc_send(sender, &reply);
 }
 
-fn apply_template_to_pid(target_pid: u32, name: &[u8]) -> (Error, u32, u64) {
+fn apply_template_to_pid(sender: usize, target_pid: u32, name: &[u8]) -> (Error, u32, u64) {
     if target_pid == CAP_TARGET_USER {
         return (Error::InvalidArg, 0, 0);
     }
@@ -3781,6 +3955,40 @@ fn apply_template_to_pid(target_pid: u32, name: &[u8]) -> (Error, u32, u64) {
     }
 
     let dynamic_bits = CAP_FS_READ | CAP_FS_WRITE | CAP_SAFE_ACCESS;
+
+    if !caller_in_top_level_session(sender) {
+        // ADR-T5：嵌套子会话仅允许对自身执行严格单调降权模板（不得新增任何当前未持有的全局权限位，亦不得抬升继承深度或签发 SAFE 租约）。
+        if target != resolve_caller_shell_pid(sender) || (tmpl.caps & CAP_SAFE_ACCESS) != 0 {
+            return (Error::CapDenied, 0, 0);
+        }
+        let mut held_unscoped = base_unscoped_caps_of(target) & BASE_CAP_MASK;
+        for bit in [CAP_FS_READ, CAP_FS_WRITE] {
+            if cap_query_scoped_impl(target, bit, &QueryScope::Any).0 == Error::Success {
+                held_unscoped |= bit;
+            }
+        }
+        let desired =
+            (tmpl.caps & (policy.user_caps & BASE_CAP_MASK)) | (tmpl.caps & dynamic_bits);
+        if (desired & !held_unscoped) != 0 {
+            return (Error::CapDenied, 0, 0);
+        }
+        let base_caps = held_unscoped & desired & BASE_CAP_MASK;
+        unsafe { (*SNAPSHOTS.0.get()).slots[target].caps = base_caps };
+        let to_revoke = dynamic_bits & !desired;
+        if to_revoke != 0 {
+            cap_revoke_impl(target_pid, to_revoke);
+        }
+        let effective_caps = base_caps | (desired & dynamic_bits);
+        audit_str("[service-pm][audit] template apply ");
+        audit_bytes(tmpl.name_bytes());
+        audit_str(" -> pid ");
+        audit_dec(target);
+        audit_str(" caps=");
+        audit_hex8(effective_caps as usize);
+        audit_str("\n");
+        return (Error::Success, effective_caps, 0);
+    }
+
     let needed_new = [CAP_FS_READ, CAP_FS_WRITE, CAP_SAFE_ACCESS]
         .into_iter()
         .filter(|&bit| (tmpl.caps & bit) != 0)
@@ -3848,7 +4056,7 @@ fn handle_system_ticket(sender: usize, msg: &Message) {
     reply.payload[0] = CMD_SYSTEM_TICKET;
     reply.payload[24..28].copy_from_slice(&sys_op.to_le_bytes());
 
-    if !is_caps_command(sender) {
+    if !is_caps_command(sender) || !caller_in_top_level_session(sender) {
         obs_cap_check(sender, true);
         audit_str("[service-pm][audit] system_ticket denied sender=");
         audit_dec(sender);
@@ -3890,7 +4098,7 @@ fn handle_system_request(msg: &Message) {
     let arg1 = payload_u64(msg, 16);
     let arg2 = payload_u64(msg, 24);
 
-    if !is_caps_command(sender) {
+    if !is_caps_command(sender) || !caller_in_top_level_session(sender) {
         obs_cap_check(sender, true);
         audit_str("[service-pm][audit] system_request denied sender=");
         audit_dec(sender);
@@ -4350,8 +4558,7 @@ fn load_elf_image_for(
     path: &str,
 ) -> Result<(u32, usize, &'static [u8], Option<AppPackage>), Error> {
     if let Some(entry) = sealed_bin_app(path.as_bytes()) {
-        let (access, _, _) =
-            cap_query_scoped_impl(sender, CAP_FS_READ, &QueryScope::path_from_raw(path.as_bytes()));
+        let access = check_sealed_bin_exec_cap(sender, entry.tag);
         if access != Error::Success {
             return Err(access);
         }
@@ -4647,13 +4854,18 @@ fn handle_kill_job(sender: usize, msg: &Message) {
     let target_pid = match kind {
         KILL_TARGET_PID => target_id as usize,
         KILL_TARGET_JOB => {
+            let is_top = caller_in_top_level_session(sender);
             let found = unsafe {
                 let jobs = &*JOBS.0.get();
                 jobs.iter()
                     .find(|j| {
                         j.used && j.owner_shell_pid == caller_shell && j.job_id as u32 == target_id
                     })
-                    .or_else(|| jobs.iter().find(|j| j.used && j.job_id as u32 == target_id))
+                    .or_else(|| {
+                        is_top.then(|| {
+                            jobs.iter().find(|j| j.used && j.job_id as u32 == target_id)
+                        })?
+                    })
                     .copied()
             };
             let Some(job) = found else {
@@ -4683,6 +4895,11 @@ fn handle_kill_job(sender: usize, msg: &Message) {
     }
     if target_pid == sender || target_pid == caller_shell {
         send_kill_job_reply(sender, Error::InvalidArg, 0);
+        return;
+    }
+    if !caller_can_manage_target(sender, target_pid) {
+        obs_cap_check(sender, true);
+        send_kill_job_reply(sender, Error::CapDenied, 0);
         return;
     }
     if syscall::proc_attention(target_pid, 0).0 != Error::Success {
@@ -5813,10 +6030,9 @@ fn launch_path(
     };
     let sess_va = shell_sess_pm_va(si);
     let exec_va = shell_sess_exec_va(si);
-    // 封存 `/bin/*` 4KiB PIE 直接零拷贝读取共享只读 `system_image`（仍严格执行 `CAP_FS_READ` 校验，零 2MiB 临时块开销）。
+    // 封存 `/bin/*` 4KiB PIE 直接零拷贝读取共享只读 `system_image`（按 OS 控制面 `CAP_IPC_USE` 校验，零 2MiB 临时块开销）。
     if let Some(entry) = sealed_bin_app(path.as_bytes()) {
-        let (access, _, _) =
-            cap_query_scoped_impl(sender, CAP_FS_READ, &QueryScope::path_from_raw(path.as_bytes()));
+        let access = check_sealed_bin_exec_cap(sender, entry.tag);
         if access != Error::Success {
             if wrapper_w != 0 {
                 let (hpa, _) = take_or_alloc_w_block(si, wrapper_w, exec_va);

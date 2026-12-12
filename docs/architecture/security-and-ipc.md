@@ -15,8 +15,8 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
 应用与普通服务的敏感资源权限由 `service-pm` 集中维护，模型扁平直接：
 
 - **快照继承与槽位清扫**：新进程创建时继承当前 Workspace 策略中的用户基准权限快照（默认 `CAP_STORE_READ | CAP_IPC_USE`，且永久基准严禁包含 `CAP_SAFE_ACCESS`）；进程退出或故障崩溃时立即清扫该 PID 名下的全部动态授权，杜绝槽位复用残留。
-- **会话期文件权限与时限 `/safe` 租约**：`CAP_FS_READ` 与 `CAP_FS_WRITE` 在交互会话期保持有效（`u64::MAX`，仅在显式 `CMD_CAP_REVOKE` 或应用窄模板如 `readonly`/`minimal` 时收回）；而 `/safe` 专属门禁 `CAP_SAFE_ACCESS` 始终绑定单调时钟截止期（10 MHz `rdtime` ticks），所有 `/safe` 授权（含 `grant-safe`、`grant-pkg-safe` 与模板应用）均严格受当前 `max_safe_ttl_ms`（默认 `60_000 ms`，硬上限 `300_000 ms`）约束。`service-store` 与 `service-vfs` 作为策略执行点（PEP）在访问入口向 `service-pm` 校验：未授权返回 `Error::CapDenied`，超时返回 `Error::CapExpired`。
-- **声明式 `CAP` 权限集模板（`sos_services::cap_policy`）**：`service-pm` 维护 3 项不可变内建模板（`minimal` / `readonly` / `standard`）与最多 9 项运行期由 VFS `.cap` 文件导入的自定义模板（`CMD_CAP_TEMPLATE`，`caps template list|load|apply`），并在注册变更时随系统策略一并持久化到 Lore 卷（`POLICY = 6`），冷重启后自动恢复。任何含 `safe_access` 的模板必须声明 `[1_000, max_safe_ttl_ms]` 时限（`ttl_ms = 0` 恒拒），模板仅可作用于非系统、非 `/pkg` 用户进程（不可扩宽包清单上限，亦不提升任何 `kernel_caps`）。
+- **会话期文件权限、零静默自提权与时限 `/safe` 租约**：`CAP_FS_READ` 与 `CAP_FS_WRITE` 在交互会话期保持有效（`u64::MAX`，仅在显式 `CMD_CAP_REVOKE` 或应用窄模板如 `readonly`/`minimal` 时收回，绝不存在任何 Shell 静默重授后门）；封存 `/bin/*` PIE（驻留引导只读 `system-commands.bin`）与 `ActionTarget::TypedRpc` 控制面调用统一按 `ServiceTag("pm  ")` 的 `CAP_IPC_USE` 门控（同时保留活跃 `ShellSession` 对 `/bin/caps` 与 `/bin/shutdown` 的应急访问以免 `minimal` 锁死会话），而工具内部的全部 VFS 读写操作严格由 `service-vfs`（PEP）向 `service-pm`（PDP）逐次鉴权。`/safe` 专属门禁 `CAP_SAFE_ACCESS` 始终绑定单调时钟截止期（10 MHz `rdtime` ticks），严格受 `max_safe_ttl_ms`（默认 `60_000 ms`，硬上限 `300_000 ms`）约束：未授权返回 `Error::CapDenied`，超时返回 `Error::CapExpired`。
+- **声明式 `CAP` 权限集模板与嵌套子会话单调权限边界（`ADR-T5` × `ADR-T6`）**：`service-pm` 维护 3 项不可变内建模板（`minimal` / `readonly` / `standard`）与最多 9 项运行期由 VFS `.cap` 文件导入的自定义模板（`CMD_CAP_TEMPLATE`，`caps template list|load|apply`），随系统策略一并持久化到 Lore 卷（`POLICY = 6`）。`service-pm` 严格区分顶层登录会话（`SESSIONS[0]`）与嵌套子 Shell（`SESSIONS[1..3]`）：嵌套子会话（及其派生的 `/bin/caps`、`/bin/ws`、`/bin/kill`）禁止执行系统级配置变更（`CMD_SYSTEM_TICKET`/`CMD_SYSTEM_REQUEST`、`TMPL_OP_REGISTER`、`CMD_PKG_SAFE`、`CMD_SUPERVISE_FAULT`、`ws blueprint stage/clear`）、禁止无作用域 `CMD_CAP_GRANT` 与跨会话 `revoke`/`kill`；在子会话内调用 `TMPL_OP_APPLY` 仅允许对当前子会话自身单调收窄既有权限（禁止反向提权回 `standard` 或签发 `safe_access`），调用 `CMD_CAP_GRANT_SCOPED` 强制经 `GrantTable::delegate_narrowed` 受限于子会话当前持有的权限与剩余委托深度。
 
 ### 1.3 受控 `SYSTEM` 配置凭证与反膨胀红线
 
@@ -54,7 +54,7 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
 
 服务在签名中声明可由命令文本编码的参数（支持无参 `ARG_INLINE_VOID`、消息偏移 4 的小端 `u32` 或右补空格的四字节标签），回复包含状态和两个整数字段。注册表在同一次具名查询（`bind_call`）中对用户进程校验 `QueryScope::ServiceTag` + `spec.cap_mask` 能力门禁，返回签名并向调用者转授仅含 `HANDLE_RIGHT_SEND` 权限的提供者句柄，内核在发送时检查进程代数。
 
-按 **ADR-T3**，`sos_services::action_view` 将消费者局部依赖别名（`DepAlias` -> `/deps/<alias>`）、服务接口标识（`InterfaceId`）、操作助记符（`OperationId`）与终端动作名（`ActionName` -> `/bin/<action>`，`1..=16` 字节 ASCII `[a-z0-9_-]`，严禁遮蔽封存 `BIN_APPS`）彻底分离为四类正交强类型。用户可通过 `pkg action [list | bind <act> <iface> <op> | bind-pkg <act> <pkg> | unbind <act> | clear]` 经 `service-assembler` 编排 `/bin` 命令视图：当动作指向 `ActionTarget::TypedRpc` 时，Shell 直接在进程内调用类型化 RPC（完整支持重定向与管道，**0 包装 ELF 进程派生**），并在 `/bin/<action>` 投影只读 `#!action rpc <iface>.<op>` 描述符；当动作指向 `ActionTarget::Package` 时启动绑定包实例，且在 `pkg apply` 失活该包时自动清理失效绑定。会话局部轻量别名 `alias` / `unalias` 亦继续保留。
+按 **ADR-T3**，`sos_services::action_view` 将消费者局部依赖别名（`DepAlias` -> `/deps/<alias>`）、服务接口标识（`InterfaceId`）、操作助记符（`OperationId`）与终端动作名（`ActionName` -> `/bin/<action>`，`1..=16` 字节 ASCII `[a-z0-9_-]`，严禁遮蔽封存 `BIN_APPS`）彻底分离为四类正交强类型。用户可通过 `pkg action [list | bind <act> <iface> <op> | bind-pkg <act> <pkg> | unbind <act> | clear]` 经 `service-assembler` 编排 `/bin` 命令视图：当动作指向 `ActionTarget::TypedRpc` 时，Shell 直接在进程内调用类型化 RPC（完整支持重定向与管道，**0 包装 ELF 进程派生**），并在 `/bin/<action>` 投影只读 `#!action rpc <iface>.<op>` 描述符；当动作指向 `ActionTarget::Package` 时启动绑定包实例，且在 `pkg apply` 失活该包或动态非系统服务退出时自动清理失效绑定。`service-assembler` 在每次 `ActionMutation` 生效后同步经 `CMD_MIRROR_ACTION(0x21)` 镜像至根账本 `service-pm`，使 `ActionView` 在 `service-assembler` 或 `service-ipc-reg` 任一受监督服务故障重生后均能零丢失自动恢复。会话局部轻量别名 `alias` / `unalias` 亦继续保留。
 
 ## 3. Cordis 预装包、多版本 Realm 与包源/租户治理
 
@@ -106,7 +106,7 @@ assembler 只接收受信任 Shell 的图变更与导出请求。注册表在一
 
 ### 包的文件空间与授权
 
-应用从 `/pkg` 启动时，PM 按 `(source, name)` 生成独立稳定身份 `stable_name_id` 并将本次修订的能力声明绑定到进程。官方源与第三方源同名包持有不同 ID，彼此的 `/safe` 租约与 `/tmp` 内存树彻底隔离。
+应用从 `/pkg` 启动时，PM 按 `(source, name)` 生成独立稳定身份 `stable_name_id` 并将本次修订的能力声明绑定到进程。官方源与第三方源同名包持有不同 ID，彼此的 `/safe` 租约与 `/tmp` 内存树彻底隔离。按 **ADR-T2** 纵深防御原则，`service-pm`（PDP）与 `service-vfs`（PEP `vfs::spaces::space`）对所有受限包主体（`pkg_id != 0`）实施严格的原生 7 根命名空间围栏——仅允许访问下表列出的 6 类包可见子树，对 `/`、`/bin/*`、`/pkg/*`、`/trash/*`、`/shadow/*` 及根命名空间散落文件的任何越界探测一律立即返回 `Error::CapDenied`。
 
 | 包访问的路径 | 内容和生命周期 |
 |---|---|

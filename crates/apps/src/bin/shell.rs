@@ -43,13 +43,7 @@ use sos_services::asm_protocol::{CMD_PKG_APPLY, CMD_PKG_EXPORT, CMD_PKG_LIST};
 #[cfg(target_arch = "riscv64")]
 use sos_services::bin_protocol::{sealed_bin_app, CMD_EXEC};
 #[cfg(target_arch = "riscv64")]
-use sos_services::cap_protocol::{
-    CAP_FS_READ, CAP_FS_WRITE, CAP_TARGET_CALLER_SHELL, CMD_CAP_GRANT,
-};
-#[cfg(target_arch = "riscv64")]
 use sos_services::console::{decimal_bytes, putdec, putstr};
-#[cfg(target_arch = "riscv64")]
-use sos_services::demo_protocol::DEMO_FS_REGRANT_TICKS;
 #[cfg(target_arch = "riscv64")]
 use sos_services::pm_protocol::{
     decode_job_info_reply, JobInfo, CMD_EXEC_BG, CMD_LIST_JOBS, CMD_PIPE_GO, CMD_PIPE_STAGE,
@@ -67,8 +61,8 @@ use sos_services::store_protocol::ASM_PID;
 use sos_services::syscall;
 #[cfg(target_arch = "riscv64")]
 use sos_services::vfs_protocol::{
-    CMD_LS, CMD_READ, CMD_RM, CMD_STAT, CMD_WRITE, CMD_WS_ENV_LOAD, DATA_OFF, ERR_CAP_DENIED,
-    ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOTDIR, PATH_OFF, VFS_PID, WRITE_APPEND,
+    CMD_LS, CMD_READ, CMD_RM, CMD_STAT, CMD_WRITE, CMD_WS_ENV_LOAD, DATA_OFF, ERR_ISDIR,
+    ERR_NAMETOOLONG, ERR_NOENT, ERR_NOTDIR, PATH_OFF, VFS_PID, WRITE_APPEND,
 };
 #[cfg(target_arch = "riscv64")]
 use sos_services::ws_env::{
@@ -2142,48 +2136,7 @@ Usage: fg [job_id | %job_id]\n",
     status
 }
 
-#[cfg(target_arch = "riscv64")]
-#[inline(never)]
-fn shell_fs_regrant() -> bool {
-    let mut failed = 0usize;
-    if !grant_one(CAP_TARGET_CALLER_SHELL as usize, CAP_FS_READ) {
-        failed += 1;
-    }
-    if !grant_one(CAP_TARGET_CALLER_SHELL as usize, CAP_FS_WRITE) {
-        failed += 1;
-    }
-    if !grant_one(PM_PID, CAP_FS_READ) {
-        failed += 1;
-    }
-    if !grant_one(PM_PID, CAP_FS_WRITE) {
-        failed += 1;
-    }
-    if failed > 0 {
-        return false;
-    }
-    true
-}
 
-#[cfg(target_arch = "riscv64")]
-#[inline(never)]
-fn grant_one(target: usize, cap: u32) -> bool {
-    let deadline = syscall::time() + DEMO_FS_REGRANT_TICKS;
-    let msg = client::send_msg_mut();
-    *msg = Message::new();
-    msg.payload[0] = CMD_CAP_GRANT;
-    msg.payload[4..12].copy_from_slice(&(target as u64).to_le_bytes());
-    msg.payload[12..16].copy_from_slice(&cap.to_le_bytes());
-    msg.payload[16..24].copy_from_slice(&deadline.to_le_bytes());
-    let serr = syscall::ipc_send(PM_PID, msg);
-    if serr != Error::Success {
-        return false;
-    }
-    let reply = client::wait_reply(PM_PID, CMD_CAP_GRANT);
-    if client::vu32(&reply, 4) != 0 {
-        return false;
-    }
-    true
-}
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
@@ -2268,10 +2221,17 @@ fn lookup_command(cwd: &[u8], cmd: &[u8], out: &mut [u8]) -> Result<usize, u32> 
             continue;
         };
         let candidate = &out[..n];
-        let (mut err, mut kind, _) = vfs_io(CMD_STAT, candidate, 0);
-        if err == ERR_CAP_DENIED && shell_fs_regrant() {
-            (err, kind, _) = vfs_io(CMD_STAT, candidate, 0);
+        // 封存 `/bin/*` 系统工具与零包装器 `TypedRpc` 动作属于 OS 控制面，无需绕行 VFS `CMD_STAT`，
+        // 绝不因 `ERR_CAP_DENIED` 静默自提权复活 `CAP_FS_READ | CAP_FS_WRITE`！
+        if sealed_bin_app(candidate).is_some()
+            || matches!(
+                query_bin_action(candidate),
+                Some(sos_services::action_view::ActionTarget::TypedRpc { .. })
+            )
+        {
+            return Ok(n);
         }
+        let (err, kind, _) = vfs_io(CMD_STAT, candidate, 0);
         if err == 0 && kind == 1 {
             return Ok(n);
         }

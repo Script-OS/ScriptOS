@@ -771,19 +771,28 @@ fn block_read(off: usize, out: &mut [u8]) {
 }
 
 /// 保存/恢复客户端块 `[0, STORE_IO_SIZE)`，包住 store 往返（AD-3 镜像块）。
+/// 使用 8 字节对齐 `u64` volatile 字拷贝（`48 KiB = 6144 words`），将双程访存指令数降低 8 倍。
 fn with_store_io<T>(f: impl FnOnce() -> T) -> T {
-    // SAFETY：请求处理期 SCRATCH_VA 与 VFS_STORE_IO_SAVE_VA 均已映射；单 hart 顺序执行。
+    const _: () = {
+        assert!(SCRATCH_VA % 8 == 0);
+        assert!(VFS_STORE_IO_SAVE_VA % 8 == 0);
+        assert!(STORE_IO_SIZE % 8 == 0);
+    };
+    const WORDS: usize = STORE_IO_SIZE / core::mem::size_of::<u64>();
+    // SAFETY：请求处理期 SCRATCH_VA 与 VFS_STORE_IO_SAVE_VA 均已 4KiB/8B 对齐映射；单 hart 顺序执行。
     unsafe {
-        for i in 0..STORE_IO_SIZE {
-            let b = core::ptr::read_volatile((SCRATCH_VA + i) as *const u8);
-            core::ptr::write_volatile((VFS_STORE_IO_SAVE_VA + i) as *mut u8, b);
+        let src = SCRATCH_VA as *const u64;
+        let dst = VFS_STORE_IO_SAVE_VA as *mut u64;
+        for i in 0..WORDS {
+            core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
         }
     }
     let r = f();
     unsafe {
-        for i in 0..STORE_IO_SIZE {
-            let b = core::ptr::read_volatile((VFS_STORE_IO_SAVE_VA + i) as *const u8);
-            core::ptr::write_volatile((SCRATCH_VA + i) as *mut u8, b);
+        let src = VFS_STORE_IO_SAVE_VA as *const u64;
+        let dst = SCRATCH_VA as *mut u64;
+        for i in 0..WORDS {
+            core::ptr::write_volatile(dst.add(i), core::ptr::read_volatile(src.add(i)));
         }
     }
     r

@@ -1453,6 +1453,11 @@ shell -c 'shell -c "echo depth2-ok"'
 shell -c 'echo pipe-a ; echo pipe-b' | wc -l
 shell /mnt/disk/sub-child.sos alpha beta
 shell /mnt/disk/sub-child.sos bad now || echo sub-script-rc=$?
+shell -c 'caps template apply readonly ; caps template apply standard || echo subshell-escalate-blocked'
+shell -c 'caps template apply readonly ; caps grant-path /tmp rw || echo subshell-grant-blocked'
+shell -c 'caps system set-experimental on || echo subshell-sys-blocked ; caps grant-pkg-safe vault 2000 || echo subshell-pkgsafe-blocked'
+shell -c 'caps supervise-fault blk || echo subshell-fault-blocked ; ws blueprint clear || echo subshell-bp-blocked'
+write /tmp/subshell-parent-ok.txt ok && rm /tmp/subshell-parent-ok.txt && echo subshell-parent-intact
 caps check-handle
 lsdev
 lsdev -v
@@ -1498,6 +1503,11 @@ caps grant-path /mnt/disk r
 /pkg/vault /mnt/disk/probe.txt x || echo mnt-pkg-write-denied
 caps revoke-path /mnt/disk r
 /pkg/vault /mnt/disk/README.TXT || echo mnt-pkg-denied-2
+/pkg/vault /pkg/sum/manifest || echo pkg-fence-pkg
+/pkg/vault /bin/ls || echo pkg-fence-bin
+/pkg/vault /trash --list || echo pkg-fence-trash
+/pkg/vault /shadow --list || echo pkg-fence-shadow
+/pkg/vault /escape.txt nope || echo pkg-fence-root
 pkg action bind ls blk size || echo act-shadow-ls-denied
 pkg action bind blk-sectors blk size
 pkg action bind mm-usage mm stat
@@ -1519,6 +1529,18 @@ rm /tmp/mm-act.txt
 rm /tmp/act-rpc.txt
 rm /tmp/act-pipe.txt
 run-vault /app/manifest
+blk-sectors 1 > /tmp/act-base.txt
+caps supervise-fault asm
+blk-sectors 1 > /tmp/act-asm.txt
+cmp /tmp/act-base.txt /tmp/act-asm.txt && echo act-asm-rpc-ok
+run-vault /app/manifest && echo act-asm-pkg-ok
+caps supervise-fault reg
+blk-sectors 1 > /tmp/act-reg.txt
+cmp /tmp/act-base.txt /tmp/act-reg.txt && echo act-reg-rpc-ok
+run-vault /app/manifest && echo act-reg-pkg-ok
+rm /tmp/act-base.txt
+rm /tmp/act-asm.txt
+rm /tmp/act-reg.txt
 pkg apply /mnt/disk/native.graph
 pkg action list
 which run-vault || echo act-pruned-ok
@@ -1526,6 +1548,13 @@ pkg action clear
 ls /bin | wc -l
 pkg apply /mnt/disk/multi-realm.graph
 ws blueprint status
+ws restart 5 || echo ws-restart-unocc-rejected
+ws create dev-tmp
+ws create c3-keep
+ws destroy dev-tmp
+ws restart c3-keep
+ws list
+ws destroy c3-keep
 free
 echo t238-end
 SOS
@@ -3250,8 +3279,9 @@ for result in \
     'ro-beats-user-caps' \
     'caps 10 -> {IPC_USE, FS_READ, FS_WRITE} (pm cap_query, D45)' \
     '[service-pm][audit] template apply minimal -> pid 9 caps=0x02' \
-    'shell: ls: permission denied' \
+    'ls: /tmp: permission denied (CAP_FS_READ)' \
     'minimal-ls-denied' \
+    'caps 10 -> {IPC_USE} (pm cap_query, D45)' \
     'caps 10 -> {STORE_READ, IPC_USE, FS_READ, FS_WRITE} (pm cap_query, D45)' \
     '[service-pm][audit] system_ticket denied sender=10' \
     'caps system set-max-safe-ttl 15000 -> CapDenied' \
@@ -3995,6 +4025,16 @@ require(r"^depth2-ok$", "多层嵌套 shell -c 可重入执行", st69, "ADR-T6&T
 require(r"^2$", "子 Shell 标准输出经管道完整捕获 2 行", st69, "ADR-T6&T9-Boot1")
 require(r"^child-args=alpha-beta\nchild-done$", "shell <script.sos> 参数传递", st69, "ADR-T6&T9-Boot1")
 require(r"^sub-script-rc=7$", "shell <script.sos> 退出状态码精确回传", st69, "ADR-T6&T9-Boot1")
+for sub_guard, sub_desc in (
+    ("subshell-escalate-blocked", "H1 子 Shell 单调降权后禁止 template apply 反向提权"),
+    ("subshell-sys-blocked", "H1 子 Shell 严禁修改系统策略门控"),
+    ("subshell-pkgsafe-blocked", "H1 子 Shell 严禁签发包保险库租约"),
+    ("subshell-fault-blocked", "H1 子 Shell 严禁注入监督故障"),
+    ("subshell-grant-blocked", "H1 子 Shell 严禁越出自身剩余权限委托 Grant"),
+    ("subshell-bp-blocked", "H1 子 Shell 严禁篡改工作区冷启动蓝图"),
+    ("subshell-parent-intact", "H1 子 Shell 降权与拦截后父登录会话写权限完好无损"),
+):
+    require(rf"^{sub_guard}$", sub_desc, st69, "ADR-T5&T6-Boot1")
 require(r"^caps: kernel-isolation verified", "caps check-handle 含 SYSCALL_IRQ/WS_OP_DEV_INFO 权限边界与 UART IRQ 10 隔离校验", st69, "ADR-T6&T9-Boot1")
 require(r"^\d+\s+riscv-plic\s+0x0c000000\s+\S+\s+-\s+hs\s+hs:plic\s+0$", "lsdev 发现 FDT PLIC", st69, "ADR-T6&T9-Boot1")
 require(r"^\d+\s+uart16550\s+0x10000000\s+\S+\s+10\s+hs\s+hs:uart\s+[1-9]\d*$", "lsdev 发现 UART0 且 PLIC IRQ 10 计数 > 0", st69, "ADR-T6&T9-Boot1")
@@ -4047,6 +4087,11 @@ require(r"^get /mnt/disk/README\.TXT error 7\n+(?:wasm: executed \d+ instruction
 require(r"^get /mnt/disk/README\.TXT = ScriptOS /mnt/disk FAT32 sample$", "ADR-T2 授予 path:/mnt/disk fs_read 后包可读外部卷", st238, "ADR-T2-Boot1")
 require(r"^set /mnt/disk/probe\.txt error 7\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?mnt-pkg-write-denied$", "ADR-T2 仅授予 fs_read 时包写 /mnt/disk 仍被拒 CapDenied(8)", st238, "ADR-T2-Boot1")
 require(r"^get /mnt/disk/README\.TXT error 7\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?mnt-pkg-denied-2$", "ADR-T2 撤销 path:/mnt/disk 授权后包立即失去访问权", st238, "ADR-T2-Boot1")
+require(r"^get /pkg/sum/manifest error 7\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?pkg-fence-pkg$", "H2 受限包严禁越界读取 /pkg/* 扁平缓存", st238, "ADR-T2-Boot1")
+require(r"^get /bin/ls error 7\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?pkg-fence-bin$", "H2 受限包严禁越界读取 /bin/* 系统控制面", st238, "ADR-T2-Boot1")
+require(r"^list /trash error 7\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?pkg-fence-trash$", "H2 受限包严禁越界列举 /trash 内部回收区", st238, "ADR-T2-Boot1")
+require(r"^list /shadow error 7\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?pkg-fence-shadow$", "H2 受限包严禁越界列举 /shadow 内部快照区", st238, "ADR-T2-Boot1")
+require(r"^set /escape\.txt error 7\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?pkg-fence-root$", "H2 受限包严禁绕过 7 根在根命名空间写文件", st238, "ADR-T2-Boot1")
 
 require(r"^pkg action: cannot shadow sealed /bin or access denied\nact-shadow-ls-denied$", "ADR-T3 严禁遮蔽封存 /bin/ls", st238, "ADR-T3-Boot1")
 require(r"^/bin/blk-sectors -> rpc blk\.size$", "ADR-T3 >4B 动作名绑定类型化 RPC blk.size", st238, "ADR-T3-Boot1")
@@ -4060,8 +4105,19 @@ require(r"^/bin\s+sysimg\s+ro\s+52 system PIEs \(\d+ KiB\) \+ 3 actions$", "ADR-
 require(r"^act-zero-proc-pages-ok$", "ADR-T3 ActionTarget::TypedRpc 与内建 call 物理页占用完全一致 (0 包装 ELF 进程派生)", st238, "ADR-T3-Boot1")
 require(r"^131072 512$", "ADR-T3 TypedRpc 动作支持标准输出重定向且返回 64MiB 扇区数", st238, "ADR-T3-Boot1")
 require(r"^1$", "ADR-T3 TypedRpc 动作支持管道组合 (mm-usage | wc -l == 1)", st238, "ADR-T3-Boot1")
+for act_surv, act_desc in (
+    ("act-asm-rpc-ok", "M1 service-assembler 故障重启后 TypedRpc 动作绑定无损存活"),
+    ("act-asm-pkg-ok", "M1 service-assembler 故障重启后活跃包动作绑定无损存活"),
+    ("act-reg-rpc-ok", "M1 service-ipc-reg 故障重启后由 service-pm 自动重放恢复 TypedRpc 动作绑定"),
+    ("act-reg-pkg-ok", "M1 service-ipc-reg 故障重启后由 service-pm 自动重放恢复包动作绑定"),
+):
+    require(rf"^{act_surv}$", act_desc, st238, "ADR-T3-Boot1")
 require(r"^act-pruned-ok$", "ADR-T3 切换装配图失活 vault 后自动清理包动作绑定", st238, "ADR-T3-Boot1")
 require(r"^ws 0 local-control-plane: autonomous \(pm=1 mm=2 reg=3 store=4 blk=5 vfs=6 asm=7 net=8\)$", "ADR-T8 ws0 报告本地自治控制面", st238, "ADR-T8-Boot1")
+require(r"^ws: restart id 5 -> InvalidArg\nws-restart-unocc-rejected$", "M2 ws restart 拒绝未占用动态槽位 id=5", st238, "ADR-T8-Boot1")
+require(r"^ws: restarted id 3, region 0x[0-9a-f]{8} \(Frozen\)$", "M2 ws restart c3-keep 在 id=2 空闲时仍精确原槽位重建 id=3", st238, "ADR-T8-Boot1")
+require(r"^  3  c3-keep   interactive Frozen      100   -    0    32 MiB  0$", "M2 ws restart 后工作区自定义名称 c3-keep 完整保留", st238, "ADR-T8-Boot1")
+require(r"^ws: destroyed id 3$", "M2 ws destroy c3-keep 按保留名称销毁 id=3", st238, "ADR-T8-Boot1")
 t238_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", st238, re.M)
 if len(t238_free_b) != 2 or t238_free_b[0] != t238_free_b[1]:
     sys.exit(f"ADR-T2&T3 验收失败: 执行前后 2MiB 块池不一致: {t238_free_b}\n{st238}")

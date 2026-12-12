@@ -28,7 +28,7 @@ use sos_services::grant::{decode_scoped_query_reply, encode_scoped_query_req, Qu
 use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_MAP, PERM_R, PERM_RW};
 use sos_services::package_image::{boot_catalog, ActiveSelection, Carrier, Catalog};
 use sos_services::pm_protocol::{
-    CMD_INJECT_FAULT, IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MM_PID, PM_PID,
+    CMD_INJECT_FAULT, CMD_MIRROR_ACTION, IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MM_PID, PM_PID,
 };
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::{CMD_ACTION_QUERY, CMD_ACTION_SET};
@@ -163,7 +163,13 @@ fn registry_action_set(mutation: &ActionMutation, inbox: &mut Inbox) -> Result<u
     if status != Error::Success {
         return Err(status);
     }
-    Ok(u64::from_le_bytes(rep.payload[8..16].try_into().unwrap()) as u32)
+    let count = u64::from_le_bytes(rep.payload[8..16].try_into().unwrap()) as u32;
+    let mut mirror = Message::new();
+    encode_action_mutation(&mut mirror.payload, CMD_MIRROR_ACTION, mutation);
+    if syscall::ipc_send(PM_PID, &mirror) == Error::Success {
+        let _ = inbox.wait(PM_PID, CMD_MIRROR_ACTION);
+    }
+    Ok(count)
 }
 
 fn manage_actions(catalog: &Catalog<'_>, msg: &Message, inbox: &mut Inbox) -> Result<u32, Error> {

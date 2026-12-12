@@ -312,7 +312,7 @@ fn handle_validate_graph(msg: &Message) {
 
 fn handle_action_set(msg: &Message) {
     let sender = msg.sender as usize;
-    if sender != ASM_PID {
+    if sender != ASM_PID && sender != PM_PID {
         reply_to(sender, CMD_ACTION_SET, Error::CapDenied, 0, 0);
         return;
     }
@@ -744,12 +744,25 @@ fn handle_dereg_proc(msg: &Message) {
         }
         let entries = &mut *GRAPH.0.get();
         if pid as usize == ASM_PID {
+            // ADR-T3 × F5：`service-assembler` 异常重拉期间仅重置瞬时装配图，
+            // 保留已发布的 `ActionView`（`TypedRpc` 与活跃 `Package` 绑定），
+            // 随后由重拉的 `service-assembler` 执行 `restore_packages` 校验并按新图剔除失活包动作。
             *entries = [EMPTY_ENTRY; MAX_ENTRIES];
-            let _ = (&mut *ACTIONS.0.get()).clear();
         } else {
             cordis::withdraw_registered(entries, regs, pid as usize);
             let active = cordis::active_selection(entries);
-            (&mut *ACTIONS.0.get()).retain_active_packages(active);
+            let actions = &mut *ACTIONS.0.get();
+            actions.retain_active_packages(active);
+            if pid as usize > sos_services::net_protocol::NET_PID {
+                actions.prune_unbound_rpc(|iface| {
+                    regs.iter().any(|e| {
+                        e.used
+                            && e.kind == KIND_PROC
+                            && e.name == iface.to_u32_le()
+                            && e.schema_ver == SCHEMA_VERSION
+                    })
+                });
+            }
         }
     }
     let reply = unsafe { &mut *REPLY.0.get() };

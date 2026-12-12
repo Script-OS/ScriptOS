@@ -228,6 +228,20 @@ fn try_reserve_dynamic_slot() -> Option<usize> {
     })
 }
 
+#[cfg(any(target_arch = "riscv64", test))]
+fn try_reserve_specific_slot(ws_id: usize) -> bool {
+    if !(2..WS_MAX).contains(&ws_id) {
+        return false;
+    }
+    crate::mp::with_hs_lock(|| unsafe {
+        if !slot_available_locked(ws_id) {
+            return false;
+        }
+        (&mut *WS.0.get())[ws_id].handle = WS_RESERVED;
+        true
+    })
+}
+
 fn cancel_reserved(ws_id: usize) {
     if ws_id >= WS_MAX {
         return;
@@ -240,7 +254,12 @@ fn cancel_reserved(ws_id: usize) {
     });
 }
 
-fn commit_reserved(ws_id: usize, handle: usize, interactive: bool) {
+fn commit_reserved_with_name(
+    ws_id: usize,
+    handle: usize,
+    interactive: bool,
+    name: [u8; WS_NAME_MAX],
+) {
     STOP_REQ[ws_id].store(false, Ordering::Release);
     FG_RX_WAKE[ws_id].store(false, Ordering::Release);
     EXEC_SLICES[ws_id].store(0, Ordering::Relaxed);
@@ -253,8 +272,24 @@ fn commit_reserved(ws_id: usize, handle: usize, interactive: bool) {
         let slot = &mut (&mut *WS.0.get())[ws_id];
         assert!(slot.handle == WS_RESERVED && slot.generation != 0);
         INTERACTIVE[ws_id].store(interactive, Ordering::Release);
-        (&mut *NAMES.0.get())[ws_id] = [0u8; WS_NAME_MAX];
+        (&mut *NAMES.0.get())[ws_id] = name;
         slot.handle = handle;
+    });
+}
+
+fn commit_reserved(ws_id: usize, handle: usize, interactive: bool) {
+    commit_reserved_with_name(ws_id, handle, interactive, [0u8; WS_NAME_MAX]);
+}
+
+#[cfg(any(target_arch = "riscv64", test))]
+fn restore_ws_name(ws_id: usize, name: [u8; WS_NAME_MAX]) {
+    if ws_id >= WS_MAX || name == [0u8; WS_NAME_MAX] {
+        return;
+    }
+    crate::mp::with_hs_lock(|| unsafe {
+        if handle_of_locked(ws_id).is_some() {
+            (&mut *NAMES.0.get())[ws_id] = name;
+        }
     });
 }
 
@@ -1242,31 +1277,22 @@ fn ws_quota(id: usize) -> (usize, usize) {
 }
 
 #[cfg(target_arch = "riscv64")]
-fn ws_create(mode: usize) -> (usize, usize) {
+fn finish_reserved_dynamic_create(
+    ws_id: usize,
+    mode: usize,
+    saved_name: [u8; WS_NAME_MAX],
+) -> (usize, usize) {
+    let name = WS_NAMES[ws_id - 2];
     match mode {
         WS_CREATE_INTERACTIVE => {
-            if handle_of(1).is_none() && slot_available(1) {
-                return match ensure_workspace_b(true) {
-                    Some(_) => (ERR_SUCCESS, 1),
-                    None => (ERR_NOSPACE, 0),
-                };
-            }
-            let Some(ws_id) = try_reserve_dynamic_slot() else {
-                return (ERR_NOSPACE, 0);
-            };
-            let name = WS_NAMES[ws_id - 2];
             let Ok(handle) = crate::lifecycle::create_interactive(name) else {
                 cancel_reserved(ws_id);
                 return (ERR_NOSPACE, 0);
             };
-            commit_reserved(ws_id, handle, true);
+            commit_reserved_with_name(ws_id, handle, true, saved_name);
             (ERR_SUCCESS, ws_id)
         }
         WS_CREATE_COMPUTE => {
-            let Some(ws_id) = try_reserve_dynamic_slot() else {
-                return (ERR_NOSPACE, 0);
-            };
-            let name = WS_NAMES[ws_id - 2];
             let Ok(handle) = crate::lifecycle::create(
                 name,
                 WS_REGION_SIZE,
@@ -1286,7 +1312,7 @@ fn ws_create(mode: usize) -> (usize, usize) {
                     crate::context::SHARED_CACHE_SIZE,
                 );
             }
-            commit_reserved(ws_id, handle, false);
+            commit_reserved_with_name(ws_id, handle, false, saved_name);
             let self_hart = crate::context::this_hart();
             let idle = crate::mp::with_hs_lock(|| unsafe {
                 crate::sched::idle_other_harts_mask_locked(self_hart, None, 1)
@@ -1296,12 +1322,80 @@ fn ws_create(mode: usize) -> (usize, usize) {
             }
             (ERR_SUCCESS, ws_id)
         }
+        _ => {
+            cancel_reserved(ws_id);
+            (ERR_INVALID_ARG, 0)
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+fn ws_create_in_slot(
+    ws_id: usize,
+    mode: usize,
+    saved_name: [u8; WS_NAME_MAX],
+) -> (usize, usize) {
+    if ws_id == 1 {
+        if mode != WS_CREATE_INTERACTIVE {
+            return (ERR_INVALID_ARG, 0);
+        }
+        return match ensure_workspace_b(true) {
+            Some(_) => {
+                restore_ws_name(1, saved_name);
+                (ERR_SUCCESS, 1)
+            }
+            None => (ERR_NOSPACE, 0),
+        };
+    }
+    if !matches!(mode, WS_CREATE_INTERACTIVE | WS_CREATE_COMPUTE) {
+        return (ERR_INVALID_ARG, 0);
+    }
+    if !try_reserve_specific_slot(ws_id) {
+        return (ERR_NOSPACE, 0);
+    }
+    finish_reserved_dynamic_create(ws_id, mode, saved_name)
+}
+
+#[cfg(target_arch = "riscv64")]
+fn ws_create(mode: usize) -> (usize, usize) {
+    match mode {
+        WS_CREATE_INTERACTIVE => {
+            if handle_of(1).is_none() && slot_available(1) {
+                return match ensure_workspace_b(true) {
+                    Some(_) => (ERR_SUCCESS, 1),
+                    None => (ERR_NOSPACE, 0),
+                };
+            }
+            let Some(ws_id) = try_reserve_dynamic_slot() else {
+                return (ERR_NOSPACE, 0);
+            };
+            finish_reserved_dynamic_create(ws_id, WS_CREATE_INTERACTIVE, [0u8; WS_NAME_MAX])
+        }
+        WS_CREATE_COMPUTE => {
+            let Some(ws_id) = try_reserve_dynamic_slot() else {
+                return (ERR_NOSPACE, 0);
+            };
+            finish_reserved_dynamic_create(ws_id, WS_CREATE_COMPUTE, [0u8; WS_NAME_MAX])
+        }
         _ => (ERR_INVALID_ARG, 0),
     }
 }
 
 #[cfg(not(target_arch = "riscv64"))]
+#[allow(dead_code)]
 fn ws_create(mode: usize) -> (usize, usize) {
+    if mode != WS_CREATE_INTERACTIVE && mode != WS_CREATE_COMPUTE {
+        return (ERR_INVALID_ARG, 0);
+    }
+    (ERR_NOSPACE, 0)
+}
+
+#[cfg(not(target_arch = "riscv64"))]
+fn ws_create_in_slot(
+    _ws_id: usize,
+    mode: usize,
+    _saved_name: [u8; WS_NAME_MAX],
+) -> (usize, usize) {
     if mode != WS_CREATE_INTERACTIVE && mode != WS_CREATE_COMPUTE {
         return (ERR_INVALID_ARG, 0);
     }
@@ -1383,17 +1477,32 @@ fn ws_restart(id: usize) -> (usize, usize) {
     if id == 0 || id >= WS_MAX || id == foreground() || current_ws_id() == Some(id) {
         return (ERR_INVALID_ARG, 0);
     }
-    let mode = if id == 1 || is_interactive(id) {
-        WS_CREATE_INTERACTIVE
-    } else {
-        WS_CREATE_COMPUTE
+    let snap = crate::mp::with_hs_lock(|| unsafe {
+        let occupied = handle_of_locked(id).is_some();
+        if !occupied && id != 1 {
+            return None;
+        }
+        let mode = if id == 1 || INTERACTIVE[id].load(Ordering::Acquire) {
+            WS_CREATE_INTERACTIVE
+        } else {
+            WS_CREATE_COMPUTE
+        };
+        let saved_name = if occupied {
+            (&*NAMES.0.get())[id]
+        } else {
+            [0u8; WS_NAME_MAX]
+        };
+        Some((occupied, mode, saved_name))
+    });
+    let Some((occupied, mode, saved_name)) = snap else {
+        return (ERR_INVALID_ARG, 0);
     };
-    if handle_of(id).is_some() {
+    if occupied {
         if let Err(e) = ws_destroy_impl(id) {
             return (e, 0);
         }
     }
-    ws_create(mode)
+    ws_create_in_slot(id, mode, saved_name)
 }
 
 fn ws_grow(id: usize, units: usize) -> (usize, usize) {
@@ -1926,6 +2035,42 @@ mod tests {
             assert_eq!(unsafe { crate::mmu::translate_gpa(root, 0x8700_0000) }, None);
 
             crate::lifecycle::test_set_slot(0, prev_in_use, prev_ctx);
+            test_restore_state(snap.0, snap.1, snap.2, snap.3);
+        });
+    }
+
+    #[test]
+    fn ws_restart_rejects_unoccupied_dynamic_slot_and_preserves_exact_slot_and_name() {
+        with_test_lock(|| {
+            let snap = test_snapshot_state();
+            test_clear_all();
+            register(0, 0);
+
+            // Restarting an unoccupied dynamic slot (2..7) must fail with InvalidArg rather than spawning slot 2.
+            assert_eq!(ws_restart(3), (ERR_INVALID_ARG, 0));
+            assert!(handle_of(2).is_none());
+            assert!(handle_of(3).is_none());
+
+            // Reserve specifically slot 3 while slot 2 is completely free, and commit with preserved custom name.
+            assert!(slot_available(2));
+            assert!(try_reserve_specific_slot(3));
+            assert!(slot_available(2));
+            assert!(!slot_available(3));
+            let mut custom = [0u8; WS_NAME_MAX];
+            custom[..9].copy_from_slice(b"tenant-c3");
+            commit_reserved_with_name(3, 3, true, custom);
+            assert!(handle_of(2).is_none());
+            assert_eq!(handle_of(3), Some(3));
+            assert!(is_interactive(3));
+            assert_eq!(&read_name(3)[..9], b"tenant-c3");
+
+            // Slot 1 name restoration helper preserves user-assigned label across ws 1 restart.
+            register(1, 1);
+            let mut b_name = [0u8; WS_NAME_MAX];
+            b_name[..7].copy_from_slice(b"stage-b");
+            restore_ws_name(1, b_name);
+            assert_eq!(&read_name(1)[..7], b"stage-b");
+
             test_restore_state(snap.0, snap.1, snap.2, snap.3);
         });
     }

@@ -72,26 +72,32 @@ fn parse_ro_entry<'a>(rest: &'a str) -> Option<(&'a str, &'a str)> {
 pub fn space<'a>(path: &'a str, owner: Option<PackageOwner<'_>>) -> Option<Space<'a>> {
     let relative = path.strip_prefix('/')?;
     let (mount, rest) = relative.split_once('/').unwrap_or((relative, ""));
-    if mount == "trash" {
-        return Some(Space::Trash {
-            entry: parse_ro_entry(rest),
-        });
-    }
-    if mount == "shadow" {
-        return Some(Space::Shadow {
-            entry: parse_ro_entry(rest),
-        });
-    }
-    if mount != "safe" && mount != "tmp" {
-        return Some(Space::Workspace);
-    }
     let Some(owner) = owner else {
+        if mount == "trash" {
+            return Some(Space::Trash {
+                entry: parse_ro_entry(rest),
+            });
+        }
+        if mount == "shadow" {
+            return Some(Space::Shadow {
+                entry: parse_ro_entry(rest),
+            });
+        }
         return Some(if mount == "safe" {
             Space::Safe
         } else {
             Space::Workspace
         });
     };
+    // ADR-T2：受限包实例仅允许看见 7 根受限命名空间内的已挂载视图
+    // （`/app`、`/deps`、`/data`、`/safe/<own>`、`/tmp/<own>`、`/mnt`），
+    // 严禁越界窥探 `/`、`/pkg`、`/bin`、`/trash`、`/shadow` 或根 LoreFS 任意文件。
+    if matches!(mount, "app" | "deps" | "data" | "mnt") {
+        return Some(Space::Workspace);
+    }
+    if mount != "safe" && mount != "tmp" {
+        return None;
+    }
     let (source, name, suffix) = if owner.is_official() {
         let end = rest.find('/').unwrap_or(rest.len());
         let (name, suffix) = rest.split_at(end);
@@ -270,9 +276,26 @@ mod tests {
             space("/tmp/community/a/live", community_a),
             Some(Space::PackageTmp { suffix: "/live" })
         );
-        for path in ["/data/a", "/safehouse/file", "/pkg/a", "/tmpfile"] {
+        for path in ["/data", "/data/a", "/app", "/app/manifest", "/deps", "/mnt/disk/f"] {
             assert_eq!(space(path, official_a), Some(Space::Workspace));
             assert_eq!(space(path, community_a), Some(Space::Workspace));
+        }
+        for forbidden in [
+            "/",
+            "/pkg",
+            "/pkg/a",
+            "/bin",
+            "/bin/ls",
+            "/trash",
+            "/trash/ws-full",
+            "/shadow",
+            "/shadow/peer-b",
+            "/safehouse/file",
+            "/tmpfile",
+            "/note.txt",
+        ] {
+            assert_eq!(space(forbidden, official_a), None, "must block {forbidden}");
+            assert_eq!(space(forbidden, community_a), None, "must block {forbidden}");
         }
         assert_eq!(space("/safe/key.txt", None), Some(Space::Safe));
         assert_eq!(space("/tmp/.pipe", None), Some(Space::Workspace));

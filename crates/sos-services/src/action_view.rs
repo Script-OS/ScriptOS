@@ -277,6 +277,40 @@ impl ActionView {
             }
         }
     }
+
+    /// 当非受监督动态服务进程注销后，自动剔除指向已不存在 `InterfaceId` 的悬空 `TypedRpc` 绑定。
+    pub fn prune_unbound_rpc(&mut self, mut has_provider: impl FnMut(InterfaceId) -> bool) {
+        for slot in &mut self.slots {
+            if let Some(ActionEntry {
+                target: ActionTarget::TypedRpc { iface, .. },
+                ..
+            }) = *slot
+            {
+                if !has_provider(iface) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// 原地应用已验证的 `ActionMutation`（供 `service-pm` 镜像维护并在 `service-ipc-reg` 重拉后回放）。
+    pub fn apply_mutation(&mut self, m: ActionMutation) -> Result<usize, Error> {
+        match m {
+            ActionMutation::BindRpc { name, iface, op } => {
+                self.bind(name, ActionTarget::TypedRpc { iface, op })?;
+                Ok(self.len())
+            }
+            ActionMutation::BindPkg { name, slot, realm } => {
+                self.bind(name, ActionTarget::Package { slot, realm })?;
+                Ok(self.len())
+            }
+            ActionMutation::Unbind { name } => {
+                self.unbind(&name)?;
+                Ok(self.len())
+            }
+            ActionMutation::Clear => Ok(self.clear()),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -627,5 +661,32 @@ mod tests {
         let (count, dec) = decode_pkg_deps_reply(&buf, 15).unwrap();
         assert_eq!(count, 2);
         assert_eq!(&dec[..2], &deps);
+    }
+
+    #[test]
+    fn action_view_apply_mutation_and_prune_unbound_rpc() {
+        let mut view = ActionView::new();
+        let rpc_name = ActionName::parse(b"disk-sectors").unwrap();
+        let dead_name = ActionName::parse(b"ephem-op").unwrap();
+        let blk_if = InterfaceId::parse(b"blk").unwrap();
+        let dyn_if = InterfaceId::parse(b"dyn").unwrap();
+        let op = OperationId::parse(b"size").unwrap();
+        view.apply_mutation(ActionMutation::BindRpc {
+            name: rpc_name,
+            iface: blk_if,
+            op,
+        })
+        .unwrap();
+        view.apply_mutation(ActionMutation::BindRpc {
+            name: dead_name,
+            iface: dyn_if,
+            op,
+        })
+        .unwrap();
+        assert_eq!(view.len(), 2);
+        view.prune_unbound_rpc(|iface| iface == blk_if);
+        assert_eq!(view.len(), 1);
+        assert!(view.lookup(b"disk-sectors").is_some());
+        assert!(view.lookup(b"ephem-op").is_none());
     }
 }

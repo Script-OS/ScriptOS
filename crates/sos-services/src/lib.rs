@@ -107,11 +107,13 @@ pub mod pm_protocol {
     /// pm 命令：查询进程 PIE ASLR 虚拟装载基址、弹性栈预留与显式物理承诺快照（ADR-T7；仅限封存 `/bin/ps`、`/bin/caps` 或活跃 Shell 会话）。
     /// 请求：`[0]=0x1F, [4..8]=pid u32 LE`。
     pub const CMD_PROC_MAPS: u8 = 0x1F;
-    /// pm 命令：查询、暂存或清除声明式“下次启动生效”启动蓝图（`ADR-T8`；仅限封存 `/bin/ws` 或活跃 Shell 会话）。
+    /// pm 命令：查询、暂存或清除声明式“下次启动生效”启动蓝图（`ADR-T8`；仅限顶层 `/bin/ws` 或顶层 Shell 会话修改）。
     pub const CMD_BLUEPRINT: u8 = 0x20;
     pub const BLUEPRINT_OP_STATUS: u8 = 0;
     pub const BLUEPRINT_OP_STAGE: u8 = 1;
     pub const BLUEPRINT_OP_CLEAR: u8 = 2;
+    /// `service-assembler` -> `service-pm` 镜像同步 `ActionMutation`（`ADR-T3` × `F5`：供 `service-ipc-reg` 监督重拉后确定性回放）。
+    pub const CMD_MIRROR_ACTION: u8 = 0x21;
     /// PM -> 受监督服务（`3..=8`）内部硬件护栏页故障触发指令（仅接受 `sender == PM_PID`）。
     pub const CMD_INJECT_FAULT: u8 = 0xFE;
 
@@ -3927,15 +3929,10 @@ mod vfs_stat_mtime_tests {
 //   ①「NORMAL 不常驻 net」的按需触发路径）。shell 前台等待回复。
 // - BANNER：NORMAL boot banner（shell 在 GO 后打印；**仅 NORMAL**——
 //   VERIFY 的 shell 行为逐字不变）。
-// - DEMO_FS_REGRANT_TICKS：demo caps 重授权时限（shell → pm
-//   CMD_CAP_GRANT 的 deadline 时长，与 pm 侧 FS_GRANT_SLICES_LONG(2000)
-//   × G_TIME_SLICE_TICKS(500_000) 同值互指——normal_boot 的 shell 长
-//   授权同款）。
 // ---------------------------------------------------------------------------
 pub mod demo_protocol {
     /// pm 命令：net demo（shell → pm；payload[0]=CMD_NET_DEMO）。pm 执行
-    /// net 按需创建（3 filler 占 5/7/9 → net 落 slot 12 + 三块映射 +
-    /// simulated 渠道一轮）→ CMD_SHUTDOWN 退出协议 → 区块归还，回复
+    /// 常驻受监督 `service-net` 模拟渠道一轮实测，回复
     /// [0]=11、[4..8]=err、[8..16]=rx_bytes u64 LE、[16..24]=
     /// throughput_bps u64 LE（CMD_METRICS 实测值——禁止硬编码）。
     pub const CMD_NET_DEMO: u8 = 11;
@@ -3943,8 +3940,6 @@ pub mod demo_protocol {
     /// 锚点与本节互指。**纯 ASCII**（非 ASCII 字节会被 QEMU 控制台二次
     /// 编码，judgment 约定）。
     pub const BANNER: &str = "[sos-services] service-shell: ScriptOS v0.1-alpha - NORMAL mode (interactive; services quiet) - features: fs+snapshot / caps / blk / ws / net-on-demand; try 'help' / 'about' / 'feat' / 'demo <feat>'";
-    /// demo caps 的 FS_READ 重授权时限（rdtime ticks）。
-    pub const DEMO_FS_REGRANT_TICKS: u64 = 1_000_000_000;
 }
 
 /// MEM-2/3：`BumpAllocator` 经 `mem::Heap` 回收。单测合成一条——
