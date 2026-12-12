@@ -94,7 +94,7 @@ pub fn cat() -> u32 {
             putstr(
                 "cat - Display file or standard input contents\n\n\
 Usage: cat [path]\n\n\
-Example: cat /disk/README.TXT\n",
+Example: cat /mnt/disk/README.TXT\n",
             );
             return 0;
         }
@@ -174,7 +174,7 @@ fn head_tail(tail: bool) -> u32 {
                 "Usage: tail [-n N|-c N] [path]\n",
                 "  -n N  Show last N lines (default 10)\n",
                 "  -c N  Show last N bytes\n\n",
-                "Example: tail -n 5 /disk/README.TXT\n",
+                "Example: tail -n 5 /mnt/disk/README.TXT\n",
             ));
         } else {
             putstr(concat!(
@@ -182,7 +182,7 @@ fn head_tail(tail: bool) -> u32 {
                 "Usage: head [-n N|-c N] [path]\n",
                 "  -n N  Show first N lines (default 10)\n",
                 "  -c N  Show first N bytes\n\n",
-                "Example: head -n 5 /disk/README.TXT\n",
+                "Example: head -n 5 /mnt/disk/README.TXT\n",
             ));
         }
         return 0;

@@ -677,8 +677,8 @@ fn command_path_and_encode_exec_argv_normalize_paths_including_test() {
     use apps::cmd::command_path;
 
     let mut path = [0u8; SHELL_PATH_MAX];
-    let n = command_path(b"/data", b"", b"../disk/tool", &mut path).unwrap();
-    assert_eq!(&path[..n], b"/disk/tool");
+    let n = command_path(b"/data", b"", b"../mnt/disk/tool", &mut path).unwrap();
+    assert_eq!(&path[..n], b"/mnt/disk/tool");
     let n = command_path(b"/", b"", b"data/", &mut path).unwrap();
     assert_eq!(&path[..n], b"/data");
     let n = command_path(b"/data", b"", b"./a//b/", &mut path).unwrap();
@@ -712,16 +712,16 @@ fn command_paths_preserve_directory_and_reject_partial_names() {
     for (dir, cmd) in [
         (&b""[..], &b"./tool"[..]),
         (b".", b"tool"),
-        (b"/disk/", b"tool"),
-        (b"", b"/disk/tool"),
+        (b"/mnt/disk/", b"tool"),
+        (b"", b"/mnt/disk/tool"),
     ] {
-        let n = command_path(b"/disk", dir, cmd, &mut out).unwrap();
-        assert_eq!(&out[..n], b"/disk/tool");
+        let n = command_path(b"/mnt/disk", dir, cmd, &mut out).unwrap();
+        assert_eq!(&out[..n], b"/mnt/disk/tool");
     }
     let n = command_path(b"/", b"data/bin", b"tool", &mut out).unwrap();
     assert_eq!(&out[..n], b"/data/bin/tool");
-    assert_eq!(command_path(b"/", b"/disk", b"tool", &mut out[..10]), Some(10));
-    assert_eq!(command_path(b"/", b"/disk", b"toolong", &mut out[..10]), None);
+    assert_eq!(command_path(b"/", b"/mnt/disk", b"tool", &mut out[..14]), Some(14));
+    assert_eq!(command_path(b"/", b"/mnt/disk", b"toolong", &mut out[..14]), None);
 }
 
 #[test]
@@ -833,8 +833,8 @@ fn encode_exec_argv_path_echo_and_tokenize() {
     // S2：caps template load 按 cwd 解析相对路径，其余子命令原样透传。
     let n = encode_exec_argv(b"caps", b"template load safe.cap", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"template\0load\0/tmp/safe.cap\0");
-    let n = encode_exec_argv(b"caps", b"template load /disk/a.cap", b"/tmp", &mut out).unwrap();
-    assert_eq!(&out[..n], b"template\0load\0/disk/a.cap\0");
+    let n = encode_exec_argv(b"caps", b"template load /mnt/disk/a.cap", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..n], b"template\0load\0/mnt/disk/a.cap\0");
     let n = encode_exec_argv(b"caps", b"template apply readonly 8", b"/tmp", &mut out).unwrap();
     assert_eq!(&out[..n], b"template\0apply\0readonly\08\0");
     let n = encode_exec_argv(b"caps", b"system status", b"/tmp", &mut out).unwrap();
@@ -1272,39 +1272,39 @@ fn lore_sync_archive_shadow_parsers_and_argv_encoding() {
     let n3 = encode_exec_argv(
         b"lore",
         b"archive export ws-a.sosa main",
-        b"/disk",
+        b"/mnt/disk",
         &mut out,
     )
     .unwrap();
-    assert_eq!(&out[..n3], b"archive\0export\0/disk/ws-a.sosa\0main\0");
+    assert_eq!(&out[..n3], b"archive\0export\0/mnt/disk/ws-a.sosa\0main\0");
 
     let n4 = encode_exec_argv(
         b"lore",
         b"sync export-delta peer-b main peer-b.delta",
-        b"/disk",
+        b"/mnt/disk",
         &mut out,
     )
     .unwrap();
     assert_eq!(
         &out[..n4],
-        b"sync\0export-delta\0peer-b\0main\0/disk/peer-b.delta\0"
+        b"sync\0export-delta\0peer-b\0main\0/mnt/disk/peer-b.delta\0"
     );
 
     let n5 = encode_exec_argv(
         b"lore",
         b"sync import-delta peer-b.delta shadow/peer-b",
-        b"/disk",
+        b"/mnt/disk",
         &mut out,
     )
     .unwrap();
     assert_eq!(
         &out[..n5],
-        b"sync\0import-delta\0/disk/peer-b.delta\0shadow/peer-b\0"
+        b"sync\0import-delta\0/mnt/disk/peer-b.delta\0shadow/peer-b\0"
     );
 
-    let n6 = encode_exec_argv(b"lore", b"shadow mount peer-b.delta peer-b", b"/disk", &mut out)
+    let n6 = encode_exec_argv(b"lore", b"shadow mount peer-b.delta peer-b", b"/mnt/disk", &mut out)
         .unwrap();
-    assert_eq!(&out[..n6], b"shadow\0mount\0/disk/peer-b.delta\0peer-b\0");
+    assert_eq!(&out[..n6], b"shadow\0mount\0/mnt/disk/peer-b.delta\0peer-b\0");
 }
 
 #[test]
@@ -1471,16 +1471,16 @@ fn multi_stage_pipelines_append_redirection_and_semicolon_chaining() {
 
     // 3-stage and 4-stage pipelines succeed; 5-stage is rejected.
     let mut stages = [&b""[..]; PIPELINE_MAX];
-    let n3 = split_pipes(b"cat /disk/a | sort | uniq", &mut stages);
+    let n3 = split_pipes(b"cat /mnt/disk/a | sort | uniq", &mut stages);
     assert_eq!(n3, 3);
-    assert_eq!(stages[..3], [b"cat /disk/a".as_slice(), b"sort", b"uniq"]);
+    assert_eq!(stages[..3], [b"cat /mnt/disk/a".as_slice(), b"sort", b"uniq"]);
 
-    let n4 = split_pipes(b"cat /disk/a | grep \"x | y\" | sort | wc -l", &mut stages);
+    let n4 = split_pipes(b"cat /mnt/disk/a | grep \"x | y\" | sort | wc -l", &mut stages);
     assert_eq!(n4, 4);
     assert_eq!(
         stages,
         [
-            b"cat /disk/a".as_slice(),
+            b"cat /mnt/disk/a".as_slice(),
             b"grep \"x | y\"",
             b"sort",
             b"wc -l",
@@ -2199,7 +2199,7 @@ fn foundation3_background_jobs_fg_kill_and_streaming_pipe_parsers() {
     // 4-stage streaming pipeline parsing.
     let mut stages = [&b""[..]; PIPELINE_MAX];
     assert_eq!(
-        split_pipes(b"cat /disk/big.txt | grep foo | tr a A | wc -l", &mut stages),
+        split_pipes(b"cat /mnt/disk/big.txt | grep foo | tr a A | wc -l", &mut stages),
         4
     );
 

@@ -120,7 +120,7 @@ absent 1.0 wasm lost miss - ../../target/wasm32v1-none/release/examples/checksum
 conflict 1.0 elf part,vfs - - ../../target/riscv64gc-unknown-none-elf/release/wc
 vault 1.0 elf - vfs fs_read,fs_write,safe_access ../../target/riscv64gc-unknown-none-elf/release/examples/space_probe
 peer 1.0 wasm - vfs fs_read,fs_write,safe_access ../../target/wasm32v1-none/release/examples/space_probe.wasm
-vault 2.0 wasm - vfs fs_read,fs_write,safe_access ../../target/wasm32v1-none/release/examples/space_probe.wasm
+vault 2.0 wasm - sum fs_read,fs_write,safe_access ../../target/wasm32v1-none/release/examples/space_probe.wasm
 vault 1.0 elf - vfs fs_read,fs_write,safe_access ../../target/riscv64gc-unknown-none-elf/release/examples/space_probe source=community tenants=all
 PACKAGES
     fi
@@ -157,8 +157,8 @@ echo "[2/3] 组装共享只读包缓存与 FAT32 磁盘镜像..."
 if [ "$MODE" = "test" ]; then
     INIT_DIR=target/test-workspace-init
     mkdir -p "$INIT_DIR"
-    printf '%s\n' 'export INIT=alpha' 'run /bin/wc /disk/missing.bin' > "$INIT_DIR/0.sos"
-    printf '%s\n' 'export INIT=beta' 'cd /tmp' 'run /disk/status.wasm fail' > "$INIT_DIR/1.sos"
+    printf '%s\n' 'export INIT=alpha' 'run /bin/wc /mnt/disk/missing.bin' > "$INIT_DIR/0.sos"
+    printf '%s\n' 'export INIT=beta' 'cd /tmp' 'run /mnt/disk/status.wasm fail' > "$INIT_DIR/1.sos"
 fi
 python3 build-workspace-init.py target/shared-cache.bin "$INIT_DIR"
 
@@ -292,7 +292,7 @@ PYPIE
 "$ROOT_DIR/target/release/pkgimg" --system-bin "$REL_DIR" "$SYSTEM_IMAGE"
 "$ROOT_DIR/target/release/pkgimg" --boot-bundle "${REL_DIR}/service-pm" "${REL_DIR}/service-mm" target/boot-services.bin
 "$ROOT_DIR/target/release/pkgimg" --system-services "$REL_DIR" target/system-services.bin
-# 编译标准 RISC-V 64 位位置无关 ELF (ET_DYN PIE) 并连同 .wasm 模块放入 /disk，验证双轨透明执行与 4KiB W^X
+# 编译标准 RISC-V 64 位位置无关 ELF (ET_DYN PIE) 并连同 .wasm 模块放入 /mnt/disk，验证双轨透明执行与 4KiB W^X
 rustc --edition 2021 --target riscv64gc-unknown-none-elf \
     -C opt-level=s -C panic=abort -C relocation-model=pic \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
@@ -319,21 +319,21 @@ if [ "$MODE" = "test" ]; then
     cp "$ROOT_DIR/target/wasm32v1-none/release/examples/status.wasm" "$FAT_ROOT/status.wasm"
     cat > "$FAT_ROOT/status.sos" <<'SOS'
 export CASES=start
-/disk/status.elf fail > /tmp/status || export CASES=$CASES-elf-fail
-/disk/status.elf fault >> /tmp/status || export CASES=$CASES-elf-trap
-/disk/status.elf >> /tmp/status && export CASES=$CASES-elf-ok
-run /disk/status.elf fail >> /tmp/status || export CASES=$CASES-run-elf-fail
-run /disk/status.elf fault >> /tmp/status || export CASES=$CASES-run-elf-trap
-run /disk/status.elf ok >> /tmp/status && export CASES=$CASES-run-elf-ok
-/disk/status.wasm fail >> /tmp/status || export CASES=$CASES-wasm-fail
-/disk/status.wasm fault >> /tmp/status || export CASES=$CASES-wasm-trap
-/disk/status.wasm >> /tmp/status && export CASES=$CASES-wasm-ok
-run /disk/status.wasm fail >> /tmp/status || export CASES=$CASES-run-wasm-fail
-run /disk/status.wasm fault >> /tmp/status || export CASES=$CASES-run-wasm-trap
-run /disk/status.wasm ok >> /tmp/status && export CASES=$CASES-run-wasm-ok
-/disk/broken.elf > /tmp/status || export CASES=$CASES-bad-elf
-run /disk/missing.elf || export CASES=$CASES-missing
-cmp /tmp/status /disk/status.txt && echo status-cmp-ok
+/mnt/disk/status.elf fail > /tmp/status || export CASES=$CASES-elf-fail
+/mnt/disk/status.elf fault >> /tmp/status || export CASES=$CASES-elf-trap
+/mnt/disk/status.elf >> /tmp/status && export CASES=$CASES-elf-ok
+run /mnt/disk/status.elf fail >> /tmp/status || export CASES=$CASES-run-elf-fail
+run /mnt/disk/status.elf fault >> /tmp/status || export CASES=$CASES-run-elf-trap
+run /mnt/disk/status.elf ok >> /tmp/status && export CASES=$CASES-run-elf-ok
+/mnt/disk/status.wasm fail >> /tmp/status || export CASES=$CASES-wasm-fail
+/mnt/disk/status.wasm fault >> /tmp/status || export CASES=$CASES-wasm-trap
+/mnt/disk/status.wasm >> /tmp/status && export CASES=$CASES-wasm-ok
+run /mnt/disk/status.wasm fail >> /tmp/status || export CASES=$CASES-run-wasm-fail
+run /mnt/disk/status.wasm fault >> /tmp/status || export CASES=$CASES-run-wasm-trap
+run /mnt/disk/status.wasm ok >> /tmp/status && export CASES=$CASES-run-wasm-ok
+/mnt/disk/broken.elf > /tmp/status || export CASES=$CASES-bad-elf
+run /mnt/disk/missing.elf || export CASES=$CASES-missing
+cmp /tmp/status /mnt/disk/status.txt && echo status-cmp-ok
 rm /tmp/status
 printenv CASES
 unset CASES
@@ -356,12 +356,12 @@ run /bin/echo split one two >> /tmp/echo-out
 echo a b c d e f g h i j k l m n o p q r >> /tmp/echo-out
 run /bin/echo a b c d e f g h i j k l m n o >> /tmp/echo-out
 export ARGTEST=start
-/disk/fileop.elf copy /disk/broken.elf /tmp/arg-side 1 2 3 4 5 6 7 8 9 10 11 12 13 14 > /tmp/echo-out || export ARGTEST=$ARGTEST-limit
+/mnt/disk/fileop.elf copy /mnt/disk/broken.elf /tmp/arg-side 1 2 3 4 5 6 7 8 9 10 11 12 13 14 > /tmp/echo-out || export ARGTEST=$ARGTEST-limit
 touch /tmp/arg-side | wc -c > || export ARGTEST=$ARGTEST-redir
 test -f /tmp/arg-side || export ARGTEST=$ARGTEST-clean
 printenv ARGTEST
 unset ARGTEST
-cmp /tmp/echo-out /disk/echo.txt && echo echo-cmp-ok
+cmp /tmp/echo-out /mnt/disk/echo.txt && echo echo-cmp-ok
 rm /tmp/echo-out
 echo shell words
 run echo named words
@@ -369,7 +369,7 @@ run echo pipe words | wc -c
 SOS
     printf 'a\nbc' > "$FAT_ROOT/-edge"
     cat > "$FAT_ROOT/wc.sos" <<'SOS'
-cd /disk
+cd /mnt/disk
 wc -c input.bin
 /bin/wc -l input.bin
 wc empty.bin
@@ -383,7 +383,7 @@ export CASES=start
 wc -z input.bin || export CASES=$CASES-option
 wc -c -l input.bin || export CASES=$CASES-conflict
 wc || export CASES=$CASES-usage
-run /bin/wc /disk/missing.bin || export CASES=$CASES-missing
+run /bin/wc /mnt/disk/missing.bin || export CASES=$CASES-missing
 wc /safe/key.txt || export CASES=$CASES-denied
 printenv CASES
 unset CASES
@@ -397,10 +397,10 @@ pwd > /tmp/utils
 pwd | wc -c
 sleep 0
 /bin/sleep 001 >> /tmp/utils
-cmp /tmp/utils /disk/utils.txt && echo utils-cmp-ok
+cmp /tmp/utils /mnt/disk/utils.txt && echo utils-cmp-ok
 sleep 0 1 || echo usage-handled
 /bin/sleep nope || echo invalid-handled
-export PATH=/disk:/bin
+export PATH=/mnt/disk:/bin
 pwd shadow-one shadow-two
 export PATH=/bin
 cd /
@@ -416,36 +416,36 @@ SOS
     cp "$REL_DIR/examples/frame" "$FAT_ROOT/frame.elf"
     cp "$ROOT_DIR/target/wasm32v1-none/release/examples/frame.wasm" "$FAT_ROOT/frame.wasm"
     cat > "$FAT_ROOT/frame-a.sos" <<'SOS'
-/disk/frame.elf send 1 < /disk/frame.bin
-run /disk/frame.wasm send 1 < /disk/LONGNAME.TXT
-/disk/frame.wasm send 1 < /disk/demo.wasm
-run /disk/frame.elf send 1 < /disk/empty.bin
-/disk/frame.elf send 9 < /disk/broken.elf
-/disk/repeat.elf 1 j | /disk/frame.elf send 1
+/mnt/disk/frame.elf send 1 < /mnt/disk/frame.bin
+run /mnt/disk/frame.wasm send 1 < /mnt/disk/LONGNAME.TXT
+/mnt/disk/frame.wasm send 1 < /mnt/disk/demo.wasm
+run /mnt/disk/frame.elf send 1 < /mnt/disk/empty.bin
+/mnt/disk/frame.elf send 9 < /mnt/disk/broken.elf
+/mnt/disk/repeat.elf 1 j | /mnt/disk/frame.elf send 1
 ws send 1 pad2
 ws send 1 pad3
 ws send 1 pad4
 ws send 1 pad5
 ws send 1 pad6
-/disk/frame.wasm send 1 < /disk/broken.elf
+/mnt/disk/frame.wasm send 1 < /mnt/disk/broken.elf
 SOS
     cat > "$FAT_ROOT/frame-b.sos" <<'SOS'
-/disk/frame.wasm recv first
-run /disk/frame.elf recv second
+/mnt/disk/frame.wasm recv first
+run /mnt/disk/frame.elf recv second
 ws recv
 ws recv
 ws recv
 ws recv
 ws recv
 ws recv
-/disk/frame.wasm recv empty
-run /disk/frame.wasm send 0 < /disk/frame.bin
-/disk/frame.elf send 0 < /disk/LONGNAME.TXT
+/mnt/disk/frame.wasm recv empty
+run /mnt/disk/frame.wasm send 0 < /mnt/disk/frame.bin
+/mnt/disk/frame.elf send 0 < /mnt/disk/LONGNAME.TXT
 SOS
     cat > "$FAT_ROOT/frame-back.sos" <<'SOS'
-/disk/frame.elf recv first
-run /disk/frame.wasm recv second
-/disk/frame.elf recv empty
+/mnt/disk/frame.elf recv first
+run /mnt/disk/frame.wasm recv second
+/mnt/disk/frame.elf recv empty
 SOS
     cat > "$FAT_ROOT/packages.sos" <<'SOS'
 ls /pkg
@@ -458,11 +458,14 @@ run /pkg/absent || export PKGTEST=$PKGTEST-inactive
 echo changed > /pkg/count || export PKGTEST=$PKGTEST-ro
 cmp /pkg/count /pkg/limited && echo pkg-cmp-ok
 export PATH=/pkg:/bin
-count -c /disk/frame.bin > /tmp/pkg-out
+count -c /mnt/disk/frame.bin > /tmp/pkg-out || export PKGTEST=$PKGTEST-nomnt
+caps grant-path /mnt/disk r
+count -c /mnt/disk/frame.bin > /tmp/pkg-out
 cat /tmp/pkg-out
-run /pkg/sum < /disk/frame.bin
-/pkg/limited -c /disk/frame.bin || export PKGTEST=$PKGTEST-caps
-run /pkg/limited -c /disk/frame.bin || export PKGTEST=$PKGTEST-run
+run /pkg/sum < /mnt/disk/frame.bin
+/pkg/limited -c /mnt/disk/frame.bin || export PKGTEST=$PKGTEST-caps
+run /pkg/limited -c /mnt/disk/frame.bin || export PKGTEST=$PKGTEST-run
+caps revoke-path /mnt/disk r
 caps grant-safe 8000
 /bin/wc -c /safe/key.txt
 run /pkg/count -c /safe/key.txt || export PKGTEST=$PKGTEST-safe
@@ -510,7 +513,7 @@ vault 2.0 wasm available
 community/vault 1.0 elf available
 LIST
     cat > "$FAT_ROOT/graphs.sos" <<'SOS'
-cd /disk
+cd /mnt/disk
 export GRAPH=start
 pkg apply missing.graph || export GRAPH=$GRAPH-file
 pkg apply unknown.graph || export GRAPH=$GRAPH-version
@@ -519,23 +522,23 @@ pkg apply invalid-dep.graph || export GRAPH=$GRAPH-dep
 pkg apply key-clash.graph || export GRAPH=$GRAPH-clash
 call reg look part || export GRAPH=$GRAPH-clean
 pkg list > /tmp/graph-list
-cmp /tmp/graph-list /disk/boot-list.txt && echo boot-list-ok
-cmp /pkg/sum /disk/checksum.wasm && echo wasm-sum-ok
+cmp /tmp/graph-list /mnt/disk/boot-list.txt && echo boot-list-ok
+cmp /pkg/sum /mnt/disk/checksum.wasm && echo wasm-sum-ok
 call reg look sum
 call reg look lim
 pkg apply native.graph && export GRAPH=$GRAPH-update
 pkg apply native.graph && export GRAPH=$GRAPH-repeat
 pkg list > /tmp/graph-list
-cmp /tmp/graph-list /disk/native-list.txt && echo native-list-ok
+cmp /tmp/graph-list /mnt/disk/native-list.txt && echo native-list-ok
 pkg list | wc -l
-cmp /pkg/sum /disk/checksum.elf && echo elf-sum-ok
+cmp /pkg/sum /mnt/disk/checksum.elf && echo elf-sum-ok
 run /pkg/sum < frame.bin
 pkg apply empty.bin && export GRAPH=$GRAPH-empty
 test -f /pkg/sum || export GRAPH=$GRAPH-hidden
 call reg look cnt || export GRAPH=$GRAPH-nocnt
 call reg look sum || export GRAPH=$GRAPH-nosum
 call reg look vfs
-run /pkg/count -c /disk/frame.bin || export GRAPH=$GRAPH-gone
+run /pkg/count -c /mnt/disk/frame.bin || export GRAPH=$GRAPH-gone
 pkg apply native.graph && export GRAPH=$GRAPH-back
 printenv GRAPH
 unset GRAPH
@@ -545,7 +548,7 @@ SOS
     printf '%s\n' 'vault 1.0' 'peer 1.0' > "$FAT_ROOT/spaces.graph"
     printf '%s\n' 'vault 2.0' 'peer 1.0' 'sum 2.0' 'count 1.0' > "$FAT_ROOT/upgrade.graph"
     cat > "$FAT_ROOT/spaces-a.sos" <<'SOS'
-pkg apply /disk/spaces.graph
+pkg apply /mnt/disk/spaces.graph
 caps grant-pkg-safe vault 0 || echo zero-lease-denied
 caps grant-pkg-safe unknown-pkg 8000 || echo unknown-package
 caps grant-safe 8000
@@ -581,7 +584,7 @@ caps revoke-pkg-safe vault
 caps grant-pkg-safe vault 1000
 /pkg/vault /safe/vault/ttl initial lease
 caps grant-pkg-safe vault 8000
-pkg apply /disk/upgrade.graph
+pkg apply /mnt/disk/upgrade.graph
 run /pkg/vault /safe/vault/key && echo revision-kept
 caps revoke-pkg-safe vault
 run /pkg/vault /safe/vault/key || echo revoked-denied
@@ -591,19 +594,19 @@ cat /safe/vault/key
 caps revoke-safe
 SOS
     cat > "$FAT_ROOT/spaces-b.sos" <<'SOS'
-pkg apply /disk/spaces.graph
+pkg apply /mnt/disk/spaces.graph
 run /pkg/vault /safe/vault/key || echo b-lease-missing
 caps grant-pkg-safe vault 8000
 run /pkg/vault /safe/vault/key
 /pkg/vault /safe/vault/key beta
 /pkg/vault /data/spaces
 caps revoke-pkg-safe vault
-pkg apply /disk/packages.graph
+pkg apply /mnt/disk/packages.graph
 SOS
     cat > "$FAT_ROOT/spaces-back.sos" <<'SOS'
 run /pkg/vault /safe/vault/key
 caps revoke-pkg-safe vault
-pkg apply /disk/native.graph
+pkg apply /mnt/disk/native.graph
 SOS
     printf '%s\n' 'vault-a 1.0' > "$FAT_ROOT/tenant-a.graph"
     printf '%s\n' 'vault-b 1.0' > "$FAT_ROOT/tenant-b.graph"
@@ -618,19 +621,19 @@ caps probe-pkg-cache || echo pkg-cache-fault-ok
 pkg list > /tmp/ws0-list
 grep vault-a /tmp/ws0-list
 grep vault-b /tmp/ws0-list || echo ws0-hides-vault-b
-pkg apply /disk/tenant-b.graph || echo ws0-apply-b-denied
-pkg apply /disk/nonexistent.graph || echo ws0-apply-none-denied
+pkg apply /mnt/disk/tenant-b.graph || echo ws0-apply-b-denied
+pkg apply /mnt/disk/nonexistent.graph || echo ws0-apply-none-denied
 caps grant-pkg-safe vault-b 5000 || echo ws0-cap-b-denied
 caps grant-pkg-safe nonexistent 5000 || echo ws0-cap-none-denied
-pkg apply /disk/tenant-a.graph && echo ws0-apply-a-ok
-pkg apply /disk/unqualified-alt.graph || echo unqualified-alt-denied
-pkg apply /disk/qualified-alt.graph && echo qualified-alt-ok
+pkg apply /mnt/disk/tenant-a.graph && echo ws0-apply-a-ok
+pkg apply /mnt/disk/unqualified-alt.graph || echo unqualified-alt-denied
+pkg apply /mnt/disk/qualified-alt.graph && echo qualified-alt-ok
 which community/alt-only
 ls /pkg
 ls /pkg/community
 test -f /pkg/alt-only || echo thirdparty-no-shadow
-/pkg/community/alt-only < /disk/frame.bin
-pkg apply /disk/cross-source-vault.graph
+/pkg/community/alt-only < /mnt/disk/frame.bin
+pkg apply /mnt/disk/cross-source-vault.graph
 caps grant-pkg-safe vault 8000
 /pkg/vault /safe/vault/secret official-only
 /pkg/community/vault /safe/vault/secret || echo cross-source-safe-denied
@@ -640,7 +643,7 @@ caps grant-pkg-safe community/vault 8000
 /pkg/vault /safe/vault/secret
 caps revoke-pkg-safe vault
 caps revoke-pkg-safe community/vault
-pkg apply /disk/multi-realm-input.graph
+pkg apply /mnt/disk/multi-realm-input.graph
 pkg list > /tmp/multi-list
 grep @2 /tmp/multi-list
 grep @3 /tmp/multi-list
@@ -648,32 +651,32 @@ ls /pkg
 ls /pkg/@2
 ls /pkg/@3
 ls /pkg/@3/community
-cmp /pkg/sum /disk/checksum.elf && echo p2p4-cmp1-ok
-cmp /pkg/@2/sum /disk/checksum.wasm && echo p2p4-cmp2-ok
-cmp /pkg/@3/community/sum /disk/checksum.elf && echo p2p4-cmp3-ok
-/pkg/sum < /disk/frame.bin
-/pkg/@2/sum < /disk/frame.bin
-/pkg/@3/community/sum < /disk/frame.bin
+cmp /pkg/sum /mnt/disk/checksum.elf && echo p2p4-cmp1-ok
+cmp /pkg/@2/sum /mnt/disk/checksum.wasm && echo p2p4-cmp2-ok
+cmp /pkg/@3/community/sum /mnt/disk/checksum.elf && echo p2p4-cmp3-ok
+/pkg/sum < /mnt/disk/frame.bin
+/pkg/@2/sum < /mnt/disk/frame.bin
+/pkg/@3/community/sum < /mnt/disk/frame.bin
 pkg export /tmp/env.graph
-cmp /tmp/env.graph /disk/multi-realm.graph && echo p2p4-env-ok
-pkg apply /disk/native.graph
+cmp /tmp/env.graph /mnt/disk/multi-realm.graph && echo p2p4-env-ok
+pkg apply /mnt/disk/native.graph
 test -f /pkg/@2/sum || echo realm2-gone
 pkg apply /tmp/env.graph
-/pkg/@2/sum < /disk/frame.bin
-/pkg/@3/community/sum < /disk/frame.bin
+/pkg/@2/sum < /mnt/disk/frame.bin
+/pkg/@3/community/sum < /mnt/disk/frame.bin
 rm /tmp/env.graph
 rm /tmp/multi-list
 rm /tmp/ws0-list
-pkg apply /disk/native.graph
+pkg apply /mnt/disk/native.graph
 SOS
     cat > "$FAT_ROOT/pkg-ws1.sos" <<'SOS'
 pkg list > /tmp/ws1-list
 grep vault-b /tmp/ws1-list
 grep vault-a /tmp/ws1-list || echo ws1-hides-vault-a
-pkg apply /disk/tenant-a.graph || echo ws1-apply-a-denied
+pkg apply /mnt/disk/tenant-a.graph || echo ws1-apply-a-denied
 caps grant-pkg-safe vault-a 5000 || echo ws1-cap-a-denied
 caps grant-pkg-safe nonexistent 5000 || echo ws1-cap-none-denied
-pkg apply /disk/tenant-b.graph && echo ws1-apply-b-ok
+pkg apply /mnt/disk/tenant-b.graph && echo ws1-apply-b-ok
 rm /tmp/ws1-list
 SOS
     for ws in a b; do
@@ -689,13 +692,13 @@ snapshot keep
 write /data/reboot.txt $side-keep
 lore commit
 lore checkout $active
-pkg apply /disk/$graph
+pkg apply /mnt/disk/$graph
 lore status
 lore log main
 lore log keep
 run /bin/pwd first-$ws ignored
-ls /disk/bin
-write /disk/slot.txt $side-exchange
+ls /mnt/disk/bin
+write /mnt/disk/slot.txt $side-exchange
 write /data/draft.txt $side-draft
 write /tmp/volatile.txt $side-tmp
 cat /data/draft.txt
@@ -710,7 +713,7 @@ lore log main
 lore log keep
 run /bin/pwd restored-$ws-$active v2
 cat /data/reboot.txt
-cat /disk/slot.txt
+cat /mnt/disk/slot.txt
 ls /pkg | wc -l
 test -f /data/draft.txt || echo draft-gone
 test -f /tmp/volatile.txt || echo tmp-gone
@@ -722,40 +725,40 @@ lore checkout $active
 SOS
     done
     cat >> "$FAT_ROOT/read-a.sos" <<'SOS'
-cmp /pkg/sum /disk/checksum.elf && echo ra-cmp1
-run /pkg/sum < /disk/frame.bin
-cmp /pkg/@2/sum /disk/checksum.wasm && echo ra-cmp2
-run /pkg/@2/sum < /disk/frame.bin
-cmp /pkg/@3/community/sum /disk/checksum.elf && echo ra-cmp3
-run /pkg/@3/community/sum < /disk/frame.bin
+cmp /pkg/sum /mnt/disk/checksum.elf && echo ra-cmp1
+run /pkg/sum < /mnt/disk/frame.bin
+cmp /pkg/@2/sum /mnt/disk/checksum.wasm && echo ra-cmp2
+run /pkg/@2/sum < /mnt/disk/frame.bin
+cmp /pkg/@3/community/sum /mnt/disk/checksum.elf && echo ra-cmp3
+run /pkg/@3/community/sum < /mnt/disk/frame.bin
 SOS
     cat >> "$FAT_ROOT/read-b.sos" <<'SOS'
 test -f /pkg/sum || echo rb-nosum
 test -f /pkg/count || echo rb-nocount
-pkg apply /disk/native.graph
-cmp /pkg/sum /disk/checksum.elf && echo rb-cmp-ok
+pkg apply /mnt/disk/native.graph
+cmp /pkg/sum /mnt/disk/checksum.elf && echo rb-cmp-ok
 SOS
     cat > "$FAT_ROOT/fileop.sos" <<'SOS'
 caps grant-safe 8000
-/disk/fileop.elf copy /disk/demo.wasm /safe/fs.bin
-run /disk/fileop.wasm copy /safe/fs.bin /tmp/fs-copy
-/disk/fileop.wasm list /safe
-cmp /tmp/fs-copy /disk/demo.wasm && echo fop-cmp1-ok
+/mnt/disk/fileop.elf copy /mnt/disk/demo.wasm /safe/fs.bin
+run /mnt/disk/fileop.wasm copy /safe/fs.bin /tmp/fs-copy
+/mnt/disk/fileop.wasm list /safe
+cmp /tmp/fs-copy /mnt/disk/demo.wasm && echo fop-cmp1-ok
 caps revoke-safe
 mkdir /tmp/fs-dir
-/disk/fileop.wasm copy /disk/broken.elf /tmp/fs-copy
-run /disk/fileop.elf copy /tmp/fs-copy /tmp/fs-dir/short
-cmp /tmp/fs-dir/short /disk/broken.elf && echo fop-cmp2-ok
-/disk/fileop.elf copy /disk/empty.bin /tmp/fs-empty
-cmp /tmp/fs-empty /disk/empty.bin && echo fop-cmp3-ok
-/disk/fileop.elf list /tmp
-/disk/fileop.elf copy /disk/missing.bin /tmp/fs-copy
-run /disk/fileop.wasm copy /disk/input.bin /tmp/fs-copy
-/disk/fileop.wasm copy /safe/fs.bin /tmp/fs-copy
-run /disk/fileop.elf copy /disk/broken.elf /safe/fs.bin
-cmp /tmp/fs-copy /disk/broken.elf && echo fop-cmp4-ok
+/mnt/disk/fileop.wasm copy /mnt/disk/broken.elf /tmp/fs-copy
+run /mnt/disk/fileop.elf copy /tmp/fs-copy /tmp/fs-dir/short
+cmp /tmp/fs-dir/short /mnt/disk/broken.elf && echo fop-cmp2-ok
+/mnt/disk/fileop.elf copy /mnt/disk/empty.bin /tmp/fs-empty
+cmp /tmp/fs-empty /mnt/disk/empty.bin && echo fop-cmp3-ok
+/mnt/disk/fileop.elf list /tmp
+/mnt/disk/fileop.elf copy /mnt/disk/missing.bin /tmp/fs-copy
+run /mnt/disk/fileop.wasm copy /mnt/disk/input.bin /tmp/fs-copy
+/mnt/disk/fileop.wasm copy /safe/fs.bin /tmp/fs-copy
+run /mnt/disk/fileop.elf copy /mnt/disk/broken.elf /safe/fs.bin
+cmp /tmp/fs-copy /mnt/disk/broken.elf && echo fop-cmp4-ok
 caps grant-safe 1000
-run /disk/fileop.wasm lease /safe/fs.bin
+run /mnt/disk/fileop.wasm lease /safe/fs.bin
 SOS
     python3 - "$FAT_ROOT" <<'PY'
 from pathlib import Path
@@ -771,25 +774,25 @@ selected = frame * 2 + b"\x7fELF" + b"a\n" + b"bc" + b"a\nbc" + b"".join(lines[:
 PY
     : > "$FAT_ROOT/empty.bin"
     cat > "$FAT_ROOT/readers.sos" <<'SOS'
-cd /disk
+cd /mnt/disk
 /bin/cat prefix.txt
 head -n 1 -- -edge
 tail -n 1 -- -edge
 cat frame.bin > /tmp/readers
 head -c 32 window.bin >> /tmp/readers
-run /bin/tail -c 4 /disk/window.bin >> /tmp/readers
+run /bin/tail -c 4 /mnt/disk/window.bin >> /tmp/readers
 head -n 1 -- -edge >> /tmp/readers
 tail -n 1 -- -edge >> /tmp/readers
 tail -c 99 -- -edge >> /tmp/readers
 head empty.bin >> /tmp/readers
 head wc.sos >> /tmp/readers
 tail wc.sos >> /tmp/readers
-cmp /tmp/readers /disk/selected.bin && echo readers-cmp-ok
-cat input.bin | /disk/checksum.elf
+cmp /tmp/readers /mnt/disk/selected.bin && echo readers-cmp-ok
+cat input.bin | /mnt/disk/checksum.elf
 test -f /tmp/.pipe || echo native-pipe-no-tmp
 export READTEST=start
 cat missing.bin > /tmp/readers || export READTEST=$READTEST-missing
-cmp /tmp/readers /disk/empty.bin && echo readers-empty-ok
+cmp /tmp/readers /mnt/disk/empty.bin && echo readers-empty-ok
 head -n 1 window.bin || export READTEST=$READTEST-large
 head -c 0 frame.bin || export READTEST=$READTEST-head
 tail -n 0 frame.bin || export READTEST=$READTEST-tail
@@ -805,22 +808,22 @@ SOS
     printf '%s\n' '10' '20' '30' > "$FAT_ROOT/cut-expect.txt"
     printf '%s\n' 'AlphA 10' 'BetA 20' 'gAmmA 30' > "$FAT_ROOT/tr-expect.txt"
     cat > "$FAT_ROOT/textops.sos" <<'SOS'
-grep beta /disk/textops.txt > /tmp/grep-out && echo grep-hit
-cmp /tmp/grep-out /disk/grep-expect.txt && echo grep-cmp-ok
-grep missing /disk/textops.txt || echo grep-miss
+grep beta /mnt/disk/textops.txt > /tmp/grep-out && echo grep-hit
+cmp /tmp/grep-out /mnt/disk/grep-expect.txt && echo grep-cmp-ok
+grep missing /mnt/disk/textops.txt || echo grep-miss
 grep x /safe/key.txt || echo grep-denied
-sort /disk/textops.txt | uniq > /tmp/su-out
-cmp /tmp/su-out /disk/su-expect.txt && echo su-cmp-ok
+sort /mnt/disk/textops.txt | uniq > /tmp/su-out
+cmp /tmp/su-out /mnt/disk/su-expect.txt && echo su-cmp-ok
 cut -f 2 /tmp/su-out > /tmp/cut-out
-cmp /tmp/cut-out /disk/cut-expect.txt && echo cut-cmp-ok
+cmp /tmp/cut-out /mnt/disk/cut-expect.txt && echo cut-cmp-ok
 tr ab AB /tmp/su-out > /tmp/tr-out
-cmp /tmp/tr-out /disk/tr-expect.txt && echo tr-cmp-ok
-tr a xy /disk/empty.bin || echo tr-mismatch
-run /disk/repeat.elf 3 xy | /pkg/count -c
+cmp /tmp/tr-out /mnt/disk/tr-expect.txt && echo tr-cmp-ok
+tr a xy /mnt/disk/empty.bin || echo tr-mismatch
+run /mnt/disk/repeat.elf 3 xy | /pkg/count -c
 echo hello | /pkg/count -c
-run /pkg/count -c < /disk/empty.bin
+run /pkg/count -c < /mnt/disk/empty.bin
 /pkg/count || echo count-usage
-run /bin/cat < /disk/empty.bin
+run /bin/cat < /mnt/disk/empty.bin
 run /bin/head -n 1 < /tmp/su-out
 run /bin/grep alpha < /tmp/su-out
 rm /tmp/grep-out
@@ -872,18 +875,18 @@ rm -r /tmp/fu
 test -d /tmp/fu || echo rm-gone-ok
 SOS
     cat > "$FAT_ROOT/stdin.sos" <<'SOS'
-cd /disk
+cd /mnt/disk
 ./checksum.elf < input.bin > /tmp/in-native
 cd /
-run /disk/checksum.wasm < /disk/input.bin > /tmp/in-wasm
-/disk/sdk.elf | /disk/checksum.wasm
-/disk/repeat.wasm 3 xy | run /disk/checksum.elf
-/disk/checksum.wasm /disk/input.bin > /tmp/in-positional
-run /disk/checksum.elf < /disk/empty.bin > /tmp/in-empty
-run /disk/context.wasm /disk/input.bin < /disk/empty.bin
-wc -c < /disk/input.bin
-/disk/pie_demo.elf stdin-must-not-start < /disk/missing.bin > /tmp/in-native || echo stdin-rejected
-run /disk/pie_demo.elf stdin-must-not-start < /safe/key.txt > /tmp/in-wasm || echo stdin-denied
+run /mnt/disk/checksum.wasm < /mnt/disk/input.bin > /tmp/in-wasm
+/mnt/disk/sdk.elf | /mnt/disk/checksum.wasm
+/mnt/disk/repeat.wasm 3 xy | run /mnt/disk/checksum.elf
+/mnt/disk/checksum.wasm /mnt/disk/input.bin > /tmp/in-positional
+run /mnt/disk/checksum.elf < /mnt/disk/empty.bin > /tmp/in-empty
+run /mnt/disk/context.wasm /mnt/disk/input.bin < /mnt/disk/empty.bin
+wc -c < /mnt/disk/input.bin
+/mnt/disk/pie_demo.elf stdin-must-not-start < /mnt/disk/missing.bin > /tmp/in-native || echo stdin-rejected
+run /mnt/disk/pie_demo.elf stdin-must-not-start < /safe/key.txt > /tmp/in-wasm || echo stdin-denied
 cmp /tmp/in-native /tmp/in-wasm && echo stdin-cmp1-ok
 cat /tmp/in-native
 cmp /tmp/in-positional /tmp/in-empty && echo stdin-cmp2-ok
@@ -894,18 +897,18 @@ SOS
     awk 'BEGIN { for (i = 0; i < 682; i++) printf "abc"; printf "ab" }' > "$FAT_ROOT/prefix.txt"
     awk 'BEGIN { for (i = 0; i < 5458; i++) printf "abc"; printf "ab" }' > "$FAT_ROOT/prefix16k.txt"
     cat > "$FAT_ROOT/capture.sos" <<'SOS'
-/disk/repeat.elf 5500 abc > /tmp/elong
-/disk/demo.wasm > /tmp/joined
-/disk/repeat.elf 0 abc > /tmp/eempty
-run /disk/repeat.wasm 5500 abc > /tmp/wlong
-run /disk/sdk.elf >> /tmp/joined
-run /disk/repeat.wasm 0 abc > /tmp/wempty
-/disk/sdk.wasm | wc -c
-run /disk/repeat.elf 3 xy | wc -c
-/disk/broken.elf > /tmp/joined || echo bad-image-kept
-cmp /tmp/joined /disk/joined.txt && echo cap-joined-ok
-cmp /tmp/elong /disk/prefix16k.txt && echo cap-elong-ok
-cmp /tmp/wlong /disk/prefix16k.txt && echo cap-wlong-ok
+/mnt/disk/repeat.elf 5500 abc > /tmp/elong
+/mnt/disk/demo.wasm > /tmp/joined
+/mnt/disk/repeat.elf 0 abc > /tmp/eempty
+run /mnt/disk/repeat.wasm 5500 abc > /tmp/wlong
+run /mnt/disk/sdk.elf >> /tmp/joined
+run /mnt/disk/repeat.wasm 0 abc > /tmp/wempty
+/mnt/disk/sdk.wasm | wc -c
+run /mnt/disk/repeat.elf 3 xy | wc -c
+/mnt/disk/broken.elf > /tmp/joined || echo bad-image-kept
+cmp /tmp/joined /mnt/disk/joined.txt && echo cap-joined-ok
+cmp /tmp/elong /mnt/disk/prefix16k.txt && echo cap-elong-ok
+cmp /tmp/wlong /mnt/disk/prefix16k.txt && echo cap-wlong-ok
 rm /tmp/elong
 rm /tmp/wlong
 wc -c /tmp/eempty
@@ -913,37 +916,37 @@ wc -c /tmp/wempty
 SOS
     cat > "$FAT_ROOT/context.sos" <<'SOS'
 export SDK_CONTEXT=direct
-/disk/context.elf direct-elf second
-/disk/context.wasm direct-wasm second
+/mnt/disk/context.elf direct-elf second
+/mnt/disk/context.wasm direct-wasm second
 export SDK_CONTEXT=wrapped
-run /disk/context.elf run-elf tail
-run /disk/context.wasm run-wasm tail
+run /mnt/disk/context.elf run-elf tail
+run /mnt/disk/context.wasm run-wasm tail
 export SDK_CONTEXT=
-/disk/context.elf
-run /disk/context.wasm empty-wasm
+/mnt/disk/context.elf
+run /mnt/disk/context.wasm empty-wasm
 unset SDK_CONTEXT
-/disk/context.wasm
-run /disk/context.elf missing-elf
-/disk/schedule.elf direct-elf
-/disk/schedule.wasm direct-wasm
-run /disk/schedule.elf wrapped-elf
-run /disk/schedule.wasm wrapped-wasm
+/mnt/disk/context.wasm
+run /mnt/disk/context.elf missing-elf
+/mnt/disk/schedule.elf direct-elf
+/mnt/disk/schedule.wasm direct-wasm
+run /mnt/disk/schedule.elf wrapped-elf
+run /mnt/disk/schedule.wasm wrapped-wasm
 SOS
     cp "$FAT_ROOT/pie_demo.elf" "$FAT_ROOT/cat"
     printf '%s\r\n' '#!sos' 'export CHILD=$1' 'cd /' 'exit 7' 'echo script-skipped' > "$FAT_ROOT/worker"
-    printf '%s\n' '/disk/depth.sos' > "$FAT_ROOT/depth.sos"
+    printf '%s\n' '/mnt/disk/depth.sos' > "$FAT_ROOT/depth.sos"
     cat > "$FAT_ROOT/flow.sos" <<'SOS'
 # Resolve the nested script from PATH, then continue in its working directory.
-export PATH=/bin:/disk
+export PATH=/bin:/mnt/disk
 export FLOW=updated && echo $FLOW
 worker nested && echo script-skipped || echo child-$CHILD
-./disk/pie_demo.elf script-cwd
+./mnt/disk/pie_demo.elf script-cwd
 
 echo sample | wc -l && echo pipe-ok
 test yes = yes || echo script-skipped
 touch /tmp/empty.sos
 /tmp/empty.sos && echo empty-ok
-/disk/depth.sos || echo depth-recovered
+/mnt/disk/depth.sos || echo depth-recovered
 SOS
     printf '%s' 'test end = fail' >> "$FAT_ROOT/flow.sos"
     cat > "$FAT_ROOT/calls.sos" <<'SOS'
@@ -990,19 +993,19 @@ write /tmp/ro-denied.txt nope || echo ro-write-denied
 caps template apply standard
 write /tmp/ro-ok.txt yes
 cat /tmp/ro-ok.txt
-cp /disk/safe-edit.cap /tmp/safe-edit.cap
+cp /mnt/disk/safe-edit.cap /tmp/safe-edit.cap
 caps template load /tmp/safe-edit.cap
 caps template list
 caps template apply safe-edit
 ls /safe
 caps template apply standard
 ls /safe || echo safe-dropped-ok
-cp /disk/bad-safe.cap /tmp/bad-safe.cap
+cp /mnt/disk/bad-safe.cap /tmp/bad-safe.cap
 caps template load /tmp/bad-safe.cap || echo bad-tmpl-rejected
 caps system status
 caps system set-max-safe-ttl 10000
 caps system status
-cp /disk/too-long.cap /tmp/too-long.cap
+cp /mnt/disk/too-long.cap /tmp/too-long.cap
 caps template load /tmp/too-long.cap || echo ttl-policy-rejected
 caps grant-safe 20000 || echo grant-safe-ceiling-rejected
 caps system set-max-safe-ttl 60000
@@ -1013,7 +1016,7 @@ caps system set-user-caps 0x03
 caps system set-ws-quota 2 16
 caps system set-ws-quota 9 4 || echo ws-quota-invalid
 caps system probe
-cp /disk/no-store.cap /tmp/no-store.cap
+cp /mnt/disk/no-store.cap /tmp/no-store.cap
 caps template load /tmp/no-store.cap
 caps template apply no-store
 caps 10
@@ -1030,8 +1033,8 @@ ls /tmp || echo minimal-ls-denied
 caps 10
 caps template apply standard
 caps 10
-/disk/unsealed-caps.elf system set-max-safe-ttl 15000 || echo unsealed-sys-denied
-/disk/unsealed-caps.elf template apply readonly || echo unsealed-tmpl-denied
+/mnt/disk/unsealed-caps.elf system set-max-safe-ttl 15000 || echo unsealed-sys-denied
+/mnt/disk/unsealed-caps.elf template apply readonly || echo unsealed-tmpl-denied
 rm /tmp/no-store.cap
 rm /tmp/ro-ok.txt
 rm /tmp/safe-edit.cap
@@ -1053,7 +1056,7 @@ call blk xdbg 1
 caps system set-experimental off
 caps system status
 call blk xdbg 1 || echo exp-relocked-ok
-/disk/unsealed-ps.elf stats 9 || echo unsealed-stats-denied
+/mnt/disk/unsealed-ps.elf stats 9 || echo unsealed-stats-denied
 ps stats 9
 ps stats
 SOS
@@ -1147,11 +1150,11 @@ lore sync mark /data/cache local-only
 lore sync class /data/cache/draft.tmp
 lore sync class /data/sync/doc.txt
 lore sync list
-/disk/fileop.wasm mark /data/cache local-only
-/disk/fileop.wasm sync-class /data/cache/draft.tmp
-/disk/fileop.elf sync-class /data/sync/doc.txt
-lore archive export /disk/ws-a.sosa
-lore archive import /disk/ws-a.sosa restored-arc
+/mnt/disk/fileop.wasm mark /data/cache local-only
+/mnt/disk/fileop.wasm sync-class /data/cache/draft.tmp
+/mnt/disk/fileop.elf sync-class /data/sync/doc.txt
+lore archive export /mnt/disk/ws-a.sosa
+lore archive import /mnt/disk/ws-a.sosa restored-arc
 lore checkout restored-arc
 cat /data/sync/doc.txt
 test -f /data/cache/draft.tmp || echo local-only-excluded-ok
@@ -1165,9 +1168,9 @@ write /data/sync/state.lww peer-lww-v2
 write /data/sync/peer.txt from-peer
 lore commit
 lore checkout main
-lore archive export /disk/peer-b.full.sosa peer-b
-lore sync export-delta peer-b main /disk/peer-b.delta
-lore sync import-delta /disk/peer-b.delta shadow/peer-b
+lore archive export /mnt/disk/peer-b.full.sosa peer-b
+lore sync export-delta peer-b main /mnt/disk/peer-b.delta
+lore sync import-delta /mnt/disk/peer-b.delta shadow/peer-b
 ls /
 ls /shadow
 cat /shadow/peer-b/data/sync/peer.txt
@@ -1210,14 +1213,14 @@ top -b
 top -b | wc -l
 top -n 2 -d 150 && echo top-n2-ok
 top --invalid-flag || echo top-bad-flag-ok
-run /disk/wasi_demo.wasm greet world
-run /disk/repeat.elf 3 ab | run /disk/wasi_demo.wasm stdin
-run /disk/wasi_demo.wasm write tmp/wasi-out.txt wasi-payload
-run /disk/wasi_demo.wasm cat tmp/wasi-out.txt
-run /disk/wasi_demo.wasm cat ../etc/passwd || echo wasi-traversal-blocked
-run /disk/wasi_demo.wasm cat safe/key.txt || echo wasi-cap-blocked
-run /disk/wasi_demo.wasm write trash/ws-seed/data/x deny || echo wasi-erofs-blocked
-run /disk/wasi_demo.wasm exit 7 || echo wasi-exit-7
+run /mnt/disk/wasi_demo.wasm greet world
+run /mnt/disk/repeat.elf 3 ab | run /mnt/disk/wasi_demo.wasm stdin
+run /mnt/disk/wasi_demo.wasm write tmp/wasi-out.txt wasi-payload
+run /mnt/disk/wasi_demo.wasm cat tmp/wasi-out.txt
+run /mnt/disk/wasi_demo.wasm cat ../etc/passwd || echo wasi-traversal-blocked
+run /mnt/disk/wasi_demo.wasm cat safe/key.txt || echo wasi-cap-blocked
+run /mnt/disk/wasi_demo.wasm write trash/ws-seed/data/x deny || echo wasi-erofs-blocked
+run /mnt/disk/wasi_demo.wasm exit 7 || echo wasi-exit-7
 rm /tmp/wasi-out.txt
 SOS
     cat > "$FAT_ROOT/smp-gc.sos" <<'SOS'
@@ -1281,8 +1284,8 @@ ps stats
 fg %1
 echo fg-rc-$?
 jobs
-/disk/checksum.elf < /disk/frame.bin &
-wc -c < /disk/input.bin > /tmp/fg-in-len.txt
+/mnt/disk/checksum.elf < /mnt/disk/frame.bin &
+wc -c < /mnt/disk/input.bin > /tmp/fg-in-len.txt
 fg
 cat /tmp/fg-in-len.txt
 rm /tmp/fg-in-len.txt
@@ -1296,9 +1299,9 @@ jobs
 kill 1 || echo kill-pm-denied
 kill 9 || echo kill-shell-denied
 kill %9 || echo kill-nojob-ok
-cat /disk/input.bin | tr aA Aa | tr aA Aa | /disk/checksum.elf
+cat /mnt/disk/input.bin | tr aA Aa | tr aA Aa | /mnt/disk/checksum.elf
 test -f /tmp/.pipe || echo stream4-no-tmp
-cat /disk/input.bin | head -c 32 | wc -c
+cat /mnt/disk/input.bin | head -c 32 | wc -c
 ps
 echo f3-f4-script-done
 SOS
@@ -1312,7 +1315,7 @@ free
 ws shrink 0 4
 ws quota 0
 free
-/disk/unsealed-caps.elf supervise-fault vfs || echo unsealed-supervise-denied
+/mnt/disk/unsealed-caps.elf supervise-fault vfs || echo unsealed-supervise-denied
 caps supervise-fault pm || echo root-supervise-rejected
 caps supervise-fault reg
 call reg look vfs
@@ -1327,7 +1330,7 @@ caps supervise-fault vfs
 test -f /data/f5-uncommitted.txt || echo vfs-uncommitted-discarded-ok
 test -f /tmp/f5-ephemeral.txt || echo vfs-tmpfs-reset-ok
 cat /data/reboot.txt
-/pkg/sum < /disk/frame.bin
+/pkg/sum < /mnt/disk/frame.bin
 caps supervise-fault asm
 run hello
 caps supervise-fault net
@@ -1372,7 +1375,7 @@ env get APP_ENV
 snapshot env-s1
 env set APP_ENV=staging
 echo app-env-2-$APP_ENV
-rollback env-s1
+rollback env-br
 echo app-env-rb-$APP_ENV
 env status
 env set APP_ENV=keep-v1
@@ -1419,6 +1422,7 @@ echo env-net-end
 SOS
     cat > "$FAT_ROOT/env-net-reboot.sos" <<'SOS'
 echo env-net-reboot-begin
+unset --reset
 lore checkout env-br
 printenv APP_ENV
 printenv PROMOTED
@@ -1447,8 +1451,8 @@ pwd
 printenv T6_PARENT
 shell -c 'shell -c "echo depth2-ok"'
 shell -c 'echo pipe-a ; echo pipe-b' | wc -l
-shell /disk/sub-child.sos alpha beta
-shell /disk/sub-child.sos bad now || echo sub-script-rc=$?
+shell /mnt/disk/sub-child.sos alpha beta
+shell /mnt/disk/sub-child.sos bad now || echo sub-script-rc=$?
 caps check-handle
 lsdev
 lsdev -v
@@ -1462,11 +1466,93 @@ caps check-grant
 caps check-commit
 ps maps
 free -c
-/disk/pie_demo.elf aslr-1
-/disk/pie_demo.elf aslr-2
+/mnt/disk/pie_demo.elf aslr-1
+/mnt/disk/pie_demo.elf aslr-2
 ps
 free
 echo t6-t9-end
+SOS
+    cat > "$FAT_ROOT/t2-t3-t8.sos" <<'SOS'
+echo t238-begin
+free
+ls -1 /
+echo root-ls-end
+ls /mnt
+ls /app | wc -l
+ls /deps | wc -l
+write /app/x nope || echo app-ro-shell
+write /deps/x nope || echo deps-ro-shell
+write /mnt/x nope || echo mnt-ro-root
+pkg apply /mnt/disk/upgrade.graph
+/pkg/vault /app --list
+/pkg/vault /app/manifest
+/pkg/vault /app/x nope || echo app-ro-pkg
+/pkg/vault /deps --list
+/pkg/vault /deps/sum/manifest
+/pkg/vault /deps/cnt/manifest || echo deps-hide-cnt
+/pkg/vault /deps/vfs/manifest || echo deps-hide-vfs
+/pkg/vault /deps/peer/manifest || echo deps-hide-peer
+/pkg/vault /mnt/disk/README.TXT || echo mnt-pkg-denied-1
+caps grant-path /mnt/disk r
+/pkg/vault /mnt/disk/README.TXT
+/pkg/vault /mnt/disk/probe.txt x || echo mnt-pkg-write-denied
+caps revoke-path /mnt/disk r
+/pkg/vault /mnt/disk/README.TXT || echo mnt-pkg-denied-2
+pkg action bind ls blk size || echo act-shadow-ls-denied
+pkg action bind blk-sectors blk size
+pkg action bind mm-usage mm stat
+pkg action bind-pkg run-vault /pkg/vault
+pkg action list
+which blk-sectors mm-usage run-vault
+cat /bin/blk-sectors
+ls /bin | wc -l
+df | grep /bin
+call mm stat > /tmp/mm-base.txt
+mm-usage > /tmp/mm-act.txt
+cmp /tmp/mm-base.txt /tmp/mm-act.txt && echo act-zero-proc-pages-ok
+blk-sectors 1 > /tmp/act-rpc.txt
+mm-usage | wc -l > /tmp/act-pipe.txt
+cat /tmp/act-rpc.txt
+cat /tmp/act-pipe.txt
+rm /tmp/mm-base.txt
+rm /tmp/mm-act.txt
+rm /tmp/act-rpc.txt
+rm /tmp/act-pipe.txt
+run-vault /app/manifest
+pkg apply /mnt/disk/native.graph
+pkg action list
+which run-vault || echo act-pruned-ok
+pkg action clear
+ls /bin | wc -l
+pkg apply /mnt/disk/multi-realm.graph
+ws blueprint status
+free
+echo t238-end
+SOS
+    cat > "$FAT_ROOT/t8-ws1.sos" <<'SOS'
+echo t8-ws1-begin
+ws blueprint status
+ws blueprint stage --graph /mnt/disk/invalid-dep.graph || echo bp-invalid-dep-rejected
+ws blueprint stage --graph /mnt/disk/tenant-a.graph || echo bp-tenant-a-rejected
+ws blueprint status
+ws blueprint stage --graph /mnt/disk/native.graph --exp on --max-safe-ttl 45000
+ws blueprint status
+caps system status
+pkg list | grep " active" | wc -l
+ws blueprint clear
+ws blueprint status
+ws blueprint stage --graph /mnt/disk/empty.bin --exp on --max-safe-ttl 42000
+ws blueprint status
+caps system status
+call blk xdbg 1 || echo ws1-boot1-xdbg-blocked
+echo t8-ws1-end
+SOS
+    cat > "$FAT_ROOT/t8-ws1-reboot.sos" <<'SOS'
+echo t8-ws1-reboot-begin
+ws blueprint status
+caps system status
+call blk xdbg 1
+echo t8-ws1-reboot-end
 SOS
     awk 'BEGIN { for (i = 1; i <= 30; i++) printf "line %02d payload\n", i }' > "$FAT_ROOT/long30.txt"
 fi
@@ -1892,7 +1978,7 @@ inject_regression() {
     send_cmd "call blk size 0" 0.1
     send_cmd "call reg look vfs" 0.1
     send_cmd "alias blocks blk size" 0.1
-    send_cmd "/disk/calls.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/calls.sos" 0.1 "[ws0] / "
     send_cmd "blocks vfs" 0.1
     send_cmd "write /bin/echo tamper" 0.1
     send_cmd "write /data/draft.txt uncommitted" 0.1
@@ -1916,42 +2002,42 @@ inject_regression() {
     send_cmd "caps check-handle" 0.1
     send_cmd "caps probe-mmio || echo mmio-fault-ok" 0.1
     send_cmd "caps probe-ramdisk || echo ramdisk-fault-ok" 0.1
-    send_cmd "cat /disk/README.TXT" 0.1
+    send_cmd "cat /mnt/disk/README.TXT" 0.1
     send_cmd "caps" 0.1
     send_cmd "blktest" 0.1
     send_cmd "run hello" 0.1
-    send_cmd "run /disk/pie_demo.elf hello-wx" 0.1
-    send_cmd "run /disk/pie_demo.elf wx-fault" 0.1
-    send_cmd "run /disk/pie_demo.elf guard-fault" 0.1
-    send_cmd "run /disk/demo.wasm" 0.1
-    send_cmd "/disk/sdk.elf && echo sdk-elf-returned" 0.1
-    send_cmd "/disk/sdk.wasm && echo sdk-wasm-returned" 0.1
-    send_cmd "/disk/context.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/utils.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/echo.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/wc.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/packages.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/graphs.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/spaces-a.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/readers.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/textops.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/fileutils.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/status.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/capture.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/stdin.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/fileop.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/caps-s2.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/runtime-24a.sos" 0.1 "[ws0] / "
+    send_cmd "run /mnt/disk/pie_demo.elf hello-wx" 0.1
+    send_cmd "run /mnt/disk/pie_demo.elf wx-fault" 0.1
+    send_cmd "run /mnt/disk/pie_demo.elf guard-fault" 0.1
+    send_cmd "run /mnt/disk/demo.wasm" 0.1
+    send_cmd "/mnt/disk/sdk.elf && echo sdk-elf-returned" 0.1
+    send_cmd "/mnt/disk/sdk.wasm && echo sdk-wasm-returned" 0.1
+    send_cmd "/mnt/disk/context.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/utils.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/echo.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/wc.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/packages.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/graphs.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/spaces-a.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/readers.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/textops.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/fileutils.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/status.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/capture.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/stdin.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/fileop.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/caps-s2.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/runtime-24a.sos" 0.1 "[ws0] / "
     send_cmd "write /tmp/echo invalid-image" 0.1
-    send_cmd "export PATH=/tmp:/disk:/bin" 0.1
+    send_cmd "export PATH=/tmp:/mnt/disk:/bin" 0.1
     send_cmd "cat plain-arg" 0.1
     send_cmd "echo shadow-fallback" 0.1
     send_cmd "run echo sealed after shadow" 0.1
     send_cmd "/bin/echo after-failure" 0.1
-    send_cmd "/disk/pie_demo.elf abs-pie" 0.1
-    send_cmd "cd /disk" 0.1
+    send_cmd "/mnt/disk/pie_demo.elf abs-pie" 0.1
+    send_cmd "cd /mnt/disk" 0.1
     send_cmd "./demo.wasm" 0.1
-    send_cmd '/disk/flow.sos || echo script-failed' 0.1 "[ws0] / "
+    send_cmd '/mnt/disk/flow.sos || echo script-failed' 0.1 "[ws0] / "
     send_cmd 'echo session-$CHILD' 0.1
     send_cmd "cd /" 0.1
     send_cmd "export PATH=/bin" 0.1
@@ -1972,32 +2058,34 @@ inject_regression() {
     send_cmd "ws switch 1" 0.1 "[ws1] /tmp "
     send_cmd "ws recv" 0.1 "[ws1] /tmp "
     send_cmd "ws switch 0" 0.1 "[ws0] / "
-    send_cmd "/disk/frame-a.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/frame-a.sos" 0.1 "[ws0] / "
     send_cmd "caps grant-pkg-safe vault 30000" 0.1 "[ws0] / "
     send_cmd "ws switch 1" 0.1 "[ws1] /tmp "
-    send_cmd "/disk/frame-b.sos" 0.1 "[ws1] /tmp "
-    send_cmd 'cmp /pkg/sum /disk/checksum.wasm && echo b-wasm-ok' 0.1 "[ws1] /tmp "
+    send_cmd "/mnt/disk/frame-b.sos" 0.1 "[ws1] /tmp "
+    send_cmd 'cmp /pkg/sum /mnt/disk/checksum.wasm && echo b-wasm-ok' 0.1 "[ws1] /tmp "
     send_cmd '/pkg/sum' 0.1 "[ws1] /tmp "
-    send_cmd 'run /pkg/count -c /disk/frame.bin' 0.1 "[ws1] /tmp "
-    send_cmd "/disk/spaces-b.sos" 0.1 "[ws1] /tmp "
-    send_cmd "/disk/pkg-ws1.sos" 0.1 "[ws1] /tmp "
+    send_cmd 'caps grant-path /mnt/disk r' 0.1 "[ws1] /tmp "
+    send_cmd 'run /pkg/count -c /mnt/disk/frame.bin' 0.1 "[ws1] /tmp "
+    send_cmd 'caps revoke-path /mnt/disk r' 0.1 "[ws1] /tmp "
+    send_cmd "/mnt/disk/spaces-b.sos" 0.1 "[ws1] /tmp "
+    send_cmd "/mnt/disk/pkg-ws1.sos" 0.1 "[ws1] /tmp "
     # Pre-seed ws 1 main branch for Round 2B-2 live cross-VM sync before save-b snapshots main/keep
     send_cmd "mkdir /data/cache" 0.1 "[ws1] /tmp "
     send_cmd "write /data/from-ws1.txt live-ws1-to-ws0" 0.1 "[ws1] /tmp "
     send_cmd "write /data/cache/local-ws1.tmp never-sync" 0.1 "[ws1] /tmp "
     send_cmd "lore sync mark /data/cache local-only" 0.1 "[ws1] /tmp "
     send_cmd "lore commit" 0.1 "[ws1] /tmp "
-    send_cmd "/disk/save-b.sos" 0.1 "[ws1] /tmp "
+    send_cmd "/mnt/disk/save-b.sos" 0.1 "[ws1] /tmp "
     send_cmd 'echo boot-b-$INIT' 0.1
     send_cmd "ws switch 0" 0.1 "[ws0] / "
-    send_cmd "cmp /pkg/sum /disk/checksum.elf && echo a-elf-ok" 0.1 "[ws0] / "
-    send_cmd "/disk/spaces-back.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/frame-back.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/pkg-p2p4.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/ws-lifecycle.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/sync-d2d3.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/top-wasi.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/save-a.sos" 0.1 "[ws0] / "
+    send_cmd "cmp /pkg/sum /mnt/disk/checksum.elf && echo a-elf-ok" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/spaces-back.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/frame-back.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/pkg-p2p4.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/ws-lifecycle.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/sync-d2d3.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/top-wasi.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/save-a.sos" 0.1 "[ws0] / "
     send_cmd 'echo resumed-a-$INIT' 0.1
     # Phase 2.1a W4: Background Non-Daemon Freeze / Thaw / Daemon 端到端验收
     send_cmd "echo w4-begin" 0.1 "[ws0] / "
@@ -2045,7 +2133,7 @@ inject_regression() {
     send_cmd "ws list" 0.1 "[ws0] / "
     send_cmd "ws switch 2" 0.2 "[ws2] / "
     send_cmd "ls" 0.1 "[ws2] / "
-    send_cmd "ls /disk || echo ws2-no-disk-ok" 0.1 "[ws2] / "
+    send_cmd "ls /mnt/disk || echo ws2-no-disk-ok" 0.1 "[ws2] / "
     send_cmd "df" 0.1 "[ws2] / "
     send_cmd "write /data/ws2.txt hello-from-ws2" 0.1 "[ws2] / "
     send_cmd "cat /data/ws2.txt" 0.1 "[ws2] / "
@@ -2102,7 +2190,7 @@ inject_regression() {
     send_cmd "echo '\$TAG \$?'" 0.1 "[ws0] / "
     send_cmd "history" 0.1 "[ws0] / "
     send_cmd "history -c" 0.1 "[ws0] / "
-    send_cmd "cat /disk/textops.txt | grep a | sort | uniq" 0.1 "[ws0] / "
+    send_cmd "cat /mnt/disk/textops.txt | grep a | sort | uniq" 0.1 "[ws0] / "
     send_cmd "echo first > /tmp/append.txt ; echo second >> /tmp/append.txt ; wc -l /tmp/append.txt" 0.1 "[ws0] / "
     send_cmd "test -f /tmp/no-such-file ; echo after-semi \$?" 0.1 "[ws0] / "
     send_top_interactive
@@ -2115,7 +2203,7 @@ inject_regression() {
     # Round 2B-2: Live Two-VM ws 1 -> ws 0 32B Mailbox Incremental CAS Sync
     send_cmd "echo r2b2-begin" 0.1 "[ws0] / "
     send_cmd "ws switch 1" 0.2 "[ws1] /tmp "
-    send_cmd "cp /disk/serve-ws1.sos /tmp/serve.sos" 0.1 "[ws1] /tmp "
+    send_cmd "cp /mnt/disk/serve-ws1.sos /tmp/serve.sos" 0.1 "[ws1] /tmp "
     send_cmd "/tmp/serve.sos" 0.2 "[ws0] / "
     send_cmd "lore sync pull-ws 1 shadow/ws1" 0.2 "[ws0] / "
     send_cmd "cat /shadow/ws1/data/from-ws1.txt" 0.1 "[ws0] / "
@@ -2127,12 +2215,12 @@ inject_regression() {
     send_cmd "echo r2b2-end" 0.1 "[ws0] / "
     # Round 2B-1 (pre-reboot): S2 Policy & Custom CAP Template Cold-Reboot Persistence
     send_cmd "echo r2b1-begin" 0.1 "[ws0] / "
-    send_cmd "cp /disk/persist-t.cap /tmp/persist-t.cap" 0.1 "[ws0] / "
+    send_cmd "cp /mnt/disk/persist-t.cap /tmp/persist-t.cap" 0.1 "[ws0] / "
     send_cmd "caps template load /tmp/persist-t.cap" 0.1 "[ws0] / "
     send_cmd "caps system set-max-safe-ttl 25000" 0.1 "[ws0] / "
     send_cmd "caps system set-experimental on" 0.1 "[ws0] / "
     send_cmd "echo r2b1-end" 0.1 "[ws0] / "
-    # Batch UX-2: df / which / free / uptime / uname, cd / cd -, alias / unalias & /disk/.history persistence
+    # Batch UX-2: df / which / free / uptime / uname, cd / cd -, alias / unalias & /mnt/disk/.history persistence
     send_cmd "echo ux2-begin" 0.1 "[ws0] / "
     send_cmd "df" 0.1 "[ws0] / "
     send_cmd "df | grep /pkg" 0.1 "[ws0] / "
@@ -2181,7 +2269,7 @@ inject_regression() {
     send_hotkey_ctrl_rbrack
     send_cmd "more --help" 0.1 "[ws0] / "
     send_cmd "ls /bin | more | wc -l" 0.1 "[ws0] / "
-    send_cmd "cp /disk/long30.txt /tmp/long30.txt" 0.1 "[ws0] / "
+    send_cmd "cp /mnt/disk/long30.txt /tmp/long30.txt" 0.1 "[ws0] / "
     send_more_interactive
     send_cmd "rm /tmp/long30.txt" 0.1 "[ws0] / "
     send_cmd "edit --help" 0.1 "[ws0] / "
@@ -2190,18 +2278,22 @@ inject_regression() {
     send_cmd "rm /tmp/edited.txt" 0.1 "[ws0] / "
     send_cmd "echo ux3-end" 0.1 "[ws0] / "
     # Foundation 1 & 2 E2E: 4-Core Attention SMP (ws attention / sched_info) + Live lore gc Dual-Arena Compaction
-    send_cmd "/disk/smp-gc.sos" 0.2 "[ws0] / "
+    send_cmd "/mnt/disk/smp-gc.sos" 0.2 "[ws0] / "
     # Foundation 3 & 4 E2E: MAX_PROCS=32, Attention Scheduler, Streaming Pipes, Background Jobs/fg/kill & PLIC UART0 RX IRQs
-    send_cmd "/disk/f3-f4.sos" 0.2 "[ws0] / "
+    send_cmd "/mnt/disk/f3-f4.sos" 0.2 "[ws0] / "
     send_cmd "sleep 1" 0.1 "[ws0] / "
     send_cmd "ws irqs" 0.1 "[ws0] / "
     send_cmd "echo f3-f4-end" 0.1 "[ws0] / "
     # Foundation 5 E2E: 4 KiB W^X PIE Services, Unified service-mm + Online Interactive ws grow/shrink, & Service Supervision Tree
-    send_cmd "/disk/f5.sos" 0.3 "[ws0] / "
+    send_cmd "/mnt/disk/f5.sos" 0.3 "[ws0] / "
     # ADR-T1 3-Tier Versioned Env + VirtIO/Simulated Network Micro-Stack & Tools E2E
-    send_cmd "/disk/env-net.sos" 0.3 "[ws0] / "
+    send_cmd "/mnt/disk/env-net.sos" 0.3 "[ws0] / "
     # ADR-T6 Reentrant Multi-Session Shell & /bin/shutdown + ADR-T9 FDT/PLIC User-Space IRQs & /bin/lsdev E2E
-    send_cmd "/disk/t6-t9.sos" 0.3 "[ws0] / "
+    send_cmd "/mnt/disk/t6-t9.sos" 0.3 "[ws0] / "
+    send_cmd "/mnt/disk/t2-t3-t8.sos" 0.3 "[ws0] / "
+    send_cmd "ws switch 1" 0.2 "[ws1] /tmp "
+    send_cmd "/mnt/disk/t8-ws1.sos" 0.2 "[ws1] /tmp "
+    send_cmd "ws switch 0" 0.2 "[ws0] / "
     send_cmd "shell" 0.1 "[ws0] / "
     send_cmd "echo interactive-subshell-ok" 0.1 "[ws0] / "
     send_cmd "exit" 0.1 "[ws0] / "
@@ -2212,15 +2304,16 @@ inject_regression() {
 }
 
 inject_recovery() {
-    send_cmd "/disk/read-a.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/read-a.sos" 0.1 "[ws0] / "
     send_cmd "ws send 1 wake" 0.1 "[ws0] / "
     send_cmd "ws switch 1" 0.1 "[ws1] /tmp "
-    send_cmd "/disk/read-b.sos" 0.1 "[ws1] /tmp "
+    send_cmd "/mnt/disk/read-b.sos" 0.1 "[ws1] /tmp "
+    send_cmd "/mnt/disk/t8-ws1-reboot.sos" 0.1 "[ws1] /tmp "
     send_cmd "ws switch 0" 0.1 "[ws0] / "
-    send_cmd "cat /disk/slot.txt" 0.1 "[ws0] / "
+    send_cmd "cat /mnt/disk/slot.txt" 0.1 "[ws0] / "
     send_cmd "cat /data/reboot.txt" 0.1 "[ws0] / "
-    send_cmd "/disk/trash-reboot.sos" 0.1 "[ws0] / "
-    send_cmd "/disk/sync-reboot.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/trash-reboot.sos" 0.1 "[ws0] / "
+    send_cmd "/mnt/disk/sync-reboot.sos" 0.1 "[ws0] / "
     send_cmd "echo r2b1-reboot-begin" 0.1 "[ws0] / "
     send_cmd "caps system status" 0.1 "[ws0] / "
     send_cmd "caps template list" 0.1 "[ws0] / "
@@ -2229,8 +2322,8 @@ inject_recovery() {
     send_cmd "echo ux2-reboot-begin" 0.1 "[ws0] / "
     send_cmd "history" 0.1 "[ws0] / "
     send_cmd "echo ux2-reboot-end" 0.1 "[ws0] / "
-    send_cmd "/disk/expand-reboot.sos" 0.2 "[ws0] / "
-    send_cmd "/disk/env-net-reboot.sos" 0.2 "[ws0] / "
+    send_cmd "/mnt/disk/expand-reboot.sos" 0.2 "[ws0] / "
+    send_cmd "/mnt/disk/env-net-reboot.sos" 0.2 "[ws0] / "
     send_cmd "lsdev" 0.1 "[ws0] / "
     send_cmd "sleep 30 &" 0.1 "[ws0] / "
     send_cmd "shutdown" 0.1
@@ -2528,7 +2621,7 @@ assert_log "[ScriptOS boot] HS mode CONFIRMED" "HS Hypervisor 启动 (via dmesg)
 assert_log "[ws0]" "Workspace 0 Shell 就绪"
 assert_command_output "" "ScriptOS v0.2 (riscv64, HiveBase, 512 MiB)" exact
 assert_command_output "" "Workspace ws0 ready — type 'help' for commands, 'dmesg' for boot log." exact
-assert_command_output "" "wc: /disk/missing.bin: no such file or directory" exact
+assert_command_output "" "wc: /mnt/disk/missing.bin: no such file or directory" exact
 assert_command_output "" "shell: init.sos returned 1" exact
 # Batch UX-1: 静默纯净启动横幅、16 KiB dmesg 环 + dmesg -c、标准 echo/-n、80 列彩色多列 ls + 管道纯文本降级、红/绿状态码提示符与零旧噪声验收
 python3 - "$LOG" <<'PYUX1'
@@ -2685,12 +2778,12 @@ assert_command_output "ps" "ps -> 11 entries (list printed by service-pm)" exact
 assert_log "ipc-reg schemas: 7 services" "类型化服务指令契约注册表"
 assert_command_output "call blk size 0" "65536 512" exact
 assert_command_output "call reg look vfs" "6 0" exact
-assert_command_output "/disk/calls.sos" "65536 512" exact
-assert_command_output "/disk/calls.sos" "10" exact
-assert_command_output "/disk/calls.sos" "0" exact
-assert_command_output "/disk/calls.sos" "call: error 2" exact
+assert_command_output "/mnt/disk/calls.sos" "65536 512" exact
+assert_command_output "/mnt/disk/calls.sos" "10" exact
+assert_command_output "/mnt/disk/calls.sos" "0" exact
+assert_command_output "/mnt/disk/calls.sos" "call: error 2" exact
 for result in alias-called bad-number invalid-disk unknown-op no-text-layout; do
-    assert_command_output "/disk/calls.sos" "$result" exact
+    assert_command_output "/mnt/disk/calls.sos" "$result" exact
 done
 assert_command_output "blocks vfs" "6 0" exact
 assert_command_output "write /bin/echo tamper" "write: /bin/echo: read-only file system" exact
@@ -2716,9 +2809,9 @@ assert_command_output "run /safe/key.txt" "run: pm CMD_RUN failed (err 6)"
 assert_log "pie-elf: relocated ok base=0x4" "RISC-V PIE ELF 4KiB 随机基址装载与重定位"
 assert_log " arg=hello-wx" "RISC-V PIE ELF 参数传递"
 assert_log "stval=0x00000000402efffc" "4KiB 硬件 Guard Page 越界拦截"
-assert_command_output "run /disk/demo.wasm" "WASM42"
+assert_command_output "run /mnt/disk/demo.wasm" "WASM42"
 for carrier in elf wasm; do
-    command_line="/disk/sdk.$carrier && echo sdk-$carrier-returned"
+    command_line="/mnt/disk/sdk.$carrier && echo sdk-$carrier-returned"
     assert_command_output "$command_line" "hello from sos-app" exact
     assert_command_output "$command_line" "sdk-$carrier-returned" exact
 done
@@ -2726,52 +2819,52 @@ for line in 'args=[direct-elf][second] env=[direct]' 'args=[direct-wasm][second]
     'args=[run-elf][tail] env=[wrapped]' 'args=[run-wasm][tail] env=[wrapped]' \
     'args=[<none>][<none>] env=[]' 'args=[empty-wasm][<none>] env=[]' \
     'args=[<none>][<none>] env=[<none>]' 'args=[missing-elf][<none>] env=[<none>]'; do
-    assert_command_output "/disk/context.sos" "$line" exact
+    assert_command_output "/mnt/disk/context.sos" "$line" exact
 done
 for route in direct-elf direct-wasm wrapped-elf wrapped-wasm; do
-    assert_command_output "/disk/context.sos" "$route resumed with monotonic ticks" exact
+    assert_command_output "/mnt/disk/context.sos" "$route resumed with monotonic ticks" exact
 done
 for result in '/tmp' '5' 'utils-cmp-ok' 'sleep: usage: sleep <secs>' \
     'sleep: invalid seconds' 'usage-handled' \
     'invalid-handled' 'args=[shadow-one][shadow-two] env=[<none>]'; do
-    assert_command_output "/disk/utils.sos" "$result" exact
+    assert_command_output "/mnt/disk/utils.sos" "$result" exact
 done
 for result in 'start-limit-redir-clean' \
     'echo-cmp-ok' 'shell words' \
     'named words' '11'; do
-    assert_command_output "/disk/echo.sos" "$result" exact
+    assert_command_output "/mnt/disk/echo.sos" "$result" exact
 done
 for captured in 'direct one two' 'split one two' 'pipe words'; do
-    assert_command_output "/disk/echo.sos" "$captured" absent
+    assert_command_output "/mnt/disk/echo.sos" "$captured" absent
 done
 for result in '48640' '190' \
-    '0 0 /disk/empty.bin' '0' \
-    '1 4 /disk/-edge' '4' \
+    '0 0 /mnt/disk/empty.bin' '0' \
+    '1 4 /mnt/disk/-edge' '4' \
     '2' 'wc: unknown option -z' \
     'wc: usage: wc [-l|-c] [path]' \
-    'wc: /disk/missing.bin: no such file or directory' \
+    'wc: /mnt/disk/missing.bin: no such file or directory' \
     'wc: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' \
     'start-option-conflict-usage-missing-denied'; do
-    assert_command_output "/disk/wc.sos" "$result" exact
+    assert_command_output "/mnt/disk/wc.sos" "$result" exact
 done
 for result in '7 1' 'pkg-cmp-ok' \
     '32' '00000020 05e5ce65' \
-    'wc: /disk/frame.bin: permission denied (CAP_FS_READ)' \
+    'wc: /mnt/disk/frame.bin: permission denied (CAP_FS_READ)' \
     '15' 'wc: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' \
     'shell: /pkg/count: read-only file system' \
-    'start-unbound-hidden-inactive-ro-caps-run-safe'; do
-    assert_command_output "/disk/packages.sos" "$result" exact
+    'start-unbound-hidden-inactive-ro-nomnt-caps-run-safe'; do
+    assert_command_output "/mnt/disk/packages.sos" "$result" exact
 done
-assert_command_output "/disk/packages.sos" "sum"
-assert_command_output "/disk/packages.sos" "count"
-assert_command_output "/disk/packages.sos" "limited"
+assert_command_output "/mnt/disk/packages.sos" "sum"
+assert_command_output "/mnt/disk/packages.sos" "count"
+assert_command_output "/mnt/disk/packages.sos" "limited"
 assert_command_output "/pkg/sum" "00000000 811c9dc5" exact
-assert_command_output "run /pkg/count -c /disk/frame.bin" "32" exact
+assert_command_output "run /pkg/count -c /mnt/disk/frame.bin" "32" exact
 for result in 'pkg: no such file or directory' 'pkg: version or dependency missing' \
     'pkg: invalid graph' 'pkg: registration or access denied' \
     'boot-list-ok' 'native-list-ok' 'wasm-sum-ok' 'elf-sum-ok' '14' '00000020 05e5ce65' '7 1' '6 0' \
     'start-file-version-name-dep-clash-clean-update-repeat-empty-hidden-nocnt-nosum-gone-back'; do
-    assert_command_output "/disk/graphs.sos" "$result" exact
+    assert_command_output "/mnt/disk/graphs.sos" "$result" exact
 done
 for result in 'zero-lease-denied' 'unknown-package' \
     'set /safe/vault/key error 7' 'general-lease-denied' \
@@ -2787,17 +2880,17 @@ for result in 'zero-lease-denied' 'unknown-package' \
     'set /tmp/peer/fault = wasm' 'wasm-fault' 'get /tmp/peer/fault error 1' \
     'set /safe/vault/ttl = initial' 'expiry /safe/vault/ttl error 7' \
     'revision-kept' 'revoked-denied'; do
-    assert_command_output "/disk/spaces-a.sos" "$result" exact
+    assert_command_output "/mnt/disk/spaces-a.sos" "$result" exact
 done
-assert_command_output "/disk/spaces-a.sos" "terminated unexpectedly (cause=Fault)"
-assert_command_output "/disk/spaces-a.sos" "service-exec: interpreter error: Trap"
+assert_command_output "/mnt/disk/spaces-a.sos" "terminated unexpectedly (cause=Fault)"
+assert_command_output "/mnt/disk/spaces-a.sos" "service-exec: interpreter error: Trap"
 for result in 'get /safe/vault/key error 7' 'b-lease-missing' \
     'get /safe/vault/key error 1' 'set /safe/vault/key = beta' 'get /data/spaces error 1'; do
-    assert_command_output "/disk/spaces-b.sos" "$result" exact
+    assert_command_output "/mnt/disk/spaces-b.sos" "$result" exact
 done
-assert_command_output "/disk/spaces-back.sos" "get /safe/vault/key = alpha" exact
-assert_command_output "cmp /pkg/sum /disk/checksum.wasm && echo b-wasm-ok" "b-wasm-ok" exact
-assert_command_output "cmp /pkg/sum /disk/checksum.elf && echo a-elf-ok" "a-elf-ok" exact
+assert_command_output "/mnt/disk/spaces-back.sos" "get /safe/vault/key = alpha" exact
+assert_command_output "cmp /pkg/sum /mnt/disk/checksum.wasm && echo b-wasm-ok" "b-wasm-ok" exact
+assert_command_output "cmp /pkg/sum /mnt/disk/checksum.elf && echo a-elf-ok" "a-elf-ok" exact
 for result in \
     'pkg-cache-fault-ok' \
     'vault-a 1.0 elf available [private]' \
@@ -2830,15 +2923,15 @@ for result in \
     'pkg export /tmp/env.graph -> ok (50 bytes)' \
     'p2p4-env-ok' \
     'realm2-gone'; do
-    assert_command_output "/disk/pkg-p2p4.sos" "$result" exact
+    assert_command_output "/mnt/disk/pkg-p2p4.sos" "$result" exact
 done
 for entry in 'community/' 'alt-only' '@2/' '@3/'; do
-    assert_command_output "/disk/pkg-p2p4.sos" "$entry"
+    assert_command_output "/mnt/disk/pkg-p2p4.sos" "$entry"
 done
-assert_command_output "/disk/pkg-p2p4.sos" "scause=13"
-assert_command_output "/disk/pkg-p2p4.sos" "stval=0x0000000089600000"
-assert_command_output "/disk/pkg-p2p4.sos" "caps: ERROR pkg-cache readable" absent
-assert_command_output "/disk/pkg-p2p4.sos" "vault-b 1.0" absent
+assert_command_output "/mnt/disk/pkg-p2p4.sos" "scause=13"
+assert_command_output "/mnt/disk/pkg-p2p4.sos" "stval=0x0000000089600000"
+assert_command_output "/mnt/disk/pkg-p2p4.sos" "caps: ERROR pkg-cache readable" absent
+assert_command_output "/mnt/disk/pkg-p2p4.sos" "vault-b 1.0" absent
 for result in \
     'vault-b 1.0 elf available [private]' \
     'ws1-hides-vault-a' \
@@ -2849,9 +2942,9 @@ for result in \
     'caps: package lease nonexistent -> NotFound' \
     'ws1-cap-none-denied' \
     'ws1-apply-b-ok'; do
-    assert_command_output "/disk/pkg-ws1.sos" "$result" exact
+    assert_command_output "/mnt/disk/pkg-ws1.sos" "$result" exact
 done
-assert_command_output "/disk/pkg-ws1.sos" "vault-a 1.0" absent
+assert_command_output "/mnt/disk/pkg-ws1.sos" "vault-a 1.0" absent
 # Phase 2.1b (W2 + W3 + W5) 端到端验收
 for result in \
     'trash/' \
@@ -2886,10 +2979,10 @@ for result in \
     'full-edited' \
     'lore trash purge ws-ephemeral -> ok' \
     'purge-gone-ok'; do
-    assert_command_output "/disk/ws-lifecycle.sos" "$result"
+    assert_command_output "/mnt/disk/ws-lifecycle.sos" "$result"
 done
-assert_command_output "/disk/ws-lifecycle.sos" "2" exact
-assert_command_output "/disk/ws-lifecycle.sos" "1" exact
+assert_command_output "/mnt/disk/ws-lifecycle.sos" "2" exact
+assert_command_output "/mnt/disk/ws-lifecycle.sos" "1" exact
 # Phase 2.3 (D2 + D3) 同步标记、离线归档、增量 CAS Delta 同步与只读 /shadow 端到端验收
 for result in \
     'lore sync mark /data/cache -> local-only ok' \
@@ -2900,15 +2993,15 @@ for result in \
     'mark /data/cache = local-only' \
     'sync-class /data/cache/draft.tmp = local-only' \
     'sync-class /data/sync/doc.txt = sync' \
-    'lore archive export main -> /disk/ws-a.sosa ok (' \
+    'lore archive export main -> /mnt/disk/ws-a.sosa ok (' \
     'bytes, excluded=1)' \
-    'lore archive import /disk/ws-a.sosa -> restored-arc ok (new=0, dedup=' \
+    'lore archive import /mnt/disk/ws-a.sosa -> restored-arc ok (new=0, dedup=' \
     'sync-v1' \
     'local-only-excluded-ok' \
     'lore archive import /tmp/bad.sosa -> bad-arc Store' \
     'bad-archive-rejected' \
-    'lore sync export-delta peer-b (base main) -> /disk/peer-b.delta ok (' \
-    'lore sync import-delta /disk/peer-b.delta -> shadow/peer-b ok (new=0, dedup=' \
+    'lore sync export-delta peer-b (base main) -> /mnt/disk/peer-b.delta ok (' \
+    'lore sync import-delta /mnt/disk/peer-b.delta -> shadow/peer-b ok (new=0, dedup=' \
     'shadow/' \
     'peer-b/' \
     'from-peer' \
@@ -2921,7 +3014,7 @@ for result in \
     'shadow-checkout-denied' \
     'lore merge peer-b -> ok (conflicts=0, dirty=2)' \
     'peer-lww-v2'; do
-    assert_command_output "/disk/sync-d2d3.sos" "$result"
+    assert_command_output "/mnt/disk/sync-d2d3.sos" "$result"
 done
 python3 - "$LOG" <<'PYD2D3'
 from pathlib import Path
@@ -2929,16 +3022,16 @@ import re
 import sys
 
 log = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", Path(sys.argv[1]).read_text(errors="replace").replace("\r", ""))
-parts = re.split(r"\[ws0\] /[^>\n]*> /disk/sync-d2d3\.sos\n", log, maxsplit=1)
+parts = re.split(r"\[ws0\] /[^>\n]*> /mnt/disk/sync-d2d3\.sos\n", log, maxsplit=1)
 if len(parts) != 2:
-    sys.exit("D2/D3 验收失败: 日志中缺少 /disk/sync-d2d3.sos 区间")
+    sys.exit("D2/D3 验收失败: 日志中缺少 /mnt/disk/sync-d2d3.sos 区间")
 sec = re.split(r"\[ws[01]\] /[^>\n]*> ", parts[1], maxsplit=1)[0]
 
-m_arc = re.search(r"^lore archive export main -> /disk/ws-a\.sosa ok \((\d+) bytes, excluded=(\d+)\)$", sec, re.M)
-m_imp = re.search(r"^lore archive import /disk/ws-a\.sosa -> restored-arc ok \(new=(\d+), dedup=(\d+)\)$", sec, re.M)
-m_full = re.search(r"^lore archive export peer-b -> /disk/peer-b\.full\.sosa ok \((\d+) bytes, excluded=(\d+)\)$", sec, re.M)
-m_dlt = re.search(r"^lore sync export-delta peer-b \(base main\) -> /disk/peer-b\.delta ok \((\d+) bytes, objects=(\d+)\)$", sec, re.M)
-m_dimp = re.search(r"^lore sync import-delta /disk/peer-b\.delta -> shadow/peer-b ok \(new=(\d+), dedup=(\d+)\)$", sec, re.M)
+m_arc = re.search(r"^lore archive export main -> /mnt/disk/ws-a\.sosa ok \((\d+) bytes, excluded=(\d+)\)$", sec, re.M)
+m_imp = re.search(r"^lore archive import /mnt/disk/ws-a\.sosa -> restored-arc ok \(new=(\d+), dedup=(\d+)\)$", sec, re.M)
+m_full = re.search(r"^lore archive export peer-b -> /mnt/disk/peer-b\.full\.sosa ok \((\d+) bytes, excluded=(\d+)\)$", sec, re.M)
+m_dlt = re.search(r"^lore sync export-delta peer-b \(base main\) -> /mnt/disk/peer-b\.delta ok \((\d+) bytes, objects=(\d+)\)$", sec, re.M)
+m_dimp = re.search(r"^lore sync import-delta /mnt/disk/peer-b\.delta -> shadow/peer-b ok \(new=(\d+), dedup=(\d+)\)$", sec, re.M)
 if not all((m_arc, m_imp, m_full, m_dlt, m_dimp)):
     sys.exit(f"D2/D3 验收失败: 缺少归档或增量输出锚点\n{sec}")
 arc_bytes, arc_excl = int(m_arc[1]), int(m_arc[2])
@@ -2980,9 +3073,9 @@ for result in \
     'wasi-write: err=69' \
     'wasi-erofs-blocked' \
     'wasi-exit-7'; do
-    assert_command_output "/disk/top-wasi.sos" "$result"
+    assert_command_output "/mnt/disk/top-wasi.sos" "$result"
 done
-assert_command_output "/disk/top-wasi.sos" "service-exec: interpreter error" absent
+assert_command_output "/mnt/disk/top-wasi.sos" "service-exec: interpreter error" absent
 python3 - "$LOG" <<'PYTOPWASI'
 from pathlib import Path
 import re
@@ -2990,10 +3083,10 @@ import sys
 
 raw = Path(sys.argv[1]).read_text(errors="replace").replace("\r", "")
 ansi_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-# Match raw prompt carrying /disk/top-wasi.sos while preserving raw ANSI in body
-m_start = re.search(r"\[ws0\]\x1b\[0m \x1b\[1;34m/\x1b\[0m \x1b\[3[12]m(?:\[\d+\] )?>\x1b\[0m /disk/top-wasi\.sos\n", raw)
+# Match raw prompt carrying /mnt/disk/top-wasi.sos while preserving raw ANSI in body
+m_start = re.search(r"\[ws0\]\x1b\[0m \x1b\[1;34m/\x1b\[0m \x1b\[3[12]m(?:\[\d+\] )?>\x1b\[0m /mnt/disk/top-wasi\.sos\n", raw)
 if not m_start:
-    sys.exit("A5/A4 验收失败: 日志中缺少 /disk/top-wasi.sos 区间")
+    sys.exit("A5/A4 验收失败: 日志中缺少 /mnt/disk/top-wasi.sos 区间")
 rest = raw[m_start.end():]
 m_end = re.search(r"\x1b\[36m\[ws[01]\]\x1b\[0m ", rest)
 sec = rest[:m_end.start()] if m_end else rest
@@ -3030,24 +3123,24 @@ print(
 )
 PYTOPWASI
 preview=$(head -c 1024 "$FAT_ROOT/prefix.txt")
-assert_command_output "/disk/readers.sos" "$preview" exact
+assert_command_output "/mnt/disk/readers.sos" "$preview" exact
 for result in 'a' 'bc' \
     'readers-cmp-ok' '0000be00 2bbd67c5' 'native-pipe-no-tmp' \
-    'cat: /disk/missing.bin: no such file or directory' 'readers-empty-ok' \
-    'head: /disk/window.bin: name too long' 'head: usage: head [-n N|-c N] <path>' \
+    'cat: /mnt/disk/missing.bin: no such file or directory' 'readers-empty-ok' \
+    'head: /mnt/disk/window.bin: name too long' 'head: usage: head [-n N|-c N] <path>' \
     'tail: usage: tail [-n N|-c N] <path>' 'tail: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' \
     'start-missing-large-head-tail-denied'; do
-    assert_command_output "/disk/readers.sos" "$result" exact
+    assert_command_output "/mnt/disk/readers.sos" "$result" exact
 done
 for result in 'grep-hit' 'grep-cmp-ok' 'grep-miss' \
     'grep: /safe/key.txt: permission denied (CAP_SAFE_ACCESS)' 'grep-denied' \
     'su-cmp-ok' 'cut-cmp-ok' 'tr-cmp-ok' \
     'tr: from/to length mismatch' 'tr-mismatch' \
     '6' '0' 'wc: usage: wc [-l|-c] [path]' 'count-usage' 'alpha 10'; do
-    assert_command_output "/disk/textops.sos" "$result" exact
+    assert_command_output "/mnt/disk/textops.sos" "$result" exact
 done
-assert_command_output "/disk/fileutils.sos" "f 11"
-assert_command_output "/disk/fileutils.sos" "clear -> ok" absent
+assert_command_output "/mnt/disk/fileutils.sos" "f 11"
+assert_command_output "/mnt/disk/fileutils.sos" "clear -> ok" absent
 for result in \
     'mkdir: /tmp/fu: file exists' 'mkdir-exists' \
     'cmp-same-ok' \
@@ -3066,15 +3159,15 @@ for result in \
     'test-dir-ok' 'test-file-ok' 'test-nofile-ok' \
     'test-eq-ok' 'test-ne-ok' 'test-n-ok' 'test-z-ok' \
     'rm: /tmp/fu: is a directory' 'rm-isdir-ok' 'rm-gone-ok'; do
-    assert_command_output "/disk/fileutils.sos" "$result" exact
+    assert_command_output "/mnt/disk/fileutils.sos" "$result" exact
 done
-assert_command_output "/disk/fileutils.sos" "find: /tmp/fu/sub/x.txt" absent
-assert_command_output "/disk/status.sos" "start-elf-fail-elf-trap-elf-ok-run-elf-fail-run-elf-trap-run-elf-ok-wasm-fail-wasm-trap-wasm-ok-run-wasm-fail-run-wasm-trap-run-wasm-ok-bad-elf-missing" exact
-assert_command_output "/disk/status.sos" "status-cmp-ok" exact
-assert_command_output "/disk/status.sos" "terminated unexpectedly (cause=Fault)"
-assert_command_output "/disk/status.sos" "service-exec: interpreter error: Trap"
+assert_command_output "/mnt/disk/fileutils.sos" "find: /tmp/fu/sub/x.txt" absent
+assert_command_output "/mnt/disk/status.sos" "start-elf-fail-elf-trap-elf-ok-run-elf-fail-run-elf-trap-run-elf-ok-wasm-fail-wasm-trap-wasm-ok-run-wasm-fail-run-wasm-trap-run-wasm-ok-bad-elf-missing" exact
+assert_command_output "/mnt/disk/status.sos" "status-cmp-ok" exact
+assert_command_output "/mnt/disk/status.sos" "terminated unexpectedly (cause=Fault)"
+assert_command_output "/mnt/disk/status.sos" "service-exec: interpreter error: Trap"
 for payload in 'status ok' 'status fail' 'status fault'; do
-    assert_command_output "/disk/status.sos" "$payload" absent
+    assert_command_output "/mnt/disk/status.sos" "$payload" absent
 done
 assert_command_output "run echo sealed after shadow" "sealed after shadow" exact
 assert_command_output "cat plain-arg" "pie-elf: relocated ok base=0x4"
@@ -3082,31 +3175,31 @@ assert_command_output "cat plain-arg" " arg=plain-arg"
 assert_command_output "echo shadow-fallback" "shell: cannot execute /tmp/echo"
 assert_command_output "echo shadow-fallback" "shadow-fallback" absent
 assert_command_output "/bin/echo after-failure" "after-failure" exact
-assert_command_output "/disk/pie_demo.elf abs-pie" "pie-elf: relocated ok base=0x4"
-assert_command_output "/disk/pie_demo.elf abs-pie" " arg=abs-pie"
+assert_command_output "/mnt/disk/pie_demo.elf abs-pie" "pie-elf: relocated ok base=0x4"
+assert_command_output "/mnt/disk/pie_demo.elf abs-pie" " arg=abs-pie"
 for result in '19' '6' \
     '[shell] warning: pipe output truncated at 16376 bytes' \
     'bad-image-kept' 'cap-joined-ok' 'cap-elong-ok' 'cap-wlong-ok' '0'; do
-    assert_command_output "/disk/capture.sos" "$result" exact
+    assert_command_output "/mnt/disk/capture.sos" "$result" exact
 done
 for payload in 'hello from sos-app' 'WASM42' 'abcabcabc' 'wasm: executed'; do
-    assert_command_output "/disk/capture.sos" "$payload" absent
+    assert_command_output "/mnt/disk/capture.sos" "$payload" absent
 done
 assert_command_output "./demo.wasm" "WASM42"
 for result in '0000be00 2bbd67c5' '00000013 1361161a' '00000006 fc0da442' '00000000 811c9dc5' \
     'stdin-cmp1-ok' 'stdin-cmp2-ok' \
-    'args=[/disk/input.bin][<none>] env=[<none>]' '48640' \
-    'shell: /disk/missing.bin: no such file or directory' 'stdin-rejected' \
+    'args=[/mnt/disk/input.bin][<none>] env=[<none>]' '48640' \
+    'shell: /mnt/disk/missing.bin: no such file or directory' 'stdin-rejected' \
     'shell: /safe/key.txt: permission denied' 'stdin-denied'; do
-    assert_command_output "/disk/stdin.sos" "$result" exact
+    assert_command_output "/mnt/disk/stdin.sos" "$result" exact
 done
-assert_command_output "/disk/stdin.sos" "arg=stdin-must-not-start" absent
+assert_command_output "/mnt/disk/stdin.sos" "arg=stdin-must-not-start" absent
 for result in '131 bytes copied' '4 bytes copied' '0 bytes copied' 'fs.bin' 'fs-dir/' 'fs-copy' \
     'fop-cmp1-ok' 'fop-cmp2-ok' 'fop-cmp3-ok' 'fop-cmp4-ok' \
-    'read /disk/missing.bin error 1' 'read /disk/input.bin error 5' \
+    'read /mnt/disk/missing.bin error 1' 'read /mnt/disk/input.bin error 5' \
     'read /safe/fs.bin error 7' 'write /safe/fs.bin error 7' \
     'lease /safe/fs.bin read 131 then error 7'; do
-    assert_command_output "/disk/fileop.sos" "$result" exact
+    assert_command_output "/mnt/disk/fileop.sos" "$result" exact
 done
 for result in \
     'minimal [builtin] caps=0x02 ttl_ms=0' \
@@ -3165,9 +3258,9 @@ for result in \
     'unsealed-sys-denied' \
     'caps template apply readonly pid 9 -> CapDenied' \
     'unsealed-tmpl-denied'; do
-    assert_command_output "/disk/caps-s2.sos" "$result" exact
+    assert_command_output "/mnt/disk/caps-s2.sos" "$result" exact
 done
-assert_command_output "/disk/caps-s2.sos" "key.txt"
+assert_command_output "/mnt/disk/caps-s2.sos" "key.txt"
 # Phase 2.4a (K2 弹性用户栈 + K4 驱动接口通道治理 + S3 进程级低开销观测) 端到端验收
 for result in \
     'caps probe-stack-grow -> ok (depth=6, 24KiB verified)' \
@@ -3187,23 +3280,23 @@ for result in \
     'ps stats 9 -> CapDenied' \
     'unsealed-stats-denied' \
     'ps stats -> ok'; do
-    assert_command_output "/disk/runtime-24a.sos" "$result" exact
+    assert_command_output "/mnt/disk/runtime-24a.sos" "$result" exact
 done
-assert_command_output "/disk/runtime-24a.sos" "stval=0x00000000402ef000"
-assert_command_output "/disk/runtime-24a.sos" "caps: ERROR guard page writable" absent
-assert_command_output "/disk/runtime-24a.sos" "size(u32->u64)[stable]"
-assert_command_output "/disk/runtime-24a.sos" "sz0(u32->u64)[depr]"
-assert_command_output "/disk/runtime-24a.sos" "xdbg(u32->u64)[exp]"
-assert_command_output "/disk/runtime-24a.sos" "ps stats -> ok (10 procs)" exact
+assert_command_output "/mnt/disk/runtime-24a.sos" "stval=0x00000000402ef000"
+assert_command_output "/mnt/disk/runtime-24a.sos" "caps: ERROR guard page writable" absent
+assert_command_output "/mnt/disk/runtime-24a.sos" "size(u32->u64)[stable]"
+assert_command_output "/mnt/disk/runtime-24a.sos" "sz0(u32->u64)[depr]"
+assert_command_output "/mnt/disk/runtime-24a.sos" "xdbg(u32->u64)[exp]"
+assert_command_output "/mnt/disk/runtime-24a.sos" "ps stats -> ok (10 procs)" exact
 python3 - "$LOG" <<'PY24A'
 from pathlib import Path
 import re
 import sys
 
 log = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", Path(sys.argv[1]).read_text(errors="replace").replace("\r", ""))
-parts = re.split(r"\[ws0\] /[^>\n]*> /disk/runtime-24a\.sos\n", log, maxsplit=1)
+parts = re.split(r"\[ws0\] /[^>\n]*> /mnt/disk/runtime-24a\.sos\n", log, maxsplit=1)
 if len(parts) != 2:
-    sys.exit("Phase 2.4a 验收失败: 日志中缺少 /disk/runtime-24a.sos 区间")
+    sys.exit("Phase 2.4a 验收失败: 日志中缺少 /mnt/disk/runtime-24a.sos 区间")
 sec = re.split(r"\[ws[01]\] /[^>\n]*> ", parts[1], maxsplit=1)[0]
 
 grows = re.findall(r"^caps probe-stack-grow -> ok \(depth=6, 24KiB verified\)$", sec, re.M)
@@ -3236,11 +3329,11 @@ PY24A
 for output in 'updated' 'child-nested' \
     '1' 'pipe-ok' 'empty-ok' \
     'depth-recovered' 'script-failed'; do
-    assert_command_output '/disk/flow.sos || echo script-failed' "$output" exact
+    assert_command_output '/mnt/disk/flow.sos || echo script-failed' "$output" exact
 done
-assert_command_output '/disk/flow.sos || echo script-failed' 'pie-elf: relocated ok base=0x4'
-assert_command_output '/disk/flow.sos || echo script-failed' ' arg=script-cwd'
-assert_command_output '/disk/flow.sos || echo script-failed' 'script-skipped' absent
+assert_command_output '/mnt/disk/flow.sos || echo script-failed' 'pie-elf: relocated ok base=0x4'
+assert_command_output '/mnt/disk/flow.sos || echo script-failed' ' arg=script-cwd'
+assert_command_output '/mnt/disk/flow.sos || echo script-failed' 'script-skipped' absent
 assert_command_output 'echo session-$CHILD' 'session-nested' exact
 assert_command_output "netstat" "netstat -> throughput 0 bps" exact
 assert_log "net: channel=simulated frames=8 rx_bytes=8192" "按需网络渠道与指标抽象"
@@ -3251,19 +3344,19 @@ assert_log "ws: grew id 2, size 6 MiB" "动态 Workspace 扩容"
 assert_log "ws: recv <- ws 0 (10B): wsA-to-wsB" "Workspace A -> Workspace B 跨实例受控消息投递"
 for result in 'send 01 20 ok' 'send 01 12 ok' 'send 01 01 ok' 'send 01 21 error 04' 'send 01 00 error 04' \
     'send 09 04 error 04' 'send 01 04 error 02'; do
-    assert_command_output "/disk/frame-a.sos" "$result" exact
+    assert_command_output "/mnt/disk/frame-a.sos" "$result" exact
 done
-assert_command_output "/disk/frame-b.sos" "send 00 20 ok" exact
-assert_command_output "/disk/frame-b.sos" "send 00 12 ok" exact
-assert_command_output "/disk/frame-b.sos" "ws: recv <- ws 0 (1B): j" exact
+assert_command_output "/mnt/disk/frame-b.sos" "send 00 20 ok" exact
+assert_command_output "/mnt/disk/frame-b.sos" "send 00 12 ok" exact
+assert_command_output "/mnt/disk/frame-b.sos" "ws: recv <- ws 0 (1B): j" exact
 for i in 2 3 4 5 6; do
-    assert_command_output "/disk/frame-b.sos" "ws: recv <- ws 0 (4B): pad$i" exact
+    assert_command_output "/mnt/disk/frame-b.sos" "ws: recv <- ws 0 (4B): pad$i" exact
 done
 for script in frame-b frame-back; do
     case "$script" in frame-b) src=00 ;; frame-back) src=01 ;; esac
-    assert_command_output "/disk/$script.sos" "recv first $src 20 000102030405060708090a0b0c0d0e0ff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff" exact
-    assert_command_output "/disk/$script.sos" "recv second $src 12 6c6f6e672066696c65206e616d65206f6b0a" exact
-    assert_command_output "/disk/$script.sos" "recv empty error 08" exact
+    assert_command_output "/mnt/disk/$script.sos" "recv first $src 20 000102030405060708090a0b0c0d0e0ff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff" exact
+    assert_command_output "/mnt/disk/$script.sos" "recv second $src 12 6c6f6e672066696c65206e616d65206f6b0a" exact
+    assert_command_output "/mnt/disk/$script.sos" "recv empty error 08" exact
 done
 assert_log "ws: shrunk id 2, size 4 MiB" "动态 Workspace 缩容"
 assert_command_output "ws recv" "ws: recv <- ws 0 (10B): wsA-to-wsB" exact
@@ -3383,9 +3476,9 @@ require(r"^Files & Text:$", "shell help Files 分组")
 require(r"^Shell Builtins:$", "shell help Builtins 分组")
 require(r"^ws - Manage ScriptOS workspaces$", "ws --help 标题")
 require(r"^lore - WorkspaceOverlay, branches, trash & CAS sync$", "lore --help 标题")
-require(r"^caps - Capability inspection, /safe leases, templates & policy$", "caps --help 标题")
+require(r"^caps - Principal & scoped Grant Table, /safe leases, templates & policy$", "caps --help 标题")
 require(r"^top - Live 80x24 Workspace & S3 Process Telemetry Monitor$", "top --help 标题")
-require(r"^ps - Process list, IPC schemas & kernel telemetry$", "ps --help 标题")
+require(r"^ps - Process list, IPC schemas, PIE ASLR maps & kernel telemetry$", "ps --help 标题")
 require(r"^pkg - Cordis declarative package graph manager$", "pkg --help 标题")
 require(r"^run - Execute built-in demos, PIE ELF binaries, or \.wasm modules$", "run --help 标题")
 require(r"^dmesg - Print or clear the workspace boot and kernel log$", "dmesg --help 标题")
@@ -3401,8 +3494,8 @@ require(r"^ws: switching to workspace 2\.\.\.$", "切入 ws 2 前提示")
 require(r"Workspace ws2 ready — type 'help' for commands, 'dmesg' for boot log\.", "ws 2 干净 2 行启动横幅")
 require(r"\[ws2\] / > ", "ws 2 引导至 [ws2] / > 提示符")
 require(r"data/", "ws 2 内 ls 列出 /data")
-require(r"^ws2-no-disk-ok$", "ws 2 访问 /disk 返回结构化错误且不 panic")
-require(r"^/disk\s+fat32\s+rw\s+unavailable$", "ws 2 内 df 报告 /disk unavailable 且不报错")
+require(r"^ws2-no-disk-ok$", "ws 2 访问 /mnt/disk 返回结构化错误且不 panic")
+require(r"^/mnt/disk\s+fat32\s+rw\s+unavailable$", "ws 2 内 df 报告 /mnt/disk unavailable 且不报错")
 require(r"^hello-from-ws2$", "ws 2 读取刚写入文件")
 require(r"^lore commit -> ok \(", "ws 2 私有 RAMDISK-backed Lore 卷提交")
 require(r"^blktest -> read/write roundtrip byte-exact", "ws 2 blktest 读写闭环")
@@ -3601,7 +3694,12 @@ require(r"^MOUNT\s+TYPE\s+ACCESS\s+DETAIL$", "df 表头", sux2, "Batch-UX-2")
 require(r"^/data\s+lore\s+rw\s+branch=keep \d+/16383 KiB \(vol 32768 KiB, a0\)$", "df /data 真实 Lore 卷容量", sux2, "Batch-UX-2")
 require(r"^/safe\s+lore-safe\s+rw\(lease\)\s+per-package timeboxed CAP_SAFE_ACCESS$", "df /safe 状态", sux2, "Batch-UX-2")
 require(r"^/tmp\s+ramfs\s+rw\s+ephemeral per-app ramfs$", "df /tmp 状态", sux2, "Batch-UX-2")
-require(r"^/disk\s+fat32\s+rw\s+[1-9]\d* KiB$", "df /disk 容量", sux2, "Batch-UX-2")
+require(r"^/mnt\s+mntfs\s+ro\(root\)\s+explicit external mount root$", "df /mnt 根状态", sux2, "Batch-UX-2")
+require(r"^/mnt/disk\s+fat32\s+rw\s+[1-9]\d* KiB$", "df /mnt/disk 容量", sux2, "Batch-UX-2")
+require(r"^/app\s+appfs\s+ro\s+current package manifest & payload$", "df /app 状态", sux2, "Batch-UX-2")
+require(r"^/deps\s+depsfs\s+ro\s+direct-only dependency projection$", "df /deps 状态", sux2, "Batch-UX-2")
+if re.search(r"^/disk\s", sux2, re.M):
+    sys.exit(f"Batch-UX-2 验收失败: df 不应保留遗留 /disk 行\n{sux2}")
 require(r"^/bin\s+sysimg\s+ro\s+52 system PIEs \([1-9]\d* KiB\)$", "df /bin 52 system PIEs", sux2, "Batch-UX-2")
 require(r"^/pkg\s+pkgfs\s+ro\s+4 active packages$", "df /pkg 活动包计数", sux2, "Batch-UX-2")
 require(r"^/trash\s+lore-ro\s+ro\s+1 archived workspaces$", "df /trash 归档计数", sux2, "Batch-UX-2")
@@ -3738,7 +3836,7 @@ require(r"^\[1\]  Running  pid 10  sleep$", "jobs 显示 [1] Running pid 10 slee
 require(r"^pid 10 \S+ sys=\d+ ipc=\d+/\d+\(\d+B\) pf=\d+ stk=\d+ pages=\d+ cap=\d+/\d+ wt=50$", "后台作业权重 wt=50", sf34, "Foundation-3&4")
 require(r"^fg-rc-0$", "fg %1 提升前台完成并返回 0", sf34, "Foundation-3&4")
 require(r"^00000020 05e5ce65$", "后台 < file 私有 4KiB stdin 页免受并发前台 < file 覆盖", sf34, "Foundation-3&4")
-require(r"^48640$", "并发前台 wc -c < /disk/input.bin 精确 48640 字节", sf34, "Foundation-3&4")
+require(r"^48640$", "并发前台 wc -c < /mnt/disk/input.bin 精确 48640 字节", sf34, "Foundation-3&4")
 require(r"^\[1\]  Running  pid 10  sleep\n\[2\]  Running  pid 11  sleep$", "双并发后台作业 [1] 与 [2] 同时 Running", sf34, "Foundation-3&4")
 require(r"^kill: terminated pid 10$", "kill %1 按作业号中止 pid 10", sf34, "Foundation-3&4")
 require(r"^kill: terminated pid 11$", "kill 11 按 PID 中止 pid 11", sf34, "Foundation-3&4")
@@ -3923,6 +4021,63 @@ require(r"^interactive-subshell-ok$", "交互式子 Shell 执行命令", plain, 
 require(r"^back-in-parent-shell-ok$", "交互式子 Shell exit 返回父会话且不触发整机关机", plain, "ADR-T6&T9-Boot1")
 require(r"^top-shell-respawned-ok$", "顶层 Shell exit 后由 service-pm 自动自愈重拉新顶层会话", plain, "ADR-T6&T9-Boot1")
 print("[ADR-T6 & ADR-T7 & ADR-T9 Boot1] Reentrant multi-session shell, 4KiB PIE ASLR + explicit commitment, FDT discovery & PLIC user-space IRQs (52 PIEs) OK")
+
+# 11. ADR-T2 (7-Root Namespace & Direct-Only /deps + Explicit /mnt Grant) & ADR-T3 (ActionView 4 Namespaces + 0-Wrapper TypedRpc) & ADR-T8 (Boot 1 Stage Isolation)
+st238 = section_plain("t238-begin", "t238-end", "ADR-T2&T3&T8-Boot1")
+m_root_ls = re.search(r"^(.*?)\n^root-ls-end$", st238, re.M | re.S)
+root_ls_text = m_root_ls.group(1) if m_root_ls else st238
+after_root_ls = st238[m_root_ls.end():] if m_root_ls else st238
+for root_dir in ("bin/", "app/", "deps/", "data/", "safe/", "tmp/", "mnt/"):
+    require(rf"^{re.escape(root_dir)}$", f"ADR-T2 根目录包含 {root_dir}", root_ls_text, "ADR-T2-Boot1")
+if re.search(r"^disk/$", root_ls_text, re.M):
+    sys.exit(f"ADR-T2 验收失败: 根目录不应再暴露遗留 /disk 挂载\n{root_ls_text}")
+require(r"^disk/$", "ADR-T2 ls /mnt 列出外部卷 disk/", after_root_ls, "ADR-T2-Boot1")
+require(r"^app-ro-shell$", "ADR-T2 /app 只读保护", st238, "ADR-T2-Boot1")
+require(r"^deps-ro-shell$", "ADR-T2 /deps 只读保护", st238, "ADR-T2-Boot1")
+require(r"^mnt-ro-root$", "ADR-T2 /mnt 根只读保护", st238, "ADR-T2-Boot1")
+require(r"^list /app = manifest\npayload$", "ADR-T2 包上下文 /app 列举 manifest 与 payload", st238, "ADR-T2-Boot1")
+require(r"^get /app/manifest = name=vault version=2\.0 source=official carrier=wasm realm=@1 deps=sum$", "ADR-T2 包上下文 /app/manifest 元数据准确", st238, "ADR-T2-Boot1")
+require(r"^set /app/x error 11\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?app-ro-pkg$", "ADR-T2 包上下文写 /app 返回 EROFS(11)", st238, "ADR-T2-Boot1")
+require(r"^list /deps = sum/$", "ADR-T2 /deps 严格只列出唯一直接依赖 sum/ (隐藏传递依赖 cnt/vfs 与同工作区 peer)", st238, "ADR-T2-Boot1")
+require(r"^get /deps/sum/manifest = name=sum version=2\.0 source=official carrier=elf realm=@1 deps=cnt$", "ADR-T2 /deps/sum/manifest 可读", st238, "ADR-T2-Boot1")
+require(r"^get /deps/cnt/manifest error 1\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?deps-hide-cnt$", "ADR-T2 1 跳传递依赖 cnt 返回 ENOENT(1)", st238, "ADR-T2-Boot1")
+require(r"^get /deps/vfs/manifest error 1\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?deps-hide-vfs$", "ADR-T2 2 跳传递服务依赖 vfs 返回 ENOENT(1)", st238, "ADR-T2-Boot1")
+require(r"^get /deps/peer/manifest error 1\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?deps-hide-peer$", "ADR-T2 同工作区非依赖活跃包 peer 返回 ENOENT(1)", st238, "ADR-T2-Boot1")
+require(r"^get /mnt/disk/README\.TXT error 7\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?mnt-pkg-denied-1$", "ADR-T2 无显式 /mnt PathPrefix 授权时包读取 /mnt/disk 被拒 CapDenied(8)", st238, "ADR-T2-Boot1")
+require(r"^get /mnt/disk/README\.TXT = ScriptOS /mnt/disk FAT32 sample$", "ADR-T2 授予 path:/mnt/disk fs_read 后包可读外部卷", st238, "ADR-T2-Boot1")
+require(r"^set /mnt/disk/probe\.txt error 7\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?mnt-pkg-write-denied$", "ADR-T2 仅授予 fs_read 时包写 /mnt/disk 仍被拒 CapDenied(8)", st238, "ADR-T2-Boot1")
+require(r"^get /mnt/disk/README\.TXT error 7\n+(?:wasm: executed \d+ instructions, \d+ host prints\n)?mnt-pkg-denied-2$", "ADR-T2 撤销 path:/mnt/disk 授权后包立即失去访问权", st238, "ADR-T2-Boot1")
+
+require(r"^pkg action: cannot shadow sealed /bin or access denied\nact-shadow-ls-denied$", "ADR-T3 严禁遮蔽封存 /bin/ls", st238, "ADR-T3-Boot1")
+require(r"^/bin/blk-sectors -> rpc blk\.size$", "ADR-T3 >4B 动作名绑定类型化 RPC blk.size", st238, "ADR-T3-Boot1")
+require(r"^/bin/mm-usage -> rpc mm\.stat$", "ADR-T3 >4B 动作名绑定无参类型化 RPC mm.stat", st238, "ADR-T3-Boot1")
+require(r"^/bin/run-vault -> pkg /pkg/vault \(2\.0\)$", "ADR-T3 动作名绑定活跃包 /pkg/vault", st238, "ADR-T3-Boot1")
+require(r"^/bin/blk-sectors  \(action -> rpc blk\.size\)$", "ADR-T3 which 识别 RPC 动作", st238, "ADR-T3-Boot1")
+require(r"^/bin/run-vault  \(action -> package\)$", "ADR-T3 which 识别包动作", st238, "ADR-T3-Boot1")
+require(r"^#!action rpc blk\.size$", "ADR-T3 VFS /bin/<action> 投影只读动作描述符", st238, "ADR-T3-Boot1")
+require(r"^55$", "ADR-T3 绑定 3 条动作后 ls /bin 精确投影 55 项", st238, "ADR-T3-Boot1")
+require(r"^/bin\s+sysimg\s+ro\s+52 system PIEs \(\d+ KiB\) \+ 3 actions$", "ADR-T3 df 展示动态动作计数", st238, "ADR-T3-Boot1")
+require(r"^act-zero-proc-pages-ok$", "ADR-T3 ActionTarget::TypedRpc 与内建 call 物理页占用完全一致 (0 包装 ELF 进程派生)", st238, "ADR-T3-Boot1")
+require(r"^131072 512$", "ADR-T3 TypedRpc 动作支持标准输出重定向且返回 64MiB 扇区数", st238, "ADR-T3-Boot1")
+require(r"^1$", "ADR-T3 TypedRpc 动作支持管道组合 (mm-usage | wc -l == 1)", st238, "ADR-T3-Boot1")
+require(r"^act-pruned-ok$", "ADR-T3 切换装配图失活 vault 后自动清理包动作绑定", st238, "ADR-T3-Boot1")
+require(r"^ws 0 local-control-plane: autonomous \(pm=1 mm=2 reg=3 store=4 blk=5 vfs=6 asm=7 net=8\)$", "ADR-T8 ws0 报告本地自治控制面", st238, "ADR-T8-Boot1")
+t238_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", st238, re.M)
+if len(t238_free_b) != 2 or t238_free_b[0] != t238_free_b[1]:
+    sys.exit(f"ADR-T2&T3 验收失败: 执行前后 2MiB 块池不一致: {t238_free_b}\n{st238}")
+
+st8_w1 = section_plain("t8-ws1-begin", "t8-ws1-end", "ADR-T8-WS1-Boot1")
+require(r"^ws 1 local-control-plane: autonomous \(pm=1 mm=2 reg=3 store=4 blk=5 vfs=6 asm=7 net=8\)$", "ADR-T8 ws1 拥有独立本地自治控制面", st8_w1, "ADR-T8-WS1-Boot1")
+require(r"^bp-invalid-dep-rejected$", "ADR-T8 蓝图暂存期干跑拦截缺失依赖图", st8_w1, "ADR-T8-WS1-Boot1")
+require(r"^bp-tenant-a-rejected$", "ADR-T8 蓝图暂存期拦截跨租户私有包图", st8_w1, "ADR-T8-WS1-Boot1")
+require(r"^ws: staged next-boot blueprint rev=1 \(effective on next boot / ws restart\)$", "ADR-T8 暂存 rev=1 蓝图成功", st8_w1, "ADR-T8-WS1-Boot1")
+require(r"^pending_next_boot: rev=1 flags=0x07 exp=on max_safe_ttl_ms=45000 packages=\[count@1:1\.0, sum@1:2\.0\]$", "ADR-T8 待生效蓝图准确记录策略与包集合", st8_w1, "ADR-T8-WS1-Boot1")
+require(r"^ws: pending next-boot blueprint cleared$", "ADR-T8 ws blueprint clear 清除待生效蓝图", st8_w1, "ADR-T8-WS1-Boot1")
+require(r"^ws: staged next-boot blueprint rev=2 \(effective on next boot / ws restart\)$", "ADR-T8 暂存 rev=2 冷启动蓝图成功", st8_w1, "ADR-T8-WS1-Boot1")
+require(r"^running: applied_rev=0 exp=off max_safe_ttl_ms=60000 user_caps=0x03 packages=\[\]$", "ADR-T8 暂存蓝图绝不篡改当前运行态策略与包图", st8_w1, "ADR-T8-WS1-Boot1")
+require(r"^pending_next_boot: rev=2 flags=0x07 exp=on max_safe_ttl_ms=42000 packages=\[\]$", "ADR-T8 待生效 rev=2 空包图蓝图记录准确", st8_w1, "ADR-T8-WS1-Boot1")
+require(r"^ws1-boot1-xdbg-blocked$", "ADR-T8 暂存 exp=on 在本次启动内未提前打开实验性 RPC 门控", st8_w1, "ADR-T8-WS1-Boot1")
+print("[ADR-T2 & ADR-T3 & ADR-T8 Boot1] 7-root namespace (/app, direct-only /deps, gated /mnt), 0-wrapper ActionView RPC & Next-Boot Blueprint staging verified OK")
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
 assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关机"
@@ -3930,8 +4085,8 @@ assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关�
 for ws in a b; do
     case "$ws" in a) side=alpha ;; b) side=beta ;; esac
     for value in "$side-draft" "$side-tmp" "$side-token" "first-$ws" \
-        "ls: /disk/bin: no such file or directory"; do
-        assert_command_output "/disk/save-$ws.sos" "$value" exact
+        "ls: /mnt/disk/bin: no such file or directory"; do
+        assert_command_output "/mnt/disk/save-$ws.sos" "$value" exact
     done
 done
 
@@ -3968,7 +4123,7 @@ fi
 assert_log "[hivebase] system shutdown (SBI SRST)" "重启后有序关机"
 for ws in a b; do
     case "$ws" in a) side=alpha ;; b) side=beta ;; esac
-    cmd="/disk/read-$ws.sos"
+    cmd="/mnt/disk/read-$ws.sos"
     case "$ws" in a) active=keep; other=main ;; b) active=main; other=keep ;; esac
     assert_command_output "$cmd" "restored-$ws-$active v2" exact
     assert_command_output "$cmd" "switched-$ws-$other v2" exact
@@ -3978,16 +4133,16 @@ for ws in a b; do
         assert_command_output "$cmd" "$value" exact
     done
 done
-assert_command_output "/disk/read-a.sos" "4" exact
-assert_command_output "/disk/read-a.sos" "ra-cmp1" exact
-assert_command_output "/disk/read-a.sos" "ra-cmp2" exact
-assert_command_output "/disk/read-a.sos" "ra-cmp3" exact
-assert_command_output "/disk/read-a.sos" "00000020 05e5ce65" exact
-assert_command_output "/disk/read-b.sos" "0" exact
-assert_command_output "/disk/read-b.sos" "rb-nosum" exact
-assert_command_output "/disk/read-b.sos" "rb-nocount" exact
-assert_command_output "/disk/read-b.sos" "rb-cmp-ok" exact
-assert_command_output "cat /disk/slot.txt" "alpha-exchange" exact
+assert_command_output "/mnt/disk/read-a.sos" "4" exact
+assert_command_output "/mnt/disk/read-a.sos" "ra-cmp1" exact
+assert_command_output "/mnt/disk/read-a.sos" "ra-cmp2" exact
+assert_command_output "/mnt/disk/read-a.sos" "ra-cmp3" exact
+assert_command_output "/mnt/disk/read-a.sos" "00000020 05e5ce65" exact
+assert_command_output "/mnt/disk/read-b.sos" "0" exact
+assert_command_output "/mnt/disk/read-b.sos" "rb-nosum" exact
+assert_command_output "/mnt/disk/read-b.sos" "rb-nocount" exact
+assert_command_output "/mnt/disk/read-b.sos" "rb-cmp-ok" exact
+assert_command_output "cat /mnt/disk/slot.txt" "alpha-exchange" exact
 assert_command_output "cat /data/reboot.txt" "alpha-keep" exact
 for result in \
     'ws-seed/' \
@@ -3999,9 +4154,9 @@ for result in \
     'purged-stays-deleted' \
     'write: /trash/ws-seed/data/denied2.txt: read-only file system' \
     'reboot-trash-ro-ok'; do
-    assert_command_output "/disk/trash-reboot.sos" "$result" exact
+    assert_command_output "/mnt/disk/trash-reboot.sos" "$result" exact
 done
-assert_command_output "/disk/trash-reboot.sos" "ws-ephemeral/" absent
+assert_command_output "/mnt/disk/trash-reboot.sos" "ws-ephemeral/" absent
 for result in \
     'lore sync class /data/cache/draft.tmp -> local-only' \
     'lore sync class /data/sync/doc.txt -> sync' \
@@ -4016,10 +4171,10 @@ for result in \
     'reboot-shadow-ro-ok' \
     'lore checkout shadow/peer-b -> EINVAL' \
     'reboot-shadow-checkout-denied'; do
-    assert_command_output "/disk/sync-reboot.sos" "$result" exact
+    assert_command_output "/mnt/disk/sync-reboot.sos" "$result" exact
 done
-assert_command_output "/disk/sync-reboot.sos" "peer-b/"
-assert_command_output "/disk/sync-reboot.sos" "ws1/"
+assert_command_output "/mnt/disk/sync-reboot.sos" "peer-b/"
+assert_command_output "/mnt/disk/sync-reboot.sos" "ws1/"
 # Round 2B-1 (post-reboot): S2 Policy & Custom CAP Template Cold-Reboot Persistence
 python3 - "$LOG" <<'PYR2REBOOT'
 from pathlib import Path
@@ -4080,12 +4235,12 @@ if not m_ux2_rb:
     sys.exit("UX-2 冷重启验收失败: reboot.log 中缺少 ux2-reboot-begin..ux2-reboot-end 区间")
 if not re.search(r"^\s*\d+\s+echo hist-persist-marker$", m_ux2_rb.group(1), re.M):
     sys.exit(
-        f"UX-2 冷重启验收失败: /disk/.history 中的 'echo hist-persist-marker' 未在冷重启后恢复\n{m_ux2_rb.group(1)}"
+        f"UX-2 冷重启验收失败: /mnt/disk/.history 中的 'echo hist-persist-marker' 未在冷重启后恢复\n{m_ux2_rb.group(1)}"
     )
 print(
     f"[Round-2B-1/UX-2] S2 policy cold-reboot persistence OK "
     f"(max_safe_ttl_ms=25000, experimental=on, persist-t retained, blk.xdbg sectors={m_xdbg[1]}); "
-    f"/disk/.history cold-reboot persistence OK"
+    f"/mnt/disk/.history cold-reboot persistence OK"
 )
 
 # Foundation 2 (Boot 2): Live On-Demand Lore Volume Growth (32 MiB -> 48 MiB) + Dual-Arena Rebalance Compaction
@@ -4128,6 +4283,22 @@ for pat, desc in [
     if not re.search(pat, en_rb, re.M):
         sys.exit(f"ADR-T1&Net 冷重启验收失败 [{desc}]: 未匹配 {pat!r}\n--- env-net reboot ---\n{en_rb}")
 print("[ADR-T1 & Net Boot2] Cold-reboot + post-GC branch-scoped /pkg/@env persistence & VirtIO HTTP/ICMP verified OK")
+
+# ADR-T8 (Boot 2): Atomic Next-Boot Blueprint Promotion & Pending Slot Clearing in Autonomous Workspace 1
+m_t8_rb = re.search(r"^t8-ws1-reboot-begin\n(.*?)^t8-ws1-reboot-end\n", log, re.M | re.S)
+if not m_t8_rb:
+    sys.exit("ADR-T8 冷重启验收失败: reboot.log 缺少 t8-ws1-reboot-begin..t8-ws1-reboot-end 区间")
+t8_rb = m_t8_rb.group(1)
+for pat, desc in [
+    (r"^ws 1 local-control-plane: autonomous \(pm=1 mm=2 reg=3 store=4 blk=5 vfs=6 asm=7 net=8\)$", "Boot 2 ws1 本地自治控制面就绪"),
+    (r"^running: applied_rev=2 exp=on max_safe_ttl_ms=42000 user_caps=0x03 packages=\[count@1:1\.0, sum@1:2\.0\]$", "Boot 2 启动早期原子晋升 rev=2 蓝图策略 (applied_rev=2, exp=on, max_safe_ttl_ms=42000)"),
+    (r"^pending_next_boot: none$", "Boot 2 晋升后原子清空 pending_next_boot 槽位"),
+    (r"^caps system status -> max_safe_ttl_ms=42000 user_caps=0x03 experimental=on$", "Boot 2 ws1 运行态策略与晋升蓝图一致"),
+    (r"^[1-9]\d* 512$", "Boot 2 ws1 实验性 RPC 门控随晋升蓝图 exp=on 在启动期同步生效"),
+]:
+    if not re.search(pat, t8_rb, re.M):
+        sys.exit(f"ADR-T8 冷重启验收失败 [{desc}]: 未匹配 {pat!r}\n--- t8-ws1-reboot ---\n{t8_rb}")
+print("[ADR-T8 Boot2] Autonomous ws1 Next-Boot Blueprint atomic promotion (applied_rev=2, pending=none) verified OK")
 PYR2REBOOT
 python3 - "$FIRST_LOG" "$LOG" <<'PY'
 from pathlib import Path
@@ -4138,7 +4309,7 @@ ansi_re = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 def state(log, action, ws, active):
     ws_num = 0 if ws == "a" else 1
-    prompt = rf"\[ws{ws_num}\] /[^>\n]*> /disk/{action}-{ws}\.sos\n"
+    prompt = rf"\[ws{ws_num}\] /[^>\n]*> /mnt/disk/{action}-{ws}\.sos\n"
     after = re.split(prompt, log, maxsplit=1)
     if len(after) != 2:
         sys.exit(f"missing {action}-{ws} prompt")

@@ -1,11 +1,15 @@
-//! Static mount table helpers (D51). Dynamic mount stays Deferred.
+//! Static mount table helpers (ADR-T2 native 7-root orthogonal namespace).
 
 use super::walk::strip_mount;
 
 /// (prefix, backend name). Longest prefix wins: `/tmp` before `/`.
+/// Native 7-root orthogonal views (ADR-T2): `/bin`, `/app`, `/deps`, `/data` (via `/`),
+/// `/safe` (via `/`), `/tmp`, `/mnt` (plus read-only `/pkg`, `/trash`, `/shadow`).
 pub const STATIC_MOUNTS: &[(&str, &str)] = &[
+    ("/app", "appfs"),
+    ("/deps", "depsfs"),
+    ("/mnt", "mntfs"),
     ("/tmp", "tmpfs"),
-    ("/disk", "fatfs"),
     ("/bin", "binfs"),
     ("/pkg", "pkgfs"),
     ("/", "lorefs"),
@@ -40,21 +44,35 @@ mod tests {
 
     #[test]
     fn longest_prefix() {
+        assert_eq!(
+            match_mount("/app/manifest"),
+            Some(("appfs", "/app", "/manifest"))
+        );
+        assert_eq!(match_mount("/app"), Some(("appfs", "/app", "/")));
+        assert_eq!(match_mount("/apple"), Some(("lorefs", "/", "/apple")));
+        assert_eq!(match_mount("/deps/vfs"), Some(("depsfs", "/deps", "/vfs")));
+        assert_eq!(match_mount("/deps"), Some(("depsfs", "/deps", "/")));
+        assert_eq!(
+            match_mount("/mnt/disk/README.TXT"),
+            Some(("mntfs", "/mnt", "/disk/README.TXT"))
+        );
+        assert_eq!(match_mount("/mnt/disk"), Some(("mntfs", "/mnt", "/disk")));
+        assert_eq!(match_mount("/mnt"), Some(("mntfs", "/mnt", "/")));
+        // Legacy `/disk` root mount is removed; falls back to root lorefs.
+        assert_eq!(
+            match_mount("/disk/README.TXT"),
+            Some(("lorefs", "/", "/disk/README.TXT"))
+        );
         let (n, p, r) = match_mount("/tmp/a").unwrap();
         assert_eq!((n, p, r), ("tmpfs", "/tmp", "/a"));
         let (n, p, r) = match_mount("/tmp").unwrap();
         assert_eq!((n, p, r), ("tmpfs", "/tmp", "/"));
-        let (n, p, r) = match_mount("/disk/README.TXT").unwrap();
-        assert_eq!((n, p, r), ("fatfs", "/disk", "/README.TXT"));
-        let (n, p, r) = match_mount("/disk").unwrap();
-        assert_eq!((n, p, r), ("fatfs", "/disk", "/"));
         assert_eq!(match_mount("/pkg/app"), Some(("pkgfs", "/pkg", "/app")));
         assert_eq!(match_mount("/pkgfoo"), Some(("lorefs", "/", "/pkgfoo")));
         let (n, p, r) = match_mount("/bin/ls").unwrap();
         assert_eq!((n, p, r), ("binfs", "/bin", "/ls"));
         assert_eq!(match_mount("/bin"), Some(("binfs", "/bin", "/")));
         assert_eq!(match_mount("/binary"), Some(("lorefs", "/", "/binary")));
-        assert_eq!(match_mount("/disk/bin/ls"), Some(("fatfs", "/disk", "/bin/ls")));
         let (n, p, r) = match_mount("/").unwrap();
         assert_eq!((n, p, r), ("lorefs", "/", "/"));
         assert!(match_mount("rel").is_none());

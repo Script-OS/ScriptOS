@@ -1,7 +1,7 @@
 //! `pie_demo` —— 原生 RISC-V 64 位位置无关可执行文件 (`ET_DYN` PIE) 实机验证载荷。
 //!
 //! 由 `crates/boot/run.sh` 以 `-C relocation-model=pic -C link-arg=-pie` 编译为标准 ELF64 PIE，
-//! 放入 FAT32 `/disk/pie_demo.elf`，供 `run /disk/pie_demo.elf [arg]` 验证：
+//! 放入 FAT32 `/mnt/disk/pie_demo.elf`，供 `run /mnt/disk/pie_demo.elf [arg]` 验证：
 //! 1. `ET_DYN` 任意基址装载（`0x4010_0000`）与 `R_RISCV_RELATIVE` 动态重定位；
 //! 2. 4KiB 细粒度 W^X 页映射：参数为 `wx-fault` 时尝试改写自身 RX 代码页，触发硬件 `scause=15`；
 //! 3. 4KiB 硬件 Guard Page：参数为 `guard-fault` 时触碰弹性栈底永久未映射护栏页 `0x402E_FFFC`，触发硬件 `scause=15`。

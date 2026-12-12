@@ -112,7 +112,7 @@ fn blkstorage_cache_lists_readme() {
         fs.root_dir()
             .create_file("README.TXT")
             .unwrap()
-            .write_all(b"ScriptOS /disk FAT32 sample\n")
+            .write_all(b"ScriptOS /mnt/disk FAT32 sample\n")
             .unwrap();
         fs.root_dir().create_dir("SUB").unwrap();
         for name in ["SUB/A.TXT", "SUB/B.TXT", "SUB/C.TXT"] {
@@ -183,9 +183,9 @@ fn blkstorage_cache_lists_readme() {
     let f = root.lookup("README.TXT").unwrap();
     let mut out = [0u8; 32];
     let n = f.read_at(0, &mut out).unwrap();
-    assert_eq!(&out[..n], b"ScriptOS /disk FAT32 sample\n");
-    assert_eq!(f.read_at(9, &mut out[..5]).unwrap(), 5);
-    assert_eq!(&out[..5], b"/disk");
+    assert_eq!(&out[..n], b"ScriptOS /mnt/disk FAT32 sample\n");
+    assert_eq!(f.read_at(9, &mut out[..9]).unwrap(), 9);
+    assert_eq!(&out[..9], b"/mnt/disk");
     assert_eq!(f.read_at((n - 2) as u64, &mut out).unwrap(), 2);
     assert_eq!(&out[..2], b"e\n");
     for offset in [n as u64, u64::from(u32::MAX)] {
@@ -239,7 +239,7 @@ fn dotfile_history_roundtrips_and_truncates_on_fat32() {
     let disk = Disk(std::cell::RefCell::new(buf));
     unsafe { HIST_DISK = &disk };
 
-    // Boot 1: create `/disk/.history` and write command lines.
+    // Boot 1: create `/mnt/disk/.history` and write command lines.
     {
         let storage = BlkStorage::new((DISK_BYTES / 512) as u64, 0, r512, Some(w512));
         let fs = FatFs::mount(storage).expect("mount 1");

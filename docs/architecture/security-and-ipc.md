@@ -48,13 +48,13 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
 - 每条指令显式声明：`opcode`、4 字符助记符（如 `read`、`cmit`、`merg`、`al4k`、`shrk`、`metr`）、请求数据面类型（`u64` / `blk` 共享块 / `page` 页规格 / `cap` 租约规格）、**生命周期通道**（`arg_kind` 高 2 位零膨胀编码 `Stable` / `Experimental` / `Deprecated`）、返回类型（`st` / `u64` / `hash`）以及所需 PEP 权限门禁（`[SR]`、`[FR]`、`[FW]`）；`schema.rs` 同时以 `DriverContract` 静态声明用户态驱动接口契约（详见 [驱动接口契约与通道治理](driver-interface.md)）。
 - 用户与代理可随时通过 `ps ipc` 查询全系统 7 个在线服务的类型化指令签名、K4 生命周期通道（`[stable]`/`[depr]`/`[exp]`）与 **ADR-T4 三态 IPC 模式**（`[invk]`/`[send]`/`[strm]`）及驱动契约；用户态客户端统一经 `service-ipc-reg::CMD_LOOKUP(LOOKUP_FLAG_GRANT_HANDLE)` 获取代际 `EndpointHandle` 并以零物理地址 `BlockLease (gpa == 0)` 发起数据面传输，由 `service-mm::CMD_MAP` 强制校验真实发送方所有权/租约绑定（外部 HPA 伪造一律 `CapDenied`）。同时，`service-pm` 按 **ADR-T5** 维护正交四元组 `Principal(uid, ws, pkg, pid)` 与 96 槽定长作用域化 `GrantTable`（`Any`、`PathPrefix`、`ServiceTag`、`deadline` 与 `max_depth` 单调收窄），配合 `service-vfs`/`service-net`/`service-store` 经 `CMD_CAP_QUERY_SCOPED(0xCC)` 精确执法且完全免疫 Lore 文件快照 `rollback`（可通过 `caps grants`、`caps grant-path/revoke-path`、`caps grant-svc/revoke-svc` 与 `caps check-grant` 实机验证）。
 
-### 2.3 从 Shell 调用服务
+### 2.3 从 Shell 调用服务与 `Assembler` 命令视图（`ActionView`，`ADR-T3`）
 
 `call blk size 0` 返回 RAM 盘的块数和块大小，`call reg look vfs` 返回 VFS 提供者的 PID 和种类。两列结果用空格分隔，可进入流式管道或重定向到文件。参数错误、未发布可调用签名和服务返回错误都会产生非零状态，脚本可以用 `||` 处理。
 
-服务在签名中声明可由命令文本编码的参数。目前支持消息偏移 4 的小端 `u32` 或右补空格的四字节标签，回复包含状态和两个整数字段。注册表在同一次具名查询中返回签名并向调用者转授仅含 SEND 权限的提供者句柄，内核在发送时检查进程代数。现有的共享块、页映射等接口继续通过各自的客户端使用。
+服务在签名中声明可由命令文本编码的参数（支持无参 `ARG_INLINE_VOID`、消息偏移 4 的小端 `u32` 或右补空格的四字节标签），回复包含状态和两个整数字段。注册表在同一次具名查询（`bind_call`）中对用户进程校验 `QueryScope::ServiceTag` + `spec.cap_mask` 能力门禁，返回签名并向调用者转授仅含 `HANDLE_RIGHT_SEND` 权限的提供者句柄，内核在发送时检查进程代数。
 
-`alias blocks blk size` 在当前 Shell 中保存两个名字。交互命令与脚本都可执行 `blocks 0`，每次调用都会重新查询签名。重复定义会更新绑定。
+按 **ADR-T3**，`sos_services::action_view` 将消费者局部依赖别名（`DepAlias` -> `/deps/<alias>`）、服务接口标识（`InterfaceId`）、操作助记符（`OperationId`）与终端动作名（`ActionName` -> `/bin/<action>`，`1..=16` 字节 ASCII `[a-z0-9_-]`，严禁遮蔽封存 `BIN_APPS`）彻底分离为四类正交强类型。用户可通过 `pkg action [list | bind <act> <iface> <op> | bind-pkg <act> <pkg> | unbind <act> | clear]` 经 `service-assembler` 编排 `/bin` 命令视图：当动作指向 `ActionTarget::TypedRpc` 时，Shell 直接在进程内调用类型化 RPC（完整支持重定向与管道，**0 包装 ELF 进程派生**），并在 `/bin/<action>` 投影只读 `#!action rpc <iface>.<op>` 描述符；当动作指向 `ActionTarget::Package` 时启动绑定包实例，且在 `pkg apply` 失活该包时自动清理失效绑定。会话局部轻量别名 `alias` / `unalias` 亦继续保留。
 
 ## 3. Cordis 预装包、多版本 Realm 与包源/租户治理
 
@@ -110,7 +110,10 @@ assembler 只接收受信任 Shell 的图变更与导出请求。注册表在一
 
 | 包访问的路径 | 内容和生命周期 |
 |---|---|
-| `/data/<文件>` | 当前 Workspace 共用，可按清单及启动者的文件权限读写。 |
+| `/app/manifest`、`/app/payload` | 当前运行包实例自身的只读清单元数据与二进制载荷（内禀只读，写操作恒返 `EROFS`；非包主体下 `/app` 为空只读目录）。 |
+| `/deps/<alias>/manifest`、`[/deps/<alias>/payload]` | 仅投影当前运行包在所属 Realm 显式声明的**直接依赖**，严格隐藏传递依赖与同工作区无关活跃包（访问返回 `ENOENT`）。 |
+| `/mnt/disk/<文件>` | 显式外部卷挂载；受限包主体（`pkg_id != 0`）除清单声明对应读写位外，还必须持有显式 `GrantScope::PathPrefix("/mnt...")` 授权（如 `caps grant-path /mnt/disk r`，拒绝无作用域 `base_caps` 与通配 `GrantScope::Any`）。 |
+| `/data/<文件>` | 当前 Workspace 共用，可按清单及启动者的文件权限（或路径前缀 `ScopedGrant`）读写。 |
 | `/safe/<包名>/<文件>`（官方包） / `/safe/<source>/<包名>/<文件>`（第三方包） | 存入当前 Workspace 的 Lore overlay（官方包落于 `/pkg/<包名>`，第三方包落于 `/pkg/@src/<source>/<包名>`），随已有提交、回滚机制管理。每次访问都要求清单声明 `safe_access` 且用户对这个 `(source, name)` 的租约有效；第三方包越权访问官方 `/safe/<包名>` 恒返 `CapDenied`。 |
 | `/tmp/<包名>/<文件>`（官方包） / `/tmp/<source>/<包名>/<文件>`（第三方包） | 同 `(source, name)` 活动实例共用独立内存目录。最后一个实例正常或异常退出后释放，下一次启动看到空目录。 |
 

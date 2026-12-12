@@ -21,6 +21,7 @@ pub const fn clean() -> bool {
 #[cfg(test)]
 #[path = "bin/store/history.rs"]
 mod store_history;
+pub mod action_view;
 pub mod ansi_fb;
 pub mod aslr;
 pub mod cap_policy;
@@ -106,6 +107,11 @@ pub mod pm_protocol {
     /// pm 命令：查询进程 PIE ASLR 虚拟装载基址、弹性栈预留与显式物理承诺快照（ADR-T7；仅限封存 `/bin/ps`、`/bin/caps` 或活跃 Shell 会话）。
     /// 请求：`[0]=0x1F, [4..8]=pid u32 LE`。
     pub const CMD_PROC_MAPS: u8 = 0x1F;
+    /// pm 命令：查询、暂存或清除声明式“下次启动生效”启动蓝图（`ADR-T8`；仅限封存 `/bin/ws` 或活跃 Shell 会话）。
+    pub const CMD_BLUEPRINT: u8 = 0x20;
+    pub const BLUEPRINT_OP_STATUS: u8 = 0;
+    pub const BLUEPRINT_OP_STAGE: u8 = 1;
+    pub const BLUEPRINT_OP_CLEAR: u8 = 2;
     /// PM -> 受监督服务（`3..=8`）内部硬件护栏页故障触发指令（仅接受 `sender == PM_PID`）。
     pub const CMD_INJECT_FAULT: u8 = 0xFE;
 
@@ -775,6 +781,14 @@ pub mod reg_protocol {
     pub const CMD_UNBIND_DEP: u8 = 11;
     /// K4：由 `PM_PID` 推送实验性（`Experimental`）接口开关策略（`[4..8] = 0 | 1`；非 `PM_PID` 恒返 `CapDenied`）。
     pub const CMD_SET_EXPERIMENTAL: u8 = 12;
+    /// ADR-T3：由 `ASM_PID` 变更动态命令视图 `ActionView`（`bind` / `bind-pkg` / `unbind` / `clear`）。
+    pub const CMD_ACTION_SET: u8 = 13;
+    /// ADR-T3：只读查询动态命令视图 `ActionView`（按动作名或槽位序号）。
+    pub const CMD_ACTION_QUERY: u8 = 14;
+    /// ADR-T2：查询运行期包实例 `(slot, realm)` 在本 Realm 已绑定的直接依赖集（严禁泄露传递依赖）。
+    pub const CMD_QUERY_PKG_DEPS: u8 = 15;
+    /// ADR-T8：由 `PM_PID` 预检候选 `ActiveSelection` 的完整依赖可解性（零副作用 dry-run）。
+    pub const CMD_VALIDATE_GRAPH: u8 = 16;
 
     /// 核心基础服务 4 字节标签（小端）。
     pub const NAME_PM: u32 = 0x2020_6D70;  // "pm  "
@@ -1118,6 +1132,10 @@ pub mod store_protocol {
     /// 查询 Lore 卷动态容量与双区使用率（先调用 `sync_volume_capacity`，仅限 `VFS_PID`）。
     /// 回复 32B：`[0]=cmd, [4..8]=err, [8..32]=6×u32 LE`（见 [`VolumeUsageInfo`]）。
     pub const CMD_VOLUME_USAGE: u8 = 35;
+    /// ADR-T8：读取待下次启动生效的 `NextBootBlueprint`（`SBP\x01`，仅限 `PM_PID`；`val0=bytes_len`，`0` 表示无待生效蓝图）。
+    pub const CMD_LOAD_BLUEPRINT: u8 = 36;
+    /// ADR-T8：原子落盘或清除（`bytes_len == 0`）待下次启动生效的 `NextBootBlueprint`（仅限 `PM_PID`）。
+    pub const CMD_SAVE_BLUEPRINT: u8 = 37;
 
     /// `CMD_GC_COMPACT` 紧凑 24B 统计载荷（打包于 32B IPC 消息 `[8..32]`）。
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1340,6 +1358,8 @@ pub mod asm_protocol {
     pub const CMD_APPLY_GRAPH: u8 = 0xB1;
     /// Shell → ASM。将当前工作区已装配的多版本环境导出为规范图快照至 DATA_OFF，回复 [8..12]=字节数。
     pub const CMD_PKG_EXPORT: u8 = 0xB2;
+    /// Shell → ASM（ADR-T3）。管理 `/bin/<action>` 动态命令视图（`bind` / `bind-pkg` / `unbind` / `clear`）。
+    pub const CMD_PKG_ACTION: u8 = 0xB3;
     /// 包描述符魔数。
     pub const PKG_MAGIC: u32 = 0xF1A0_5001;
     /// 代码内容对象魔数（内容 revision 指向的 store 对象首 4 字节）。
@@ -1954,7 +1974,7 @@ pub mod blk_protocol {
     pub const CMD_SIZE: u8 = 3;
     /// RAM disk（disk_id 缺省 / 旧客户端）。
     pub const DISK_RAM: u32 = 0;
-    /// virtio-blk 第二盘（FAT `/disk`）。
+    /// virtio-blk 第二盘（FAT `/mnt/disk`）。
     pub const DISK_VIRTIO: u32 = 1;
     /// Workspace CAS，只有 service-store 可请求；单扇区数据经 PM 预映射页交换。
     pub const DISK_STORE: u32 = 2;
@@ -2391,8 +2411,8 @@ pub mod net_protocol {
 ///
 /// 架构（D51 方案 C + FS-VFS）：路径经 `crates/fs` `match_mount` +
 /// `walk`（Linux VFS：path_init → link_path_walk 的用户态对应；契约 =
-/// 虚拟 Inode，无 dentry/file）。`/` = lorefs、`/tmp` = tmpfs、`/disk`
-/// FAT 后置（FS-FAT）。快照/回滚 = lore 分支，不进 Inode。
+/// 虚拟 Inode，无 dentry/file）。`/` = lorefs、`/tmp` = tmpfs、`/mnt/disk`
+/// FAT 后置（FS-FAT，经 `/mnt` 暴露）。快照/回滚 = lore 分支，不进 Inode。
 /// 接口面 = IPC 协议 + 共享块数据面（零新 syscall）；vfs ↔ store 经 IPC
 /// （后端单一所有者 = store 不变——lorefs 对象只经 store 既有命令
 /// commit/checkout/branch/branch-tip/history 存取）。
@@ -2610,16 +2630,16 @@ pub mod vfs_protocol {
     /// 下层 store 错误（值 1 携带 store 错误码）。
     pub const ERR_STORE: u32 = 9;
     pub const ERR_NAMETOOLONG: u32 = shared::app_fs::NAME_TOO_LONG;
-    /// 只读挂载（FS-FAT `/disk`）。客户端打印名 `EROFS`。
+    /// 只读挂载（如 `/bin`、`/app`、`/deps`、`/mnt`）。客户端打印名 `EROFS`。
     pub const ERR_ROFS: u32 = 11;
     /// Workspace Base 环境快照 CAS 版本号不匹配（`val1` 返回当前真实 `revision`）。
     pub const ERR_ENV_CONFLICT: u32 = 12;
-    // ---- 挂载表（静态，D51；动态 mount/unmount = Deferred）----
+    // ---- 挂载表（静态，ADR-T2 原生七根命名空间；动态 mount/unmount = Deferred）----
     /// `/`：lorefs 后端（lore 仓库当前分支 tip）。
     pub const MOUNT_ROOT: &str = "lorefs";
     /// `/tmp`：tmpfs 后端（内存 inode 树；不参与快照——内存语义）。
     pub const MOUNT_TMP: &str = "tmpfs";
-    /// `/disk`：FAT32（virtio-blk disk_id=1；FS-FAT-W 可写）。
+    /// `/mnt/disk`：FAT32（virtio-blk disk_id=1；FS-FAT-W 可写）。
     pub const MOUNT_DISK: &str = "fatfs";
     /// `/trash`：只读回收站虚拟挂载（W5：`trash/<name>` 只读树视图）。
     pub const MOUNT_TRASH: &str = "trashfs";

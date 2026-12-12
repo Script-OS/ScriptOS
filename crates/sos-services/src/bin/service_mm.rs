@@ -403,8 +403,11 @@ fn handle_free(sender: usize, msg: &Message) {
 fn resolve_caller_lease(sender_service: usize, owner: usize, active: usize) -> Option<usize> {
     const SHELL_OR_APP_W_VA: usize = 0x4040_0000;
     const NET_TOOL_W_VA: usize = 0x4060_0000;
+    const PM_TOOL_W_VA: usize = 0x5300_0000;
     let pref_vas = if sender_service == NET_PID {
         [NET_TOOL_W_VA, SHELL_OR_APP_W_VA, shared::app_fs::WORK_VA]
+    } else if sender_service == PM_PID {
+        [PM_TOOL_W_VA, SHELL_OR_APP_W_VA, shared::app_fs::WORK_VA]
     } else {
         [shared::app_fs::WORK_VA, SHELL_OR_APP_W_VA, NET_TOOL_W_VA]
     };
@@ -460,7 +463,7 @@ fn handle_lease_bind(sender: usize, msg: &Message) {
 }
 
 fn handle_map(sender: usize, msg: &Message) {
-    if !matches!(sender, VFS_PID | ST_PID | BLK_PID | ASM_PID | NET_PID) {
+    if !matches!(sender, PM_PID | VFS_PID | ST_PID | BLK_PID | ASM_PID | NET_PID) {
         reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
         return;
     }

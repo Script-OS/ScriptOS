@@ -13,6 +13,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::backend::{BackendError, CompactSnapshot, StoreBackend};
+use crate::blueprint_store::{decode_blueprint, encode_blueprint, NextBootBlueprint};
 use crate::chunker;
 use crate::gc::{GcMode, GcStats, VolumeUsage};
 use crate::hash::Hash;
@@ -155,6 +156,7 @@ pub struct Repo<B: StoreBackend> {
     current: String,
     sync_markers: SyncMarkerMap,
     policy: Option<PersistedPolicy>,
+    blueprint: Option<NextBootBlueprint>,
     /// Uncommitted detached revisions staged via `put_detached` (kept alive across
     /// transparent auto-compaction until a branch FS root publishes or explicit GC runs).
     staged_roots: Vec<Hash>,
@@ -166,6 +168,9 @@ impl<B: StoreBackend> Repo<B> {
         let policy = backend
             .persisted_policy()
             .and_then(|raw| decode_policy(raw).ok());
+        let blueprint = backend
+            .persisted_blueprint()
+            .and_then(|raw| decode_blueprint(raw).ok());
         Repo {
             backend,
             branches: vec![(
@@ -179,6 +184,7 @@ impl<B: StoreBackend> Repo<B> {
             current: String::from(DEFAULT_BRANCH),
             sync_markers: SyncMarkerMap::new(),
             policy,
+            blueprint,
             staged_roots: Vec::new(),
         }
     }
@@ -237,6 +243,45 @@ impl<B: StoreBackend> Repo<B> {
     /// 返回当前已持久化的系统策略与自定义 CAP 模板（尚未保存过时返回 `None`）。
     pub fn policy(&self) -> Option<&PersistedPolicy> {
         self.policy.as_ref()
+    }
+
+    /// 校验、规范化编码并持久化下次启动生效蓝图（`ADR-T8`）。
+    pub fn save_blueprint(&mut self, bp: &NextBootBlueprint) -> Result<(), Error> {
+        let encoded = encode_blueprint(bp)?;
+        let canonical = decode_blueprint(&encoded)?;
+        match self.backend.put_blueprint(&encoded) {
+            Ok(()) => {}
+            Err(BackendError::NoSpace) => {
+                if !self.auto_gc_and_compact(&[], &[])? {
+                    return Err(Error::Backend(BackendError::NoSpace));
+                }
+                self.backend.put_blueprint(&encoded)?;
+            }
+            Err(err) => return Err(err.into()),
+        }
+        self.blueprint = Some(canonical);
+        Ok(())
+    }
+
+    /// 清除已暂存的下次启动生效蓝图（写入空 `RecordKind::Blueprint` 墓碑记录）。
+    pub fn clear_blueprint(&mut self) -> Result<(), Error> {
+        match self.backend.put_blueprint(&[]) {
+            Ok(()) => {}
+            Err(BackendError::NoSpace) => {
+                if !self.auto_gc_and_compact(&[], &[])? {
+                    return Err(Error::Backend(BackendError::NoSpace));
+                }
+                self.backend.put_blueprint(&[])?;
+            }
+            Err(err) => return Err(err.into()),
+        }
+        self.blueprint = None;
+        Ok(())
+    }
+
+    /// 返回当前已暂存的下次启动生效蓝图（未暂存或已在本次启动消费时返回 `None`）。
+    pub fn blueprint(&self) -> Option<&NextBootBlueprint> {
+        self.blueprint.as_ref()
     }
 
     /// 设置路径的同步分类标记（崩溃安全顺序：先落盘后端日志，成功后再更新内存表）。
@@ -695,6 +740,20 @@ impl<B: StoreBackend> Repo<B> {
         }
     }
 
+    pub(crate) fn recover_blueprint(&mut self, encoded: &[u8]) -> bool {
+        match decode_blueprint(encoded) {
+            Ok(parsed) => {
+                self.blueprint = Some(parsed);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub(crate) fn recover_clear_blueprint(&mut self) {
+        self.blueprint = None;
+    }
+
     /// 创建或更新导入目标分支（允许普通活动分支或只读 `shadow/<name>`，严禁 `trash/*`）。
     pub(crate) fn publish_imported_branch(
         &mut self,
@@ -799,12 +858,15 @@ impl<B: StoreBackend> Repo<B> {
             .collect();
 
         let policy_owned: Option<Vec<u8>> = self.backend.persisted_policy().map(|raw| raw.to_vec());
+        let blueprint_owned: Option<Vec<u8>> =
+            self.backend.persisted_blueprint().map(|raw| raw.to_vec());
 
         let snapshot = CompactSnapshot {
             live_objects: &live_objects,
             branches: &sorted_branches,
             sync_markers: &sync_markers,
             policy: policy_owned.as_deref(),
+            blueprint: blueprint_owned.as_deref(),
         };
         Ok(self.backend.compact_snapshot(&snapshot)?)
     }

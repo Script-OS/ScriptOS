@@ -2499,7 +2499,7 @@ fn build_vpeer_http_response(req: &[u8], out: &mut [u8]) -> usize {
         (
             b"HTTP/1.1 200 OK\r\n",
             b"text/plain",
-            b"ScriptOS network stack ok\nchannel: l2-http1.1\n",
+            b"ScriptOS network stack ok\nchannel: simulated\n",
         )
     } else if path == b"/status" {
         (
@@ -2673,7 +2673,7 @@ mod tests {
         assert_eq!(ok.status_code, 200);
         assert_eq!(
             &out[ok.header_len..ok.header_len + ok.body_len],
-            b"ScriptOS network stack ok\nchannel: l2-http1.1\n"
+            b"ScriptOS network stack ok\nchannel: simulated\n"
         );
 
         let ch = engine

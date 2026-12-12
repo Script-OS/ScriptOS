@@ -21,6 +21,7 @@ extern crate alloc;
 
 pub mod archive;
 pub mod backend;
+pub mod blueprint_store;
 pub mod chan_sync;
 pub mod chunker;
 pub mod fs;
@@ -38,6 +39,11 @@ pub use archive::{
     export_archive, import_archive, ArchiveStats, ImportStats, ARCHIVE_MAGIC,
 };
 pub use backend::{BackendError, BackendStats, CompactSnapshot, MemBackend, StoreBackend};
+pub use blueprint_store::{
+    decode_blueprint, encode_blueprint, NextBootBlueprint, BLUEPRINT_HEADER_LEN, BLUEPRINT_MAGIC,
+    BP_ALL_FLAGS, BP_FLAG_HAS_EXP, BP_FLAG_HAS_MAX_TTL, BP_FLAG_HAS_PACKAGES,
+    BP_FLAG_HAS_USER_CAPS, MAX_BLUEPRINT_PACKAGES,
+};
 pub use chan_sync::{
     decode_advertisement, decode_want_list, encode_advertisement, encode_want_list, ChanFramer,
     ChanReassembler, CHAN_FRAME_MAGIC, CHAN_FRAME_MAX, CHAN_HEADER_LEN, CHAN_PAYLOAD_MAX,
@@ -61,7 +67,7 @@ pub use policy_store::{
     decode_policy, encode_policy, is_valid_template_name, PersistedPolicy, PersistedTemplate,
     MAX_PERSISTED_TEMPLATES, MAX_TEMPLATE_NAME_LEN, POLICY_FORMAT_VERSION, POLICY_HEADER_LEN,
 };
-pub use segment::{RecordKind, RootHeader, MIN_ARENA_SECTORS, RECORD_POLICY};
+pub use segment::{RecordKind, RootHeader, MIN_ARENA_SECTORS, RECORD_BLUEPRINT, RECORD_POLICY};
 pub use store::{
     is_valid_branch_name, is_valid_import_branch, is_valid_shadow_branch, BranchTip, Commit,
     CommitOutcome, Error, Error as StoreError, Repo, DEFAULT_BRANCH, MAX_BRANCH_NAME,

@@ -19,9 +19,10 @@ use lore_store::backend::BackendError;
 use lore_store::segment::{SectorIo, SegmentBackend};
 use lore_store::{
     apply_delta, build_advertisement, compute_want_list, compute_want_list_against_branch,
-    decode_advertisement, decode_policy, decode_want_list, encode_advertisement, encode_delta,
-    encode_policy, encode_want_list, export_archive, import_archive, init_branch_from_template,
-    normalize_marker_path, Error as LoreError, Hash, InitMode, Repo, SyncClass, POLICY_HEADER_LEN,
+    decode_advertisement, decode_blueprint, decode_policy, decode_want_list, encode_advertisement,
+    encode_blueprint, encode_delta, encode_policy, encode_want_list, export_archive,
+    import_archive, init_branch_from_template, normalize_marker_path, Error as LoreError, Hash,
+    InitMode, Repo, SyncClass, BLUEPRINT_HEADER_LEN, POLICY_HEADER_LEN,
 };
 use shared::{Error, Message};
 use sos_services::blk_protocol::{
@@ -48,8 +49,9 @@ use sos_services::store_protocol::{
     CMD_COMMIT_FS_ROOT, CMD_CREATE_BRANCH_ROOT, CMD_CURRENT_BRANCH, CMD_DELETE_BRANCH,
     CMD_EXPORT_ARCHIVE, CMD_FS_ROOT, CMD_GC_COMPACT, CMD_GET_SYNC_CLASS, CMD_GO, CMD_HISTORY,
     CMD_IMPORT_ARCHIVE, CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS,
-    CMD_LOAD_PACKAGES, CMD_LOAD_POLICY, CMD_PURGE_TRASH, CMD_PUT_DETACHED, CMD_RESTORE_TRASH,
-    CMD_SAVE_PACKAGES, CMD_SAVE_POLICY, CMD_SET_SYNC_CLASS, CMD_SHUTDOWN, CMD_SYNC_ADV_BUILD,
+    CMD_LOAD_BLUEPRINT, CMD_LOAD_PACKAGES, CMD_LOAD_POLICY, CMD_PURGE_TRASH, CMD_PUT_DETACHED,
+    CMD_RESTORE_TRASH, CMD_SAVE_BLUEPRINT, CMD_SAVE_PACKAGES, CMD_SAVE_POLICY, CMD_SET_SYNC_CLASS,
+    CMD_SHUTDOWN, CMD_SYNC_ADV_BUILD,
     CMD_SYNC_APPLY_DELTA, CMD_SYNC_DELTA_FROM_WANT, CMD_SYNC_EXPORT_DELTA, CMD_SYNC_WANT_BUILD,
     CMD_TRASH_BRANCH, CMD_VOLUME_USAGE, ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND,
     ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_HASH_MISMATCH, ERR_INVALID_ARG,
@@ -216,6 +218,8 @@ fn dispatch_store_cmd(repo: &mut StoreRepo, msg: &Message) -> bool {
         CMD_SYNC_APPLY_DELTA => handle_sync_apply_delta(repo, msg),
         CMD_LOAD_POLICY => handle_load_policy(&*repo, msg),
         CMD_SAVE_POLICY => handle_save_policy(repo, msg),
+        CMD_LOAD_BLUEPRINT => handle_load_blueprint(&*repo, msg),
+        CMD_SAVE_BLUEPRINT => handle_save_blueprint(repo, msg),
         CMD_SYNC_ADV_BUILD => handle_sync_adv_build(repo, msg),
         CMD_SYNC_WANT_BUILD => handle_sync_want_build(&*repo, msg),
         CMD_SYNC_DELTA_FROM_WANT => handle_sync_delta_from_want(repo, msg),
@@ -1100,6 +1104,105 @@ fn handle_save_policy(repo: &mut StoreRepo, msg: &Message) {
     match repo.save_policy(&policy) {
         Ok(()) => reply(CMD_SAVE_POLICY, ERR_SUCCESS, bytes_len as u64, 0),
         Err(e) => reply(CMD_SAVE_POLICY, lore_err_to_code(&e), 0, 0),
+    }
+}
+
+fn handle_load_blueprint(repo: &StoreRepo, msg: &Message) {
+    if msg.sender as usize != PM_PID {
+        reply(CMD_LOAD_BLUEPRINT, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let data_off = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let max_len = u32::from_le_bytes(msg.payload[16..20].try_into().unwrap()) as usize;
+    let Some(bp) = repo.blueprint() else {
+        reply(CMD_LOAD_BLUEPRINT, ERR_SUCCESS, 0, 0);
+        return;
+    };
+    let encoded = match encode_blueprint(bp) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            reply(CMD_LOAD_BLUEPRINT, lore_err_to_code(&e), 0, 0);
+            return;
+        }
+    };
+    let fits_block = data_off
+        .checked_add(encoded.len())
+        .is_some_and(|end| end <= BLOCK_SIZE);
+    if !fits_block || (max_len != 0 && encoded.len() > max_len) {
+        reply(CMD_LOAD_BLUEPRINT, ERR_NO_SPACE, 0, 0);
+        return;
+    }
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_LOAD_BLUEPRINT, code, 0, 0);
+        return;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            encoded.as_ptr(),
+            (SCRATCH_VA + data_off) as *mut u8,
+            encoded.len(),
+        );
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    reply(
+        CMD_LOAD_BLUEPRINT,
+        ERR_SUCCESS,
+        encoded.len() as u64,
+        u64::from(bp.revision),
+    );
+}
+
+fn handle_save_blueprint(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != PM_PID {
+        reply(CMD_SAVE_BLUEPRINT, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let data_off = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let bytes_len = u32::from_le_bytes(msg.payload[16..20].try_into().unwrap()) as usize;
+    if bytes_len == 0 {
+        match repo.clear_blueprint() {
+            Ok(()) => reply(CMD_SAVE_BLUEPRINT, ERR_SUCCESS, 0, 0),
+            Err(e) => reply(CMD_SAVE_BLUEPRINT, lore_err_to_code(&e), 0, 0),
+        }
+        return;
+    }
+    let fits_block = data_off
+        .checked_add(bytes_len)
+        .is_some_and(|end| end <= BLOCK_SIZE);
+    if bytes_len < BLUEPRINT_HEADER_LEN || bytes_len > 512 || !fits_block {
+        reply(CMD_SAVE_BLUEPRINT, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_SAVE_BLUEPRINT, code, 0, 0);
+        return;
+    }
+    let mut raw = [0u8; 512];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            (SCRATCH_VA + data_off) as *const u8,
+            raw.as_mut_ptr(),
+            bytes_len,
+        );
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    let bp = match decode_blueprint(&raw[..bytes_len]) {
+        Ok(b) => b,
+        Err(_) => {
+            reply(CMD_SAVE_BLUEPRINT, ERR_INVALID_ARG, 0, 0);
+            return;
+        }
+    };
+    match repo.save_blueprint(&bp) {
+        Ok(()) => reply(
+            CMD_SAVE_BLUEPRINT,
+            ERR_SUCCESS,
+            bytes_len as u64,
+            u64::from(bp.revision),
+        ),
+        Err(e) => reply(CMD_SAVE_BLUEPRINT, lore_err_to_code(&e), 0, 0),
     }
 }
 

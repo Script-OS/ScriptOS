@@ -430,6 +430,59 @@ impl GrantTable {
         }
     }
 
+    /// 按显式路径前缀根（如 `ADR-T2` 外部卷 `/mnt`）查询授权：
+    /// 不接受 `base_unscoped_caps` 与 `GrantScope::Any` 环境性通配授权，
+    /// 仅匹配作用域本身位于 `required_root` 之内且覆盖目标路径样本的显式 `GrantScope::PathPrefix`。
+    pub fn query_explicit_path(
+        &mut self,
+        pid: u16,
+        req_rights: u32,
+        req_scope: &QueryScope,
+        required_root: &[u8],
+        now: u64,
+    ) -> (Error, u64, u8) {
+        if req_rights == 0 {
+            return (Error::InvalidArg, 0, 0);
+        }
+        let mut remaining = req_rights;
+        let mut min_deadline = u64::MAX;
+        let mut min_depth = GRANT_MAX_DEPTH;
+        let mut saw_expired_at = 0u64;
+
+        for g in &mut self.slots {
+            if !g.is_active() || g.pid != pid || (g.rights & remaining) == 0 {
+                continue;
+            }
+            let Some(pfx) = g.scope.prefix_bytes() else {
+                continue;
+            };
+            if !path_within_prefix(required_root, pfx) || !req_scope.matched_by(&g.scope) {
+                continue;
+            }
+            if g.deadline > now {
+                remaining &= !g.rights;
+                if g.deadline < min_deadline {
+                    min_deadline = g.deadline;
+                }
+                if g.max_depth < min_depth {
+                    min_depth = g.max_depth;
+                }
+                if remaining == 0 {
+                    return (Error::Success, min_deadline, min_depth);
+                }
+            } else {
+                saw_expired_at = g.deadline;
+                *g = ScopedGrant::EMPTY;
+            }
+        }
+
+        if saw_expired_at != 0 {
+            (Error::CapExpired, saw_expired_at, 0)
+        } else {
+            (Error::CapDenied, 0, 0)
+        }
+    }
+
     /// 按权限掩码与作用域撤销 `pid` 的授权：
     /// - `exact_scope == true`：仅从 `g.scope == scope` 的条目剥离 `rights_mask`；
     /// - `exact_scope == false`：从所有被 `scope` 覆盖（`scope.contains_scope(&g.scope)`）的条目剥离 `rights_mask`。
@@ -604,6 +657,10 @@ pub struct ScopedQueryReply {
     pub principal: Principal,
     pub deadline: u64,
     pub max_depth: u8,
+    /// 当前运行包实例在 `boot_catalog` 中的 `slot + 1`（`0` 表示非包普通进程）。
+    pub pkg_slot_plus_1: u8,
+    /// 当前运行包实例所属 `realm`（`1..=15`，非包进程为 `0`）。
+    pub pkg_realm: u8,
 }
 
 pub fn encode_scoped_query_req(
@@ -678,6 +735,18 @@ pub fn encode_scoped_query_reply(
     deadline: u64,
     max_depth: u8,
 ) {
+    encode_scoped_query_reply_pkg(payload, err, principal, deadline, max_depth, 0, 0);
+}
+
+pub fn encode_scoped_query_reply_pkg(
+    payload: &mut [u8; 32],
+    err: Error,
+    principal: Principal,
+    deadline: u64,
+    max_depth: u8,
+    pkg_slot_plus_1: u8,
+    pkg_realm: u8,
+) {
     *payload = [0u8; 32];
     payload[0] = CMD_CAP_QUERY_SCOPED;
     payload[1] = max_depth;
@@ -687,6 +756,8 @@ pub fn encode_scoped_query_reply(
     payload[16..20].copy_from_slice(&u32::from(principal.pkg_id).to_le_bytes());
     payload[20..24].copy_from_slice(&principal.user_id.to_le_bytes());
     payload[24..26].copy_from_slice(&principal.pid.to_le_bytes());
+    payload[26] = pkg_slot_plus_1;
+    payload[27] = pkg_realm;
 }
 
 pub fn decode_scoped_query_reply(payload: &[u8; 32]) -> Result<ScopedQueryReply, Error> {
@@ -720,6 +791,8 @@ pub fn decode_scoped_query_reply(payload: &[u8; 32]) -> Result<ScopedQueryReply,
             user_id: u32::from_le_bytes([payload[20], payload[21], payload[22], payload[23]]),
             pid: u16::from_le_bytes([payload[24], payload[25]]),
         },
+        pkg_slot_plus_1: payload[26],
+        pkg_realm: payload[27],
     })
 }
 
@@ -1201,14 +1274,60 @@ mod tests {
         assert_eq!(rights, CAP_FS_READ);
         assert_eq!(dec_q, q);
 
-        encode_scoped_query_reply(&mut buf, Error::Success, p, 987_654_321, 2);
+        encode_scoped_query_reply_pkg(&mut buf, Error::Success, p, 987_654_321, 2, 5, 3);
         assert_eq!(
             decode_scoped_query_reply(&buf),
             Ok(ScopedQueryReply {
                 principal: p,
                 deadline: 987_654_321,
                 max_depth: 2,
+                pkg_slot_plus_1: 5,
+                pkg_realm: 3,
             })
+        );
+
+        // Verify query_explicit_path rejects GrantScope::Any and sibling prefixes for /mnt:
+        let mut tbl = GrantTable::new();
+        assert!(tbl.grant(ScopedGrant {
+            pid: 12,
+            max_depth: 2,
+            rights: CAP_FS_READ | CAP_FS_WRITE,
+            deadline: 5000,
+            scope: GrantScope::Any,
+        }));
+        assert!(tbl.grant(ScopedGrant {
+            pid: 12,
+            max_depth: 2,
+            rights: CAP_FS_READ,
+            deadline: 5000,
+            scope: GrantScope::path_prefix(b"/data").unwrap(),
+        }));
+        assert_eq!(
+            tbl.query_explicit_path(
+                12,
+                CAP_FS_READ,
+                &QueryScope::path_from_raw(b"/mnt/disk/readme.txt"),
+                b"/mnt",
+                1000,
+            ),
+            (Error::CapDenied, 0, 0)
+        );
+        assert!(tbl.grant(ScopedGrant {
+            pid: 12,
+            max_depth: 1,
+            rights: CAP_FS_READ,
+            deadline: 4000,
+            scope: GrantScope::path_prefix(b"/mnt/disk").unwrap(),
+        }));
+        assert_eq!(
+            tbl.query_explicit_path(
+                12,
+                CAP_FS_READ,
+                &QueryScope::path_from_raw(b"/mnt/disk/readme.txt"),
+                b"/mnt",
+                1000,
+            ),
+            (Error::Success, 4000, 1)
         );
 
         let greq = ScopedGrantReq {

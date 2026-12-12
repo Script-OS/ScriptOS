@@ -439,7 +439,7 @@ pub fn blake3sum() -> u32 {
         putstr(
             "blake3sum - Compute the BLAKE3 cryptographic hash of a file or stdin\n\n\
 Usage: blake3sum [path]\n\n\
-Example: blake3sum /disk/README.TXT\n",
+Example: blake3sum /mnt/disk/README.TXT\n",
         );
         return 0;
     }

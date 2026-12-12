@@ -28,6 +28,9 @@ use shared::{
     USER_STACK_GUARD_VA, USER_STACK_TOP_VA, WATCH_OP_CLEAR, WATCH_OP_REGISTER, WEIGHT_PROC_BG,
     WEIGHT_PROC_FG,
 };
+use sos_services::action_view::{
+    decode_action_query_reply, encode_action_query_by_name, ActionEntry, ActionTarget,
+};
 use sos_services::asm_protocol::{CMD_ACTIVE_PACKAGES, CMD_BOOT_GRAPH};
 use sos_services::bin_protocol::{
     sealed_bin_app, BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_CAPS, TAG_DMESG, TAG_FREE,
@@ -38,9 +41,11 @@ use sos_services::blk_protocol::{
     GO_MAGIC as BLK_GO_MAGIC, NAME_BLK, RAMDISK_GPA_BASE, RAMDISK_VBASE, RAMDISK_VSIZE,
 };
 use sos_services::cap_policy::{
-    decode_policy_wire, decode_tmpl_apply_req, decode_tmpl_register_req, encode_policy_wire,
-    encode_tmpl_get_reply, ms_to_ticks, tmpl_sub_op, SystemGate, TemplateTable, ALL_USER_CAP_MASK,
-    BASE_CAP_MASK, MAX_WORKSPACES, POLICY_WIRE_MAX,
+    decode_blueprint_wire, decode_policy_wire, decode_tmpl_apply_req, decode_tmpl_register_req,
+    encode_blueprint_wire, encode_policy_wire, encode_tmpl_get_reply, ms_to_ticks, tmpl_sub_op,
+    BlueprintWire, SystemGate, TemplateTable, ALL_USER_CAP_MASK, BASE_CAP_MASK,
+    BLUEPRINT_WIRE_MAX, BP_ALL_FLAGS, BP_FLAG_HAS_EXP, BP_FLAG_HAS_MAX_TTL,
+    BP_FLAG_HAS_PACKAGES, BP_FLAG_HAS_USER_CAPS, MAX_WORKSPACES, POLICY_WIRE_MAX,
 };
 use sos_services::cap_protocol::{
     CAP_FS_READ, CAP_FS_WRITE, CAP_QUERY_PACKAGE_OFF, CAP_SAFE_ACCESS, CAP_TARGET_CALLER_SHELL,
@@ -52,9 +57,10 @@ use sos_services::cap_protocol::{
 };
 use sos_services::grant::{
     decode_scoped_grant_req, decode_scoped_query_req, decode_scoped_revoke_req,
-    encode_list_entry_reply, encode_list_principal_reply, encode_scoped_query_reply, GrantScope,
-    GrantTable, ListedGrantInfo, Principal, QueryScope, ScopedGrant, GRANT_MAX_DEPTH,
-    LIST_GRANTS_OP_ENTRY, LIST_GRANTS_OP_PRINCIPAL, TARGET_CALLER_SHELL_U16, TARGET_USER_U16,
+    encode_list_entry_reply, encode_list_principal_reply, encode_scoped_query_reply,
+    encode_scoped_query_reply_pkg, path_within_prefix, GrantScope, GrantTable, ListedGrantInfo,
+    Principal, QueryScope, ScopedGrant, GRANT_MAX_DEPTH, GRANT_SAMPLE_MAX, LIST_GRANTS_OP_ENTRY,
+    LIST_GRANTS_OP_PRINCIPAL, TARGET_CALLER_SHELL_U16, TARGET_USER_U16,
 };
 use sos_services::console::{
     audit_bytes, audit_dec, audit_hex8, audit_str, klog, klog_dec, putdec, puthex, putstr,
@@ -71,8 +77,9 @@ use sos_services::exec_protocol::{
 };
 use sos_services::mm_protocol::{
     ALLOC_PAGE_CONSUME_COMMIT, CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE,
-    CMD_LEASE_BIND, CMD_MM_COMMIT, CMD_MM_SHRINK, CMD_RECLAIM, CMD_SHUTDOWN as CMD_MM_SHUTDOWN,
-    COMMIT_OP_QUERY, COMMIT_OP_SET, ELASTIC_STACK_RESERVE_PAGES, PERM_R, PERM_RW, PERM_RX,
+    CMD_LEASE_BIND, CMD_MAP, CMD_MM_COMMIT, CMD_MM_SHRINK, CMD_RECLAIM,
+    CMD_SHUTDOWN as CMD_MM_SHUTDOWN, COMMIT_OP_QUERY, COMMIT_OP_SET, ELASTIC_STACK_RESERVE_PAGES,
+    PERM_R, PERM_RW, PERM_RX,
 };
 use sos_services::net_protocol::{
     CHANNEL_SIMULATED, CHANNEL_VIRTIO, CMD_METRICS as CMD_NET_METRICS, CMD_RECV as CMD_NET_RECV,
@@ -89,18 +96,18 @@ use sos_services::pm_caps::{AppPackage, ProcessCaps};
 use sos_services::pm_protocol::{
     encode_dev_list_entry_reply, encode_dev_list_summary_reply, encode_job_info_reply,
     encode_proc_maps_reply, encode_proc_stats_reply, JobInfo, ProcMapInfo, ProcStats,
-    CMD_CHECK_HANDLE, CMD_DEV_LIST, CMD_EXEC_BG, CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS,
-    CMD_PIPE_GO, CMD_PIPE_STAGE, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_SHELL_INIT,
-    CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB, CMD_WS_OP, DEV_LIST_OP_ENTRY,
-    DEV_LIST_OP_SUMMARY, IP_PID, JOB_NAME_MAX, JOB_STATE_DONE, JOB_STATE_RUNNING,
-    KILL_TARGET_JOB, KILL_TARGET_PID, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP, MAGIC_WITHDRAW,
-    MAGIC_WITHDRAW_ACK, MAX_JOBS, MAX_SHELL_SESSIONS, MM_PID, PM_PID,
-    SHELL_INIT_FLAG_FIRST_BOOT, SHELL_INIT_FLAG_TOP_LEVEL,
+    BLUEPRINT_OP_CLEAR, BLUEPRINT_OP_STAGE, BLUEPRINT_OP_STATUS, CMD_BLUEPRINT, CMD_CHECK_HANDLE,
+    CMD_DEV_LIST, CMD_EXEC_BG, CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS, CMD_PIPE_GO,
+    CMD_PIPE_STAGE, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_SHELL_INIT, CMD_SUPERVISE_FAULT,
+    CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB, CMD_WS_OP, DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID,
+    JOB_NAME_MAX, JOB_STATE_DONE, JOB_STATE_RUNNING, KILL_TARGET_JOB, KILL_TARGET_PID,
+    LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MAX_JOBS,
+    MAX_SHELL_SESSIONS, MM_PID, PM_PID, SHELL_INIT_FLAG_FIRST_BOOT, SHELL_INIT_FLAG_TOP_LEVEL,
 };
 use sos_services::protocol::{CMD_CREATE, CMD_EXIT_REQUEST};
 use sos_services::reg_protocol::{
-    CMD_DEREG_PROC, CMD_LOOKUP, CMD_REGISTER, CMD_REG_OP, CMD_SET_EXPERIMENTAL,
-    CMD_SHUTDOWN as CMD_REG_SHUTDOWN, NAME_MM, NAME_PM,
+    CMD_ACTION_QUERY, CMD_DEREG_PROC, CMD_LOOKUP, CMD_REGISTER, CMD_REG_OP,
+    CMD_SET_EXPERIMENTAL, CMD_SHUTDOWN as CMD_REG_SHUTDOWN, CMD_VALIDATE_GRAPH, NAME_MM, NAME_PM,
 };
 use sos_services::schema::{
     encode_reg_op, OpcodeSpec, BLK_OPS, MM_OPS, NET_OPS, PM_OPS, SCHEMA_VERSION, STORE_OPS, VFS_OPS,
@@ -114,9 +121,9 @@ use sos_services::shell_protocol::{
     SHELL_W_VA, STDOUT_OFF, WHICH_CRASH, WHICH_HELLO,
 };
 use sos_services::store_protocol::{
-    ASM_PID, CMD_GO, CMD_LOAD_PACKAGES, CMD_LOAD_POLICY, CMD_SAVE_POLICY,
-    CMD_SHUTDOWN as CMD_ST_SHUTDOWN, IMAGE_VA, MAGIC_GO, MAGIC_GO_F1, MAGIC_PREP_READY,
-    MAGIC_STORE_READY, MEGAPAGE, NAME_STOR, STORE_SECTOR_VA, ST_PID,
+    ASM_PID, CMD_GO, CMD_LOAD_BLUEPRINT, CMD_LOAD_PACKAGES, CMD_LOAD_POLICY, CMD_SAVE_BLUEPRINT,
+    CMD_SAVE_PACKAGES, CMD_SAVE_POLICY, CMD_SHUTDOWN as CMD_ST_SHUTDOWN, IMAGE_VA, MAGIC_GO,
+    MAGIC_GO_F1, MAGIC_PREP_READY, MAGIC_STORE_READY, MEGAPAGE, NAME_STOR, STORE_SECTOR_VA, ST_PID,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
@@ -141,6 +148,7 @@ const NET_W_VA_PM: usize = 0x5120_0000;
 const NET_DMA_VA_PM: usize = 0x5140_0000;
 const POLICY_SCRATCH_VA_PM: usize = 0x5160_0000;
 const WASM_W_VA_PM: usize = 0x5180_0000;
+const BLUEPRINT_CLIENT_VA_PM: usize = 0x51A0_0000;
 /// PM 装载 4KiB W^X 页时的独立单页映射窗口（不与任何 2MiB 大页槽重叠）。
 const PAGE_SCRATCH_VA_PM: usize = 0x5200_0000;
 
@@ -187,6 +195,9 @@ static TEMPLATES: TmplCell = TmplCell(UnsafeCell::new(TemplateTable::new()));
 struct RespawnCell(UnsafeCell<[u32; MAX_PROCS]>);
 unsafe impl Sync for RespawnCell {}
 static RESPAWN_COUNTS: RespawnCell = RespawnCell(UnsafeCell::new([0; MAX_PROCS]));
+
+static APPLIED_BLUEPRINT_REV: U32Cell = U32Cell(UnsafeCell::new(0));
+static NEXT_BLUEPRINT_SEQ: U32Cell = U32Cell(UnsafeCell::new(0));
 
 /// K2 + S3 + ADR-T7 进程级观测、PIE 随机基址、标签与弹性栈元数据（零分配静态数组，按 PID 索引）。
 #[derive(Clone, Copy)]
@@ -698,6 +709,7 @@ pub extern "C" fn rust_main() -> ! {
             CMD_DEV_LIST => handle_dev_list(sender, &msg),
             CMD_NET_DEMO => handle_net_demo(sender),
             CMD_WS_OP => handle_ws_op(sender, &msg),
+            CMD_BLUEPRINT => handle_blueprint(sender, &msg),
             CMD_CHECK_HANDLE => handle_check_handle(sender),
             other => {
                 klog("[service-pm] unknown command ");
@@ -1066,8 +1078,9 @@ fn boot_services() {
     configure_and_start_blk(blk_entry, blk_w, ws);
     configure_and_start_store(store_entry, blk_w);
 
-    // 2.5. Restore persisted S2 SystemPolicy & custom CAP templates before spawning shell.
+    // 2.5. Restore persisted S2 SystemPolicy & promote any staged ADR-T8 Next-Boot Blueprint.
     load_persisted_policy();
+    apply_staged_boot_blueprint();
 
     // 3. service-vfs (PID 6) + initialize persistent workspace directories (/data, /safe).
     boot_vfs_service();
@@ -2489,6 +2502,28 @@ fn cap_query_scoped_impl(target: usize, cap: u32, scope: &QueryScope) -> (Error,
                 let (err, dl) = snapshots.safe_access(package, now);
                 return (err, dl, 0);
             }
+            if let QueryScope::PathSample { len, bytes } = scope {
+                let sample = &bytes[..(*len as usize).min(GRANT_SAMPLE_MAX)];
+                if cap == CAP_FS_READ
+                    && (path_within_prefix(b"/app", sample) || path_within_prefix(b"/deps", sample))
+                {
+                    return (Error::Success, 0, 0);
+                }
+                if path_within_prefix(b"/mnt", sample) {
+                    if (package.caps & cap) != cap {
+                        return (Error::CapDenied, 0, 0);
+                    }
+                    return unsafe {
+                        (*GRANTS.0.get()).query_explicit_path(
+                            target as u16,
+                            cap,
+                            scope,
+                            b"/mnt",
+                            now,
+                        )
+                    };
+                }
+            }
         }
     }
     let base = base_unscoped_caps_of(target);
@@ -2557,12 +2592,16 @@ fn handle_cap_query_scoped(msg: &Message) {
             };
             let (err, deadline, depth) = cap_query_scoped_impl(target, rights, &scope);
             obs_cap_check(target, err != Error::Success);
-            encode_scoped_query_reply(
+            let (slot_p1, realm) = process_package(target)
+                .map_or((0, 0), |p| (p.slot.saturating_add(1), p.realm));
+            encode_scoped_query_reply_pkg(
                 &mut reply.payload,
                 err,
                 principal_of(target),
                 deadline,
                 depth,
+                slot_p1,
+                realm,
             );
         }
         Err(err) => {
@@ -2776,6 +2815,417 @@ fn handle_ws_op(sender: usize, msg: &Message) {
     reply.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
     reply.payload[8..16].copy_from_slice(&(data as u64).to_le_bytes());
     let _ = syscall::ipc_send(sender, reply);
+}
+
+fn store_load_blueprint() -> Result<Option<BlueprintWire>, Error> {
+    let hpa = try_mm_alloc(POLICY_SCRATCH_VA_PM)?;
+    let mut req = Message::new();
+    req.payload[0] = CMD_LOAD_BLUEPRINT;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    req.payload[12..16].copy_from_slice(&0u32.to_le_bytes());
+    req.payload[16..20].copy_from_slice(&(BLUEPRINT_WIRE_MAX as u32).to_le_bytes());
+    let send_err = syscall::ipc_send(ST_PID, &req);
+    if send_err != Error::Success {
+        let _ = mm_free(hpa);
+        return Err(send_err);
+    }
+    let reply = j_wait_msg(|m| m.sender as usize == ST_PID && m.payload[0] == CMD_LOAD_BLUEPRINT);
+    let err = payload_u32(&reply, 4);
+    let len = payload_u64(&reply, 8) as usize;
+    let mut wire = [0u8; BLUEPRINT_WIRE_MAX];
+    if err == 0 && len > 0 && len <= BLUEPRINT_WIRE_MAX {
+        for (i, slot) in wire[..len].iter_mut().enumerate() {
+            *slot = vread8(POLICY_SCRATCH_VA_PM + i);
+        }
+    }
+    let _ = mm_free(hpa);
+    if err != 0 {
+        return Err(Error::InvalidArg);
+    }
+    if len == 0 {
+        return Ok(None);
+    }
+    if len > BLUEPRINT_WIRE_MAX {
+        return Err(Error::NoSpace);
+    }
+    decode_blueprint_wire(&wire[..len]).map(Some)
+}
+
+fn store_save_blueprint_bytes(bytes: &[u8]) -> Result<(), Error> {
+    if bytes.len() > BLUEPRINT_WIRE_MAX {
+        return Err(Error::NoSpace);
+    }
+    let hpa = if bytes.is_empty() {
+        0
+    } else {
+        let block = try_mm_alloc(POLICY_SCRATCH_VA_PM)?;
+        for (i, &b) in bytes.iter().enumerate() {
+            vwrite8(POLICY_SCRATCH_VA_PM + i, b);
+        }
+        block
+    };
+    let mut req = Message::new();
+    req.payload[0] = CMD_SAVE_BLUEPRINT;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    req.payload[12..16].copy_from_slice(&0u32.to_le_bytes());
+    req.payload[16..20].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+    let send_err = syscall::ipc_send(ST_PID, &req);
+    if send_err != Error::Success {
+        if hpa != 0 {
+            let _ = mm_free(hpa);
+        }
+        return Err(send_err);
+    }
+    let reply = j_wait_msg(|m| m.sender as usize == ST_PID && m.payload[0] == CMD_SAVE_BLUEPRINT);
+    if hpa != 0 {
+        let _ = mm_free(hpa);
+    }
+    if payload_u32(&reply, 4) == 0 {
+        Ok(())
+    } else {
+        Err(Error::InvalidArg)
+    }
+}
+
+fn apply_staged_boot_blueprint() {
+    let Ok(Some(bp)) = store_load_blueprint() else {
+        return;
+    };
+    unsafe {
+        *NEXT_BLUEPRINT_SEQ.0.get() = bp.revision;
+    }
+    let ws_id = syscall::my_ws_id();
+    if (bp.flags & BP_FLAG_HAS_PACKAGES) != 0 {
+        if let Some(catalog) = boot_catalog().filter(|c| c.verify()) {
+            if let Ok(sel) =
+                catalog.selection_from_revisions(bp.pkg_revisions[..bp.pkg_count as usize].iter(), ws_id)
+            {
+                let mut sreq = Message::new();
+                sreq.payload[0] = CMD_SAVE_PACKAGES;
+                sreq.payload[8..16].copy_from_slice(&sel.to_u64().to_le_bytes());
+                if syscall::ipc_send(ST_PID, &sreq) == Error::Success {
+                    let _ = j_wait_msg(|m| {
+                        m.sender as usize == ST_PID && m.payload[0] == CMD_SAVE_PACKAGES
+                    });
+                }
+            }
+        }
+    }
+    let mut policy_changed = false;
+    unsafe {
+        let gate = &mut *POLICY.0.get();
+        if (bp.flags & BP_FLAG_HAS_EXP) != 0 {
+            let _ = gate.apply_allow_experimental(u32::from(bp.allow_experimental));
+            push_ip_experimental(gate.policy.allow_experimental);
+            policy_changed = true;
+        }
+        if (bp.flags & BP_FLAG_HAS_MAX_TTL) != 0 {
+            let _ = gate.apply_max_safe_ttl(bp.max_safe_ttl_ms);
+            policy_changed = true;
+        }
+        if (bp.flags & BP_FLAG_HAS_USER_CAPS) != 0 {
+            let _ = gate.apply_user_caps(bp.user_caps);
+            policy_changed = true;
+        }
+    }
+    if policy_changed {
+        save_persisted_policy();
+    }
+    let _ = store_save_blueprint_bytes(&[]);
+    unsafe {
+        *APPLIED_BLUEPRINT_REV.0.get() = bp.revision;
+    }
+    audit_str("[service-pm][blueprint] applied next-boot blueprint rev=");
+    audit_dec(bp.revision as usize);
+    audit_str("\n");
+}
+
+fn mm_map_caller_lease(caller_pid: usize, va: usize, perm: usize) -> Result<(), Error> {
+    let mut req = Message::new();
+    req.payload[0] = CMD_MAP;
+    req.payload[4..12].copy_from_slice(&0u64.to_le_bytes());
+    req.payload[12..20].copy_from_slice(&(va as u64).to_le_bytes());
+    req.payload[20..28].copy_from_slice(&(perm as u64).to_le_bytes());
+    req.payload[28..32].copy_from_slice(&(caller_pid as u32).to_le_bytes());
+    let err = syscall::ipc_send(MM_PID, &req);
+    if err != Error::Success {
+        return Err(err);
+    }
+    let rep = j_wait_msg(|m| m.sender as usize == MM_PID && m.payload[0] == CMD_MAP);
+    let code = payload_u32(&rep, 4) as usize;
+    let status = syscall::err_of(code);
+    if status == Error::Success {
+        Ok(())
+    } else {
+        Err(status)
+    }
+}
+
+fn push_bp_str(dst: &mut [u8], pos: &mut usize, s: &str) {
+    let n = s.len().min(dst.len().saturating_sub(*pos));
+    dst[*pos..*pos + n].copy_from_slice(&s.as_bytes()[..n]);
+    *pos += n;
+}
+
+fn push_bp_dec(dst: &mut [u8], pos: &mut usize, n: usize) {
+    let mut buf = [0u8; 20];
+    let d = sos_services::console::decimal_bytes(n, &mut buf);
+    let c = d.len().min(dst.len().saturating_sub(*pos));
+    dst[*pos..*pos + c].copy_from_slice(&d[..c]);
+    *pos += c;
+}
+
+fn push_bp_hex8(dst: &mut [u8], pos: &mut usize, v: u8) {
+    push_bp_str(dst, pos, "0x");
+    for shift in [4u8, 0u8] {
+        let nib = (v >> shift) & 0x0f;
+        let ch = if nib < 10 { b'0' + nib } else { b'a' + nib - 10 };
+        if *pos < dst.len() {
+            dst[*pos] = ch;
+            *pos += 1;
+        }
+    }
+}
+
+fn push_bp_selection(dst: &mut [u8], pos: &mut usize, sel: ActiveSelection) {
+    push_bp_str(dst, pos, "[");
+    if let Some(catalog) = boot_catalog() {
+        let mut first = true;
+        for (slot, realm) in sel.iter() {
+            if let Some(pkg) = catalog.get(slot) {
+                if !first {
+                    push_bp_str(dst, pos, ", ");
+                }
+                first = false;
+                if !pkg.is_official() {
+                    push_bp_str(dst, pos, pkg.source);
+                    push_bp_str(dst, pos, "/");
+                }
+                push_bp_str(dst, pos, pkg.name);
+                push_bp_str(dst, pos, "@");
+                push_bp_dec(dst, pos, realm as usize);
+                push_bp_str(dst, pos, ":");
+                push_bp_str(dst, pos, pkg.version);
+            }
+        }
+    }
+    push_bp_str(dst, pos, "]");
+}
+
+fn query_running_selection() -> ActiveSelection {
+    let mut req = Message::new();
+    req.payload[0] = CMD_ACTIVE_PACKAGES;
+    if syscall::ipc_send(IP_PID, &req) != Error::Success {
+        return ActiveSelection::EMPTY;
+    }
+    let rep = j_wait_msg(|m| m.sender as usize == IP_PID && m.payload[0] == CMD_ACTIVE_PACKAGES);
+    ActiveSelection::from_u64(payload_u64(&rep, 8))
+}
+
+fn handle_blueprint(sender: usize, msg: &Message) {
+    let mut rep = Message::new();
+    rep.payload[0] = CMD_BLUEPRINT;
+    if (!is_ws_command(sender) && !is_shell_session(sender)) || process_package(sender).is_some() {
+        obs_cap_check(sender, true);
+        rep.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
+        let _ = syscall::ipc_send(sender, &rep);
+        return;
+    }
+    let op = msg.payload[1];
+    match op {
+        BLUEPRINT_OP_CLEAR => {
+            let err = store_save_blueprint_bytes(&[]).err().unwrap_or(Error::Success);
+            rep.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
+            let _ = syscall::ipc_send(sender, &rep);
+        }
+        BLUEPRINT_OP_STAGE => {
+            let flags = msg.payload[2];
+            let exp_raw = msg.payload[3];
+            let max_ttl = payload_u32(msg, 4);
+            let ucaps = payload_u32(msg, 8);
+            let graph_len = payload_u32(msg, 12) as usize;
+            let result = (|| -> Result<u32, Error> {
+                if flags == 0 || (flags & !BP_ALL_FLAGS) != 0 {
+                    return Err(Error::InvalidArg);
+                }
+                let mut check_gate = SystemGate::new();
+                if (flags & BP_FLAG_HAS_EXP) != 0 {
+                    check_gate
+                        .apply_allow_experimental(u32::from(exp_raw))
+                        .map_err(|e| syscall::err_of(e as usize))?;
+                } else if exp_raw != 0 {
+                    return Err(Error::InvalidArg);
+                }
+                if (flags & BP_FLAG_HAS_MAX_TTL) != 0 {
+                    check_gate
+                        .apply_max_safe_ttl(max_ttl)
+                        .map_err(|e| syscall::err_of(e as usize))?;
+                }
+                if (flags & BP_FLAG_HAS_USER_CAPS) != 0 {
+                    check_gate
+                        .apply_user_caps(ucaps)
+                        .map_err(|e| syscall::err_of(e as usize))?;
+                }
+                let mut pkg_count = 0u8;
+                let mut pkg_revisions = [[0u8; 32]; 4];
+                if (flags & BP_FLAG_HAS_PACKAGES) != 0 {
+                    if graph_len > 512 {
+                        return Err(Error::NoSpace);
+                    }
+                    let mut graph_buf = [0u8; 512];
+                    if graph_len > 0 {
+                        mm_map_caller_lease(sender, BLUEPRINT_CLIENT_VA_PM, PERM_R)?;
+                        for (i, b) in graph_buf[..graph_len].iter_mut().enumerate() {
+                            *b = vread8(BLUEPRINT_CLIENT_VA_PM + DATA_OFF + i);
+                        }
+                        let _ = syscall::unmap_block(PM_PID, BLUEPRINT_CLIENT_VA_PM);
+                    }
+                    let ws_id = syscall::my_ws_id();
+                    let catalog = boot_catalog().filter(|c| c.verify()).ok_or(Error::InvalidArg)?;
+                    let sel = catalog.parse_graph_for_ws(&graph_buf[..graph_len], ws_id)?;
+                    let mut vreq = Message::new();
+                    vreq.payload[0] = CMD_VALIDATE_GRAPH;
+                    vreq.payload[8..16].copy_from_slice(&sel.to_u64().to_le_bytes());
+                    let verr = syscall::ipc_send(IP_PID, &vreq);
+                    if verr != Error::Success {
+                        return Err(verr);
+                    }
+                    let vrep = j_wait_msg(|m| {
+                        m.sender as usize == IP_PID && m.payload[0] == CMD_VALIDATE_GRAPH
+                    });
+                    let vstatus = syscall::err_of(payload_u32(&vrep, 4) as usize);
+                    if vstatus != Error::Success {
+                        return Err(vstatus);
+                    }
+                    for (slot, realm) in sel.iter() {
+                        pkg_revisions[pkg_count as usize] =
+                            catalog.revision_for_realm(slot, realm).ok_or(Error::InvalidArg)?;
+                        pkg_count += 1;
+                    }
+                }
+                let prev_pending = store_load_blueprint()
+                    .ok()
+                    .flatten()
+                    .map_or(0, |b| b.revision);
+                let next_rev = unsafe {
+                    let cur = (*NEXT_BLUEPRINT_SEQ.0.get()).max(prev_pending);
+                    let nr = cur.saturating_add(1).max(1);
+                    *NEXT_BLUEPRINT_SEQ.0.get() = nr;
+                    nr
+                };
+                let bp = BlueprintWire {
+                    revision: next_rev,
+                    flags,
+                    allow_experimental: exp_raw == 1,
+                    max_safe_ttl_ms: if (flags & BP_FLAG_HAS_MAX_TTL) != 0 { max_ttl } else { 0 },
+                    user_caps: if (flags & BP_FLAG_HAS_USER_CAPS) != 0 { ucaps } else { 0 },
+                    pkg_count,
+                    pkg_revisions,
+                };
+                let mut wire = [0u8; BLUEPRINT_WIRE_MAX];
+                let n = encode_blueprint_wire(&bp, &mut wire)?;
+                store_save_blueprint_bytes(&wire[..n])?;
+                Ok(next_rev)
+            })();
+            match result {
+                Ok(rev) => {
+                    rep.payload[4..8].copy_from_slice(&0u32.to_le_bytes());
+                    rep.payload[8..12].copy_from_slice(&rev.to_le_bytes());
+                }
+                Err(err) => {
+                    rep.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
+                }
+            }
+            let _ = syscall::ipc_send(sender, &rep);
+        }
+        BLUEPRINT_OP_STATUS => {
+            let pending = match store_load_blueprint() {
+                Ok(p) => p,
+                Err(err) => {
+                    rep.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
+                    let _ = syscall::ipc_send(sender, &rep);
+                    return;
+                }
+            };
+            if let Err(err) = mm_map_caller_lease(sender, BLUEPRINT_CLIENT_VA_PM, PERM_RW) {
+                rep.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
+                let _ = syscall::ipc_send(sender, &rep);
+                return;
+            }
+            let ws_id = current_ws_id();
+            let applied_rev = unsafe { *APPLIED_BLUEPRINT_REV.0.get() };
+            let policy = unsafe { (&*POLICY.0.get()).policy };
+            let running_sel = query_running_selection();
+            let mut text = [0u8; 768];
+            let mut pos = 0usize;
+            push_bp_str(&mut text, &mut pos, "ws ");
+            push_bp_dec(&mut text, &mut pos, ws_id);
+            push_bp_str(
+                &mut text,
+                &mut pos,
+                " local-control-plane: autonomous (pm=1 mm=2 reg=3 store=4 blk=5 vfs=6 asm=7 net=8)\nrunning: applied_rev=",
+            );
+            push_bp_dec(&mut text, &mut pos, applied_rev as usize);
+            push_bp_str(&mut text, &mut pos, " exp=");
+            push_bp_str(&mut text, &mut pos, if policy.allow_experimental { "on" } else { "off" });
+            push_bp_str(&mut text, &mut pos, " max_safe_ttl_ms=");
+            push_bp_dec(&mut text, &mut pos, policy.max_safe_ttl_ms as usize);
+            push_bp_str(&mut text, &mut pos, " user_caps=");
+            push_bp_hex8(&mut text, &mut pos, policy.user_caps as u8);
+            push_bp_str(&mut text, &mut pos, " packages=");
+            push_bp_selection(&mut text, &mut pos, running_sel);
+            push_bp_str(&mut text, &mut pos, "\npending_next_boot: ");
+            let mut pending_rev = 0u32;
+            if let Some(bp) = pending {
+                pending_rev = bp.revision;
+                push_bp_str(&mut text, &mut pos, "rev=");
+                push_bp_dec(&mut text, &mut pos, bp.revision as usize);
+                push_bp_str(&mut text, &mut pos, " flags=");
+                push_bp_hex8(&mut text, &mut pos, bp.flags);
+                if (bp.flags & BP_FLAG_HAS_EXP) != 0 {
+                    push_bp_str(&mut text, &mut pos, " exp=");
+                    push_bp_str(&mut text, &mut pos, if bp.allow_experimental { "on" } else { "off" });
+                }
+                if (bp.flags & BP_FLAG_HAS_MAX_TTL) != 0 {
+                    push_bp_str(&mut text, &mut pos, " max_safe_ttl_ms=");
+                    push_bp_dec(&mut text, &mut pos, bp.max_safe_ttl_ms as usize);
+                }
+                if (bp.flags & BP_FLAG_HAS_USER_CAPS) != 0 {
+                    push_bp_str(&mut text, &mut pos, " user_caps=");
+                    push_bp_hex8(&mut text, &mut pos, bp.user_caps as u8);
+                }
+                if (bp.flags & BP_FLAG_HAS_PACKAGES) != 0 {
+                    push_bp_str(&mut text, &mut pos, " packages=");
+                    let staged_sel = boot_catalog()
+                        .and_then(|c| {
+                            c.selection_from_revisions(
+                                bp.pkg_revisions[..bp.pkg_count as usize].iter(),
+                                ws_id as u32,
+                            )
+                            .ok()
+                        })
+                        .unwrap_or(ActiveSelection::EMPTY);
+                    push_bp_selection(&mut text, &mut pos, staged_sel);
+                }
+                push_bp_str(&mut text, &mut pos, "\n");
+            } else {
+                push_bp_str(&mut text, &mut pos, "none\n");
+            }
+            for (i, &b) in text[..pos].iter().enumerate() {
+                vwrite8(BLUEPRINT_CLIENT_VA_PM + DATA_OFF + i, b);
+            }
+            let _ = syscall::unmap_block(PM_PID, BLUEPRINT_CLIENT_VA_PM);
+            rep.payload[4..8].copy_from_slice(&0u32.to_le_bytes());
+            rep.payload[8..12].copy_from_slice(&(pos as u32).to_le_bytes());
+            rep.payload[12..16].copy_from_slice(&pending_rev.to_le_bytes());
+            rep.payload[16..20].copy_from_slice(&applied_rev.to_le_bytes());
+            let _ = syscall::ipc_send(sender, &rep);
+        }
+        _ => {
+            rep.payload[4..8].copy_from_slice(&(Error::InvalidArg as u32).to_le_bytes());
+            let _ = syscall::ipc_send(sender, &rep);
+        }
+    }
 }
 
 fn check_handle_probe() -> (Error, usize) {
@@ -3223,6 +3673,16 @@ fn handle_cap_template(sender: usize, msg: &Message) {
         } else {
             reply.payload[0] = CMD_CAP_TEMPLATE;
             reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
+            if sub_op == TMPL_OP_APPLY {
+                if let Some((target_pid_in, _, _)) = decode_tmpl_apply_req(&raw) {
+                    let resolved_pid = if target_pid_in == CAP_TARGET_CALLER_SHELL {
+                        resolve_caller_shell_pid(sender) as u32
+                    } else {
+                        target_pid_in
+                    };
+                    reply.payload[12..16].copy_from_slice(&resolved_pid.to_le_bytes());
+                }
+            }
         }
         let _ = syscall::ipc_send(sender, &reply);
         return;
@@ -3904,7 +4364,7 @@ fn load_elf_image_for(
         }
     }
     if let Some(name) = path.strip_prefix("/pkg/") {
-        let (_slot, id, package) = active_package(sender, name)?;
+        let (slot, realm, id, package) = active_package(sender, name)?;
         if package.carrier != Carrier::Elf {
             return Err(Error::InvalidArg);
         }
@@ -3912,10 +4372,18 @@ fn load_elf_image_for(
             APP_PATH,
             0,
             package.image,
-            Some(AppPackage {
-                id,
-                caps: package.caps,
-            }),
+            Some(AppPackage::new(id, package.caps, slot as u8, realm as u8)),
+        ));
+    }
+    if let Some((slot, realm, id, package)) = resolve_bin_action_package(sender, path)? {
+        if package.carrier != Carrier::Elf {
+            return Err(Error::InvalidArg);
+        }
+        return Ok((
+            APP_PATH,
+            0,
+            package.image,
+            Some(AppPackage::new(id, package.caps, slot as u8, realm as u8)),
         ));
     }
     let stage = try_mm_alloc(APP_VA_PM)?;
@@ -5253,13 +5721,19 @@ fn exec_read_error(code: u32) -> Error {
     }
 }
 
-fn active_package(sender: usize, rel: &str) -> Result<(usize, u32, Package<'static>), Error> {
+fn active_package(
+    sender: usize,
+    rel: &str,
+) -> Result<(usize, u32, u32, Package<'static>), Error> {
     let mut pkg_path = [0u8; 64];
     pkg_path[..5].copy_from_slice(b"/pkg/");
     let copy_n = rel.len().min(pkg_path.len() - 5);
     pkg_path[5..5 + copy_n].copy_from_slice(&rel.as_bytes()[..copy_n]);
-    let (access, _, _) =
-        cap_query_scoped_impl(sender, CAP_FS_READ, &QueryScope::path_from_raw(&pkg_path[..5 + copy_n]));
+    let (access, _, _) = cap_query_scoped_impl(
+        sender,
+        CAP_FS_READ,
+        &QueryScope::path_from_raw(&pkg_path[..5 + copy_n]),
+    );
     if access != Error::Success {
         return Err(access);
     }
@@ -5273,13 +5747,55 @@ fn active_package(sender: usize, rel: &str) -> Result<(usize, u32, Package<'stat
     let sel = ActiveSelection::from_u64(payload_u64(&reply, 8));
     let ws_id = syscall::my_ws_id();
     let catalog = boot_catalog().ok_or(Error::NotFound)?;
-    let (slot, _realm, package) = catalog
+    let (slot, realm, package) = catalog
         .find_active_path(rel, sel, ws_id)
         .ok_or(Error::NotFound)?;
     let id = catalog
         .stable_name_id(package.source, package.name)
         .ok_or(Error::NotFound)?;
-    Ok((slot, id, package))
+    Ok((slot, realm, id, package))
+}
+
+fn resolve_bin_action_package(
+    sender: usize,
+    path: &str,
+) -> Result<Option<(usize, u32, u32, Package<'static>)>, Error> {
+    let Some(action) = path.strip_prefix("/bin/") else {
+        return Ok(None);
+    };
+    if sealed_bin_app(path.as_bytes()).is_some() {
+        return Ok(None);
+    }
+    let mut req = Message::new();
+    if !encode_action_query_by_name(&mut req.payload, CMD_ACTION_QUERY, action.as_bytes()) {
+        return Ok(None);
+    }
+    if syscall::ipc_send(IP_PID, &req) != Error::Success {
+        return Ok(None);
+    }
+    let rep = j_wait_msg(|m| m.sender as usize == IP_PID && m.payload[0] == CMD_ACTION_QUERY);
+    let Ok((_, Some(ActionEntry {
+        target: ActionTarget::Package { slot, realm },
+        ..
+    }))) = decode_action_query_reply(&rep.payload, CMD_ACTION_QUERY)
+    else {
+        return Ok(None);
+    };
+    let (access, _, _) =
+        cap_query_scoped_impl(sender, CAP_FS_READ, &QueryScope::path_from_raw(path.as_bytes()));
+    if access != Error::Success {
+        return Err(access);
+    }
+    let ws_id = syscall::my_ws_id();
+    let catalog = boot_catalog().ok_or(Error::NotFound)?;
+    let package = catalog
+        .get(slot as usize)
+        .filter(|p| p.visible_to(ws_id))
+        .ok_or(Error::NotFound)?;
+    let id = catalog
+        .stable_name_id(package.source, package.name)
+        .ok_or(Error::NotFound)?;
+    Ok(Some((slot as usize, u32::from(realm), id, package)))
 }
 
 fn launch_path(
@@ -5323,18 +5839,25 @@ fn launch_path(
             }
         }
     }
-    let package_wasm = if let Some(name) = path.strip_prefix("/pkg/") {
-        let (i, id, package) = match active_package(sender, name) {
-            Ok(package) => package,
+    let resolved_pkg = if let Some(name) = path.strip_prefix("/pkg/") {
+        match active_package(sender, name) {
+            Ok(found) => Some(found),
             Err(err) => {
                 launch_reply(sender, cmd, err, 0);
                 return;
             }
-        };
-        context.package = Some(AppPackage {
-            id,
-            caps: package.caps,
-        });
+        }
+    } else {
+        match resolve_bin_action_package(sender, path) {
+            Ok(opt) => opt,
+            Err(err) => {
+                launch_reply(sender, cmd, err, 0);
+                return;
+            }
+        }
+    };
+    let package_wasm = if let Some((i, realm, id, package)) = resolved_pkg {
+        context.package = Some(AppPackage::new(id, package.caps, i as u8, realm as u8));
         match package.carrier {
             Carrier::Elf => {
                 if wrapper_w != 0 {

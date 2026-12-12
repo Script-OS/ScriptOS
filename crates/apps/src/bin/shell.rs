@@ -255,7 +255,7 @@ static HIST_HEAD: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
 static HIST_DIRTY: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
 
 #[cfg(target_arch = "riscv64")]
-const HIST_PATH: &[u8] = b"/disk/.history";
+const HIST_PATH: &[u8] = b"/mnt/disk/.history";
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 sos_app::entry!(shell_main);
@@ -796,7 +796,7 @@ fn disk_available() -> bool {
     if ws_id >= shared::virt_mmio::BLOCK.len() {
         return false;
     }
-    let (err, kind, _) = vfs_io(CMD_STAT, b"/disk", 0);
+    let (err, kind, _) = vfs_io(CMD_STAT, b"/mnt/disk", 0);
     err == 0 && kind == 2
 }
 
@@ -1169,7 +1169,8 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
                 | ShellCmd::History
                 | ShellCmd::Alias
                 | ShellCmd::Jobs
-        ) || (kind == ShellCmd::Pkg && arg == b"list");
+        ) || (kind == ShellCmd::Pkg
+            && (arg == b"list" || arg == b"action" || arg == b"action list"));
         if explicit_capture && !can_capture_to_pipe_buf {
             putstr("shell: builtin output capture unsupported\n");
             set_last_status(2);
@@ -1542,6 +1543,38 @@ fn file_args<'a>(arg: &'a [u8], input: Option<&'a [u8]>, buf: &'a mut [u8]) -> O
 
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
+fn query_bin_action(path: &[u8]) -> Option<sos_services::action_view::ActionTarget> {
+    let name = path.strip_prefix(b"/bin/")?;
+    if name.is_empty() || name.contains(&b'/') || sealed_bin_app(path).is_some() {
+        return None;
+    }
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    if !sos_services::action_view::encode_action_query_by_name(
+        &mut msg.payload,
+        sos_services::reg_protocol::CMD_ACTION_QUERY,
+        name,
+    ) {
+        return None;
+    }
+    if syscall::ipc_send(sos_services::pm_protocol::IP_PID, msg) != Error::Success {
+        return None;
+    }
+    let reply = client::wait_reply(
+        sos_services::pm_protocol::IP_PID,
+        sos_services::reg_protocol::CMD_ACTION_QUERY,
+    );
+    match sos_services::action_view::decode_action_query_reply(
+        &reply.payload,
+        sos_services::reg_protocol::CMD_ACTION_QUERY,
+    ) {
+        Ok((_, Some(entry))) => Some(entry.target),
+        _ => None,
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
 fn exec_cmd(cmd: &[u8], arg: &[u8], input: Option<&[u8]>, capture: bool, depth: usize) -> Launch {
     let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
     let cn = cwd_copy(&mut scratch.cwd);
@@ -1555,6 +1588,15 @@ fn exec_cmd(cmd: &[u8], arg: &[u8], input: Option<&[u8]>, capture: bool, depth: 
     };
     let path = &scratch.binpath[..bn];
     let sealed = sealed_bin_app(path);
+    if sealed.is_none() {
+        if let Some(sos_services::action_view::ActionTarget::TypedRpc { iface, op }) =
+            query_bin_action(path)
+        {
+            let status = service_call::invoke(iface.as_trimmed(), op.as_trimmed(), arg, capture);
+            set_last_status(status);
+            return Launch::Process;
+        }
+    }
     let mut stdin_len = 0;
     let mut flags = if capture { EXEC_FLAG_CAPTURE } else { 0 };
     let arg = if sealed.is_some_and(|app| app.name != "run") {
@@ -1688,7 +1730,9 @@ fn try_eval_native_pipeline(
         let Ok(bn) = lookup_command(cwd, cmd, &mut scratch.binpath) else {
             return false;
         };
-        if sealed_bin_app(&scratch.binpath[..bn]).is_some_and(|a| a.name == "run") {
+        if sealed_bin_app(&scratch.binpath[..bn]).is_some_and(|a| a.name == "run")
+            || query_bin_action(&scratch.binpath[..bn]).is_some()
+        {
             return false;
         }
     }
@@ -2269,12 +2313,138 @@ fn dump_pipe_to(path: &[u8], append: bool) -> Result<(), u32> {
 }
 
 #[cfg(target_arch = "riscv64")]
+fn emit_data_va(len: usize, capture: bool) {
+    let pipe = SELF_BASE + PIPE_BUF_OFF;
+    let n = if capture { len.min(shared::stdout::CAPACITY) } else { len };
+    for i in 0..n {
+        let byte = unsafe { core::ptr::read_volatile((DATA_VA + i) as *const u8) };
+        if capture {
+            unsafe { core::ptr::write_volatile((pipe + 8 + i) as *mut u8, byte) };
+        } else {
+            syscall::putchar(byte);
+        }
+    }
+    if capture {
+        unsafe {
+            core::ptr::write_volatile(pipe as *mut u32, n as u32);
+            core::ptr::write_volatile(
+                (pipe + 4) as *mut u32,
+                u32::from(len > shared::stdout::CAPACITY),
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn pkg_action_cmd(operands: &[u8], capture: bool) -> u32 {
+    use sos_services::action_view::{
+        encode_action_mutation, ActionMutation, ActionName, InterfaceId, OperationId,
+        ACTION_OP_BIND_PKG, ACTION_OP_LIST,
+    };
+    use sos_services::asm_protocol::CMD_PKG_ACTION;
+
+    let (sub, rest) = split_cmd(operands);
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    let is_list = matches!((sub, rest), (b"", b"") | (b"list", b""));
+    if is_list {
+        msg.payload[0] = CMD_PKG_ACTION;
+        msg.payload[1] = ACTION_OP_LIST;
+        msg.payload[4..12].copy_from_slice(&(client::w_hpa() as u64).to_le_bytes());
+    } else if sub == b"clear" && rest.is_empty() {
+        encode_action_mutation(&mut msg.payload, CMD_PKG_ACTION, &ActionMutation::Clear);
+    } else if sub == b"unbind" {
+        let (act_raw, tail) = split_cmd(rest);
+        if act_raw.is_empty() || !tail.is_empty() {
+            put_bytes(b"pkg: usage: pkg action unbind <action>\n");
+            return 2;
+        }
+        let Ok(name) = ActionName::parse(act_raw) else {
+            put_bytes(b"pkg: invalid action name\n");
+            return 1;
+        };
+        encode_action_mutation(&mut msg.payload, CMD_PKG_ACTION, &ActionMutation::Unbind { name });
+    } else if sub == b"bind" {
+        let (act_raw, r1) = split_cmd(rest);
+        let (iface_raw, r2) = split_cmd(r1);
+        let (op_raw, tail) = split_cmd(r2);
+        if act_raw.is_empty() || iface_raw.is_empty() || op_raw.is_empty() || !tail.is_empty() {
+            put_bytes(b"pkg: usage: pkg action bind <action> <iface> <op>\n");
+            return 2;
+        }
+        let (Ok(name), Some(iface), Some(op)) = (
+            ActionName::parse(act_raw),
+            InterfaceId::parse(iface_raw),
+            OperationId::parse(op_raw),
+        ) else {
+            put_bytes(b"pkg: invalid action or rpc target\n");
+            return 1;
+        };
+        encode_action_mutation(
+            &mut msg.payload,
+            CMD_PKG_ACTION,
+            &ActionMutation::BindRpc { name, iface, op },
+        );
+    } else if sub == b"bind-pkg" {
+        let (act_raw, r1) = split_cmd(rest);
+        let (spec_raw, tail) = split_cmd(r1);
+        if act_raw.is_empty() || spec_raw.is_empty() || !tail.is_empty() || spec_raw.len() > 128 {
+            put_bytes(b"pkg: usage: pkg action bind-pkg <action> <pkg-path>\n");
+            return 2;
+        }
+        let Ok(name) = ActionName::parse(act_raw) else {
+            put_bytes(b"pkg: invalid action name\n");
+            return 1;
+        };
+        for (i, &b) in spec_raw.iter().enumerate() {
+            unsafe { core::ptr::write_volatile((DATA_VA + i) as *mut u8, b) };
+        }
+        let nb = name.as_bytes();
+        msg.payload[0] = CMD_PKG_ACTION;
+        msg.payload[1] = ACTION_OP_BIND_PKG;
+        msg.payload[2] = nb.len() as u8;
+        msg.payload[4..12].copy_from_slice(&(client::w_hpa() as u64).to_le_bytes());
+        msg.payload[12..16].copy_from_slice(&(spec_raw.len() as u32).to_le_bytes());
+        msg.payload[16..16 + nb.len()].copy_from_slice(nb);
+    } else {
+        put_bytes(b"pkg: usage: pkg action [list | bind <act> <iface> <op> | bind-pkg <act> <pkg> | unbind <act> | clear]\n");
+        return 2;
+    }
+    let send = syscall::ipc_send(ASM_PID, msg);
+    let (status, len) = if send == Error::Success {
+        let reply = client::wait_reply(ASM_PID, CMD_PKG_ACTION);
+        (client::vu32(&reply, 4), client::vu32(&reply, 8) as usize)
+    } else {
+        (send as u32, 0)
+    };
+    if status != 0 {
+        put_bytes(b"pkg action: ");
+        put_bytes(match shared::error_from_code(status as usize) {
+            Error::CapDenied => b"cannot shadow sealed /bin or access denied\n",
+            Error::NotFound => b"target package or action not found\n",
+            Error::InvalidArg => b"invalid action specification\n",
+            Error::NoSpace | Error::NoFreeSlot => b"action table full\n",
+            _ => b"operation failed\n",
+        });
+        return status;
+    }
+    if is_list {
+        emit_data_va(len, capture);
+    }
+    0
+}
+
+#[cfg(target_arch = "riscv64")]
 #[inline(never)]
 fn pkg_cmd(arg: &[u8], capture: bool) -> u32 {
     let (op, operands) = split_cmd(arg);
     if op.is_empty() || matches!(op, b"help" | b"-h" | b"--help") {
         putstr(PKG_HELP);
         return 0;
+    }
+    if op == b"action" {
+        return pkg_action_cmd(operands, capture);
     }
     let (file, rest) = split_cmd(operands);
     let mut export_path_len = 0usize;
@@ -2336,25 +2506,7 @@ fn pkg_cmd(arg: &[u8], capture: bool) -> u32 {
         return status;
     }
     if cmd == CMD_PKG_LIST {
-        let pipe = SELF_BASE + PIPE_BUF_OFF;
-        let n = if capture { len.min(shared::stdout::CAPACITY) } else { len };
-        for i in 0..n {
-            let byte = unsafe { core::ptr::read_volatile((DATA_VA + i) as *const u8) };
-            if capture {
-                unsafe { core::ptr::write_volatile((pipe + 8 + i) as *mut u8, byte) };
-            } else {
-                syscall::putchar(byte);
-            }
-        }
-        if capture {
-            unsafe {
-                core::ptr::write_volatile(pipe as *mut u32, n as u32);
-                core::ptr::write_volatile(
-                    (pipe + 4) as *mut u32,
-                    u32::from(len > shared::stdout::CAPACITY),
-                );
-            }
-        }
+        emit_data_va(len, capture);
     } else if cmd == CMD_PKG_EXPORT {
         let scratch = unsafe { &*EXEC_SCRATCH.0.get() };
         let dest = &scratch.binpath[..export_path_len];
@@ -2461,8 +2613,8 @@ fn history_cmd(arg: &[u8], capture: bool) -> u32 {
                 b"history - Display, save, or clear shell command history\n\n\
 Usage: history [-w | -c | -h | --help]\n\
   (none)       Print numbered command history\n\
-  -w           Write history buffer to /disk/.history\n\
-  -c           Clear command history buffer and /disk/.history\n\
+  -w           Write history buffer to /mnt/disk/.history\n\
+  -c           Clear command history buffer and /mnt/disk/.history\n\
   -h, --help   Show this usage message\n",
                 capture,
                 &mut cap_len,
@@ -2604,7 +2756,7 @@ fn cmd_may_mutate_base_env(cmd: &[u8]) -> bool {
     let base = cmd.strip_prefix(b"/bin/").unwrap_or(cmd);
     matches!(
         base,
-        b"env" | b"rollback" | b"lore" | b"snapshot" | b"caps" | b"run" | b"shell"
+        b"env" | b"rollback" | b"lore" | b"snapshot" | b"run" | b"shell"
     )
 }
 
@@ -2722,10 +2874,7 @@ fn inherit_parent_startup_env() {
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
 fn sync_workspace_base_env() {
-    let (mut err, mut plen, mut rev) = vfs_request(CMD_WS_ENV_LOAD, b"/", DATA_OFF, 0, 0);
-    if err == ERR_CAP_DENIED && shell_fs_regrant() {
-        (err, plen, rev) = vfs_request(CMD_WS_ENV_LOAD, b"/", DATA_OFF, 0, 0);
-    }
+    let (err, plen, rev) = vfs_request(CMD_WS_ENV_LOAD, b"/", DATA_OFF, 0, 0);
     if err != 0 {
         return;
     }

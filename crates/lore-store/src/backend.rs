@@ -62,6 +62,8 @@ pub struct CompactSnapshot<'a> {
     pub sync_markers: &'a [(&'a str, crate::SyncClass)],
     /// Latest canonical encoded policy bytes, if any policy has been persisted.
     pub policy: Option<&'a [u8]>,
+    /// Latest canonical encoded staged Next-Boot Blueprint bytes (`ADR-T8`), if staged.
+    pub blueprint: Option<&'a [u8]>,
 }
 
 /// 对象存储后端语义接口。
@@ -108,6 +110,16 @@ pub trait StoreBackend {
 
     /// Return the latest persisted canonical policy bytes replayed from storage, if any.
     fn persisted_policy(&self) -> Option<&[u8]> {
+        None
+    }
+
+    /// Persist (non-empty `encoded`) or clear (empty `encoded`) the staged Next-Boot Blueprint (`ADR-T8`).
+    fn put_blueprint(&mut self, _encoded: &[u8]) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Return the latest staged canonical Next-Boot Blueprint bytes replayed from storage, if any.
+    fn persisted_blueprint(&self) -> Option<&[u8]> {
         None
     }
 
@@ -162,6 +174,7 @@ pub trait StoreBackend {
 pub struct MemBackend {
     objects: Vec<(Hash, Vec<u8>)>,
     policy: Option<Vec<u8>>,
+    blueprint: Option<Vec<u8>>,
     objects_count: u64,
     bytes: u64,
     puts: u64,
@@ -215,6 +228,22 @@ impl StoreBackend for MemBackend {
 
     fn persisted_policy(&self) -> Option<&[u8]> {
         self.policy.as_deref()
+    }
+
+    fn put_blueprint(&mut self, encoded: &[u8]) -> Result<(), BackendError> {
+        if encoded.is_empty() {
+            self.blueprint = None;
+            return Ok(());
+        }
+        if self.blueprint.as_deref() == Some(encoded) {
+            return Ok(());
+        }
+        self.blueprint = Some(encoded.to_vec());
+        Ok(())
+    }
+
+    fn persisted_blueprint(&self) -> Option<&[u8]> {
+        self.blueprint.as_deref()
     }
 
     fn volume_usage(&self) -> crate::VolumeUsage {

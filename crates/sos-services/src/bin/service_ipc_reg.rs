@@ -1,9 +1,10 @@
-//! `service-ipc-reg` —— 用户态 IPC 服务注册、运行时依赖图与类型化指令契约注册表（固定 PID 3）。
+//! `service-ipc-reg` —— 用户态 IPC 服务注册、运行时依赖图、动态命令视图与类型化指令契约注册表（固定 PID 3）。
 //!
 //! 职责：
-//! - 维护统一键空间名字表（16 槽，4 字节标签 -> `(owner_pid, kind, dependents, typed_ops)`）；
+//! - 维护统一键空间名字表（32 槽，4 字节标签 -> `(owner_pid, kind, dependents, typed_ops)`）；
 //! - 区分进程级 provider（`KIND_PROC`）与包装配条目 provider（`KIND_ASM_ENTRY`）；
-//! - 接收并索引各核心系统服务的类型化指令签名（`CMD_REG_OP` / `CMD_QUERY_SCHEMA`）；
+//! - 接收并索引各核心系统服务的类型化指令签名（`CMD_REG_OP` / `CMD_QUERY_SCHEMA`），并在具名调用点执行 `CAP` 作用域鉴权；
+//! - 维护 `ADR-T3` 动态命令视图 `ActionView`（`CMD_ACTION_SET` / `CMD_ACTION_QUERY`）及 `ADR-T2` `/deps` 直接依赖查询（`CMD_QUERY_PKG_DEPS`）；
 //! - 在进程退出/崩溃时（`CMD_DEREG_PROC`）自动清理名下条目与指令签名并返回依赖者列表供 PM 触发撤出。
 
 #![no_std]
@@ -13,24 +14,34 @@ use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
 
 use shared::{Error, Message, HANDLE_RIGHT_GRANT, HANDLE_RIGHT_SEND};
-use sos_services::asm_protocol::{
-    CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, MAX_ENTRIES, MAX_REALM, REALM_DEFAULT,
+use sos_services::action_view::{
+    decode_action_mutation, decode_pkg_deps_req, encode_action_query_reply, encode_pkg_deps_reply,
+    ActionEntry, ActionMutation, ActionName, ActionTarget, ActionView, DepAlias, ResolvedDep,
+    ACTION_NAME_MAX, ACTION_QRY_BY_INDEX, ACTION_QRY_BY_NAME,
 };
+use sos_services::asm_protocol::{
+    CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, MAX_ENTRIES, MAX_KEYS, MAX_REALM,
+    REALM_DEFAULT,
+};
+use sos_services::cap_protocol::CMD_CAP_QUERY_SCOPED;
 use sos_services::console::{audit_bytes, audit_str, klog, klog_dec, putdec, putstr};
 use sos_services::cordis::{self, PkgDesc, EMPTY_ENTRY};
 use sos_services::endpoint::{encode_lookup_reply, LOOKUP_FLAG_GRANT_HANDLE};
+use sos_services::grant::{decode_scoped_query_reply, encode_scoped_query_req, QueryScope};
 use sos_services::package_image::{boot_catalog, ActiveSelection};
 use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::{
-    CMD_BIND_DEP, CMD_DEREG_ASM, CMD_DEREG_PROC, CMD_LOOKUP, CMD_QUERY_SCHEMA, CMD_REGISTER,
-    CMD_REGISTER_ASM, CMD_REG_OP, CMD_SET_EXPERIMENTAL, CMD_SHUTDOWN, CMD_UNBIND_DEP, DEP_MAX,
+    CMD_ACTION_QUERY, CMD_ACTION_SET, CMD_BIND_DEP, CMD_DEREG_ASM, CMD_DEREG_PROC, CMD_LOOKUP,
+    CMD_QUERY_PKG_DEPS, CMD_QUERY_SCHEMA, CMD_REGISTER, CMD_REGISTER_ASM, CMD_REG_OP,
+    CMD_SET_EXPERIMENTAL, CMD_SHUTDOWN, CMD_UNBIND_DEP, CMD_VALIDATE_GRAPH, DEP_MAX,
     KIND_ASM_ENTRY, KIND_PROC, NAME_REG, ProviderEntry as Entry,
 };
 use sos_services::schema::{
     decode_reg_op, encode_call_reply, encode_query_reply, InterfaceChannel, OpcodeSpec, QUERY_CALL,
     REG_OPS, SCHEMA_VERSION,
 };
+use sos_services::shell_protocol::SHELL_PID;
 use sos_services::store_protocol::{ASM_PID, CMD_SAVE_PACKAGES, ST_PID};
 use sos_services::syscall;
 
@@ -50,6 +61,10 @@ struct Graph(UnsafeCell<[cordis::Entry; MAX_ENTRIES]>);
 unsafe impl Sync for Graph {}
 static GRAPH: Graph = Graph(UnsafeCell::new([EMPTY_ENTRY; MAX_ENTRIES]));
 
+struct ActionsCell(UnsafeCell<ActionView>);
+unsafe impl Sync for ActionsCell {}
+static ACTIONS: ActionsCell = ActionsCell(UnsafeCell::new(ActionView::new()));
+
 struct RecvBuf(UnsafeCell<Message>);
 unsafe impl Sync for RecvBuf {}
 static RECV: RecvBuf = RecvBuf(UnsafeCell::new(Message::new()));
@@ -62,7 +77,7 @@ struct U32Cell(UnsafeCell<u32>);
 unsafe impl Sync for U32Cell {}
 static ALLOW_EXPERIMENTAL: U32Cell = U32Cell(UnsafeCell::new(0));
 
-// 持久提交期间收到的其他注册表请求按到达顺序在提交后处理。
+// 持久提交或能力查询期间收到的其他注册表请求按到达顺序缓存并在返回后依次处理。
 struct Inbox {
     pending: [Message; 32],
     len: usize,
@@ -79,21 +94,14 @@ impl Inbox {
         true
     }
 
-    fn persist(&mut self, sel: ActiveSelection) -> Result<(), Error> {
+    fn wait_peer(&mut self, peer: usize, cmd: u8) -> Result<Message, Error> {
         let mut msg = Message::new();
-        msg.payload[0] = CMD_SAVE_PACKAGES;
-        msg.payload[8..16].copy_from_slice(&sel.to_u64().to_le_bytes());
-        let err = syscall::ipc_send(ST_PID, &msg);
-        if err != Error::Success {
-            return Err(err);
-        }
         loop {
             if syscall::ipc_recv(&mut msg) != Error::Success {
                 continue;
             }
-            if msg.sender as usize == ST_PID && msg.payload[0] == CMD_SAVE_PACKAGES {
-                let code = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
-                return if code == 0 { Ok(()) } else { Err(shared::error_from_code(code as usize)) };
+            if msg.sender as usize == peer && msg.payload[0] == cmd {
+                return Ok(msg);
             }
             if let Some(slot) = self.pending.get_mut(self.len) {
                 *slot = msg;
@@ -103,13 +111,49 @@ impl Inbox {
             }
         }
     }
+
+    fn persist(&mut self, sel: ActiveSelection) -> Result<(), Error> {
+        let mut msg = Message::new();
+        msg.payload[0] = CMD_SAVE_PACKAGES;
+        msg.payload[8..16].copy_from_slice(&sel.to_u64().to_le_bytes());
+        let err = syscall::ipc_send(ST_PID, &msg);
+        if err != Error::Success {
+            return Err(err);
+        }
+        let rep = self.wait_peer(ST_PID, CMD_SAVE_PACKAGES)?;
+        let code = u32::from_le_bytes(rep.payload[4..8].try_into().unwrap());
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(shared::error_from_code(code as usize))
+        }
+    }
+
+    fn query_pm_service_cap(&mut self, caller: usize, rights: u32, tag: [u8; 4]) -> Result<(), Error> {
+        let mut req = Message::new();
+        encode_scoped_query_req(
+            &mut req.payload,
+            caller as u16,
+            rights,
+            &QueryScope::ServiceTag(tag),
+        );
+        let err = syscall::ipc_send(PM_PID, &req);
+        if err != Error::Success {
+            return Err(err);
+        }
+        let rep = self.wait_peer(PM_PID, CMD_CAP_QUERY_SCOPED)?;
+        decode_scoped_query_reply(&rep.payload).map(|_| ())
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn rust_main() -> ! {
     seed_self_schema();
     klog("[service-ipc-reg] ready (typed schema registry)\n");
-    let mut inbox = Inbox { pending: [Message::new(); 32], len: 0 };
+    let mut inbox = Inbox {
+        pending: [Message::new(); 32],
+        len: 0,
+    };
     loop {
         let msg = unsafe { &mut *RECV.0.get() };
         if !inbox.receive(msg) {
@@ -125,7 +169,8 @@ pub extern "C" fn rust_main() -> ! {
             let _ = syscall::ipc_send(PM_PID, &req);
             wait_exit_approval(&mut inbox);
         }
-        dispatch(msg, &mut inbox);
+        let copy = *msg;
+        dispatch(&copy, &mut inbox);
     }
 }
 
@@ -133,33 +178,33 @@ fn seed_self_schema() {
     let regs = unsafe { &mut *REGS.0.get() };
     Entry::update(regs, NAME_REG, IP_PID as u32, KIND_PROC, |e| {
         publish_ops(e, SCHEMA_VERSION, REG_OPS)
-    }).unwrap();
+    })
+    .unwrap();
 }
 
 fn dispatch(msg: &Message, inbox: &mut Inbox) {
+    let sender = msg.sender as usize;
     match msg.payload[0] {
-        CMD_INJECT_FAULT if msg.sender as usize == PM_PID => unsafe {
+        CMD_INJECT_FAULT if sender == PM_PID => unsafe {
             let _ = core::ptr::read_volatile(shared::USER_STACK_GUARD_VA as *const u8);
         },
         CMD_ACTIVE_PACKAGES => {
             let active = cordis::active_selection(unsafe { &*GRAPH.0.get() });
-            reply(CMD_ACTIVE_PACKAGES, Error::Success, active.to_u64(), 0);
+            reply_to(sender, CMD_ACTIVE_PACKAGES, Error::Success, active.to_u64(), 0);
         }
         CMD_BOOT_GRAPH | CMD_APPLY_GRAPH => {
             let cmd = msg.payload[0];
             let sel = ActiveSelection::from_u64(u64::from_le_bytes(
                 msg.payload[8..16].try_into().unwrap(),
             ));
-            let result = if msg.sender as usize == ASM_PID
-                || (cmd == CMD_BOOT_GRAPH && msg.sender as usize == PM_PID)
-            {
+            let result = if sender == ASM_PID || (cmd == CMD_BOOT_GRAPH && sender == PM_PID) {
                 apply_selection(sel, cmd == CMD_APPLY_GRAPH, inbox)
             } else {
                 Err(Error::CapDenied)
             };
             match result {
-                Ok(active) => reply(cmd, Error::Success, active.to_u64(), 0),
-                Err(err) => reply(cmd, err, 0, 0),
+                Ok(active) => reply_to(sender, cmd, Error::Success, active.to_u64(), 0),
+                Err(err) => reply_to(sender, cmd, err, 0, 0),
             }
         }
         CMD_REGISTER | CMD_REGISTER_ASM => handle_register(msg),
@@ -168,8 +213,12 @@ fn dispatch(msg: &Message, inbox: &mut Inbox) {
         CMD_DEREG_PROC => handle_dereg_proc(msg),
         CMD_BIND_DEP | CMD_UNBIND_DEP => handle_bind_dep(msg),
         CMD_REG_OP => handle_reg_op(msg),
-        CMD_QUERY_SCHEMA => handle_query_schema(msg),
+        CMD_QUERY_SCHEMA => handle_query_schema(msg, inbox),
         CMD_SET_EXPERIMENTAL => handle_set_experimental(msg),
+        CMD_ACTION_SET => handle_action_set(msg),
+        CMD_ACTION_QUERY => handle_action_query(msg),
+        CMD_QUERY_PKG_DEPS => handle_query_pkg_deps(msg),
+        CMD_VALIDATE_GRAPH => handle_validate_graph(msg),
         other => {
             klog("[service-ipc-reg] unknown command ");
             klog_dec(other as usize);
@@ -178,11 +227,7 @@ fn dispatch(msg: &Message, inbox: &mut Inbox) {
     }
 }
 
-fn apply_selection(
-    sel: ActiveSelection,
-    strict: bool,
-    inbox: &mut Inbox,
-) -> Result<ActiveSelection, Error> {
+fn build_desired_descs(sel: ActiveSelection) -> Result<(usize, [PkgDesc; MAX_ENTRIES]), Error> {
     let ws_id = syscall::my_ws_id();
     let catalog = boot_catalog().ok_or(Error::InvalidArg)?;
     catalog.validate_selection(sel, ws_id)?;
@@ -204,16 +249,211 @@ fn apply_selection(
         };
         n += 1;
     }
+    Ok((n, desired))
+}
+
+fn apply_selection(
+    sel: ActiveSelection,
+    strict: bool,
+    inbox: &mut Inbox,
+) -> Result<ActiveSelection, Error> {
+    let (n, desired) = build_desired_descs(sel)?;
     // 磁盘确认前，两张新表都只在当前调用内可见。
-    unsafe {
+    let active = unsafe {
         cordis::publish_graph(
             &mut *GRAPH.0.get(),
             &mut *REGS.0.get(),
             &desired[..n],
             strict,
             |active| if strict { inbox.persist(active) } else { Ok(()) },
-        )
+        )?
+    };
+    unsafe {
+        (&mut *ACTIONS.0.get()).retain_active_packages(active);
     }
+    Ok(active)
+}
+
+fn handle_validate_graph(msg: &Message) {
+    let sender = msg.sender as usize;
+    if sender != PM_PID {
+        reply_to(sender, CMD_VALIDATE_GRAPH, Error::CapDenied, 0, 0);
+        return;
+    }
+    let sel = ActiveSelection::from_u64(u64::from_le_bytes(
+        msg.payload[8..16].try_into().unwrap(),
+    ));
+    let result = build_desired_descs(sel).and_then(|(n, desired)| {
+        let mut scratch_entries = [EMPTY_ENTRY; MAX_ENTRIES];
+        let mut scratch_regs = [Entry::EMPTY; REG_CAP];
+        unsafe {
+            let live_regs = &*REGS.0.get();
+            for (dst, src) in scratch_regs.iter_mut().zip(live_regs.iter()) {
+                if src.used && src.kind == KIND_PROC {
+                    *dst = *src;
+                    dst.deps = [0; DEP_MAX];
+                    dst.dep_count = 0;
+                }
+            }
+        }
+        cordis::publish_graph(
+            &mut scratch_entries,
+            &mut scratch_regs,
+            &desired[..n],
+            true,
+            |_| Ok(()),
+        )
+    });
+    match result {
+        Ok(active) => reply_to(sender, CMD_VALIDATE_GRAPH, Error::Success, active.to_u64(), 0),
+        Err(err) => reply_to(sender, CMD_VALIDATE_GRAPH, err, 0, 0),
+    }
+}
+
+fn handle_action_set(msg: &Message) {
+    let sender = msg.sender as usize;
+    if sender != ASM_PID {
+        reply_to(sender, CMD_ACTION_SET, Error::CapDenied, 0, 0);
+        return;
+    }
+    let result = decode_action_mutation(&msg.payload, CMD_ACTION_SET).and_then(|m| unsafe {
+        let actions = &mut *ACTIONS.0.get();
+        match m {
+            ActionMutation::BindRpc { name, iface, op } => {
+                let regs = &*REGS.0.get();
+                let exists = regs
+                    .iter()
+                    .find(|e| {
+                        e.used
+                            && e.kind == KIND_PROC
+                            && e.name == iface.to_u32_le()
+                            && e.schema_ver == SCHEMA_VERSION
+                    })
+                    .is_some_and(|e| {
+                        e.ops[..e.op_count as usize]
+                            .iter()
+                            .any(|s| s.mnem == op.raw_bytes() && s.text_callable())
+                    });
+                if !exists {
+                    return Err(Error::NotFound);
+                }
+                actions.bind(name, ActionTarget::TypedRpc { iface, op })?;
+                Ok(actions.len() as u64)
+            }
+            ActionMutation::BindPkg { name, slot, realm } => {
+                let active = cordis::active_selection(&*GRAPH.0.get());
+                if !active.contains(slot as usize, u32::from(realm)) {
+                    return Err(Error::NotFound);
+                }
+                actions.bind(name, ActionTarget::Package { slot, realm })?;
+                Ok(actions.len() as u64)
+            }
+            ActionMutation::Unbind { name } => {
+                actions.unbind(&name)?;
+                Ok(actions.len() as u64)
+            }
+            ActionMutation::Clear => {
+                let cleared = actions.clear();
+                Ok(cleared as u64)
+            }
+        }
+    });
+    match result {
+        Ok(val) => reply_to(sender, CMD_ACTION_SET, Error::Success, val, 0),
+        Err(err) => reply_to(sender, CMD_ACTION_SET, err, 0, 0),
+    }
+}
+
+fn handle_action_query(msg: &Message) {
+    let sender = msg.sender as usize;
+    let rep = unsafe { &mut *REPLY.0.get() };
+    let actions = unsafe { &*ACTIONS.0.get() };
+    let total = actions.len() as u8;
+    match msg.payload[1] {
+        ACTION_QRY_BY_NAME => {
+            let nlen = msg.payload[2] as usize;
+            if nlen == 0 || nlen > ACTION_NAME_MAX {
+                encode_action_query_reply(&mut rep.payload, CMD_ACTION_QUERY, Error::InvalidArg, total, None);
+            } else {
+                let raw = &msg.payload[16..16 + nlen];
+                let entry = ActionName::parse(raw)
+                    .ok()
+                    .and_then(|name| actions.lookup(raw).map(|target| ActionEntry { name, target }));
+                encode_action_query_reply(
+                    &mut rep.payload,
+                    CMD_ACTION_QUERY,
+                    Error::Success,
+                    total,
+                    entry.as_ref(),
+                );
+            }
+        }
+        ACTION_QRY_BY_INDEX => {
+            let idx = msg.payload[2] as usize;
+            let entry = actions.nth(idx);
+            encode_action_query_reply(
+                &mut rep.payload,
+                CMD_ACTION_QUERY,
+                Error::Success,
+                total,
+                entry.as_ref(),
+            );
+        }
+        _ => {
+            encode_action_query_reply(&mut rep.payload, CMD_ACTION_QUERY, Error::InvalidArg, total, None);
+        }
+    }
+    let _ = syscall::ipc_send(sender, rep);
+}
+
+fn handle_query_pkg_deps(msg: &Message) {
+    let sender = msg.sender as usize;
+    let rep = unsafe { &mut *REPLY.0.get() };
+    let Ok((slot, realm)) = decode_pkg_deps_req(&msg.payload, CMD_QUERY_PKG_DEPS) else {
+        encode_pkg_deps_reply(&mut rep.payload, CMD_QUERY_PKG_DEPS, Error::InvalidArg, &[]);
+        let _ = syscall::ipc_send(sender, rep);
+        return;
+    };
+    let graph = unsafe { &*GRAPH.0.get() };
+    let Some(entry) = graph.iter().find(|e| {
+        e.present && !e.failed && !e.inactive && e.slot == slot && e.realm == u32::from(realm)
+    }) else {
+        encode_pkg_deps_reply(&mut rep.payload, CMD_QUERY_PKG_DEPS, Error::NotFound, &[]);
+        let _ = syscall::ipc_send(sender, rep);
+        return;
+    };
+    let mut deps = [ResolvedDep::default(); MAX_KEYS];
+    let mut count = 0usize;
+    for b in entry.bind[..entry.d_count].iter().filter(|b| b.used) {
+        if b.kind == KIND_PROC {
+            deps[count] = ResolvedDep {
+                alias: DepAlias::from_u32_le(b.d_key),
+                provider_realm: 0,
+                target_id: b.pid as u8,
+            };
+            count += 1;
+        } else if let Some(prov) = graph.iter().find(|p| {
+            p.present
+                && !p.failed
+                && !p.inactive
+                && p.name == b.provider
+                && p.realm == b.provider_realm
+        }) {
+            deps[count] = ResolvedDep {
+                alias: DepAlias::from_u32_le(b.d_key),
+                provider_realm: b.provider_realm as u8,
+                target_id: prov.slot,
+            };
+            count += 1;
+        }
+    }
+    encode_pkg_deps_reply(
+        &mut rep.payload,
+        CMD_QUERY_PKG_DEPS,
+        Error::Success,
+        &deps[..count],
+    );
+    let _ = syscall::ipc_send(sender, rep);
 }
 
 fn wait_exit_approval(inbox: &mut Inbox) -> ! {
@@ -227,33 +467,35 @@ fn wait_exit_approval(inbox: &mut Inbox) -> ! {
         }
         if msg.payload[0] == CMD_SHUTDOWN {
             if msg.sender as usize != PM_PID {
-                reply(CMD_SHUTDOWN, Error::CapDenied, 0, 0);
+                reply_to(msg.sender as usize, CMD_SHUTDOWN, Error::CapDenied, 0, 0);
             }
             continue;
         }
-        dispatch(msg, inbox);
+        let copy = *msg;
+        dispatch(&copy, inbox);
     }
 }
 
 fn handle_register(msg: &Message) {
+    let sender = msg.sender as usize;
     let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
     let cmd = msg.payload[0];
     let (owner, kind, realm) = if cmd == CMD_REGISTER_ASM {
-        if msg.sender as usize != ASM_PID {
-            reply(cmd, Error::CapDenied, 0, 0);
+        if sender != ASM_PID {
+            reply_to(sender, cmd, Error::CapDenied, 0, 0);
             return;
         }
         let raw_realm = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap());
         let realm = if raw_realm == 0 { REALM_DEFAULT } else { raw_realm };
         if !(REALM_DEFAULT..=MAX_REALM).contains(&realm) {
-            reply(cmd, Error::InvalidArg, 0, 0);
+            reply_to(sender, cmd, Error::InvalidArg, 0, 0);
             return;
         }
         (msg.sender, KIND_ASM_ENTRY, realm)
     } else {
         let req_owner = u32::from_le_bytes(msg.payload[8..12].try_into().unwrap());
-        if req_owner == 0 || (req_owner != msg.sender && msg.sender as usize != PM_PID) {
-            reply(cmd, Error::CapDenied, 0, 0);
+        if req_owner == 0 || (req_owner != msg.sender && sender != PM_PID) {
+            reply_to(sender, cmd, Error::CapDenied, 0, 0);
             return;
         }
         (req_owner, KIND_PROC, 0)
@@ -267,18 +509,19 @@ fn handle_register(msg: &Message) {
     })
     .err()
     .unwrap_or(Error::Success);
-    reply(cmd, err, 0, 0);
+    reply_to(sender, cmd, err, 0, 0);
 }
 
 fn handle_reg_op(msg: &Message) {
+    let sender = msg.sender as usize;
     let Some((name, owner, version, want_reply, count, specs)) = decode_reg_op(&msg.payload) else {
         if msg.payload[3] != 0 {
-            reply(CMD_REG_OP, Error::InvalidArg, 0, 0);
+            reply_to(sender, CMD_REG_OP, Error::InvalidArg, 0, 0);
         }
         return;
     };
     let regs = unsafe { &mut *REGS.0.get() };
-    let result = if owner == 0 || (owner != msg.sender && msg.sender as usize != PM_PID) {
+    let result = if owner == 0 || (owner != msg.sender && sender != PM_PID) {
         Err(Error::CapDenied)
     } else {
         Entry::update(regs, name, owner, KIND_PROC, |entry| {
@@ -286,7 +529,13 @@ fn handle_reg_op(msg: &Message) {
         })
     };
     if want_reply {
-        reply(CMD_REG_OP, result.err().unwrap_or(Error::Success), 0, 0);
+        reply_to(
+            sender,
+            CMD_REG_OP,
+            result.err().unwrap_or(Error::Success),
+            0,
+            0,
+        );
     }
 }
 
@@ -314,19 +563,19 @@ fn publish_ops(entry: &mut Entry, version: u8, specs: &[OpcodeSpec]) -> Result<(
     Ok(())
 }
 
-fn handle_query_schema(msg: &Message) {
+fn handle_query_schema(msg: &Message, inbox: &mut Inbox) {
+    let sender = msg.sender as usize;
     if msg.payload[3] == QUERY_CALL {
         let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
         let mnem = msg.payload[8..12].try_into().unwrap();
-        let binding = bind_call(name, mnem, msg.sender as usize);
+        let binding = bind_call(name, mnem, sender, inbox);
         let response = unsafe { &mut *REPLY.0.get() };
         encode_call_reply(&mut response.payload, binding);
-        let _ = syscall::ipc_send(msg.sender as usize, response);
+        let _ = syscall::ipc_send(sender, response);
         return;
     }
     let svc_idx = msg.payload[1] as usize;
     let op_off = msg.payload[2] as usize;
-    let sender = msg.sender as usize;
     let reply_msg = unsafe { &mut *REPLY.0.get() };
     unsafe {
         let regs = &*REGS.0.get();
@@ -368,25 +617,39 @@ fn audit_trimmed_tag(bytes: &[u8; 4]) {
 }
 
 fn handle_set_experimental(msg: &Message) {
-    if msg.sender as usize != PM_PID {
-        reply(CMD_SET_EXPERIMENTAL, Error::CapDenied, 0, 0);
+    let sender = msg.sender as usize;
+    if sender != PM_PID {
+        reply_to(sender, CMD_SET_EXPERIMENTAL, Error::CapDenied, 0, 0);
         return;
     }
     let val = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
     if val > 1 {
-        reply(CMD_SET_EXPERIMENTAL, Error::InvalidArg, 0, 0);
+        reply_to(sender, CMD_SET_EXPERIMENTAL, Error::InvalidArg, 0, 0);
         return;
     }
     unsafe { *ALLOW_EXPERIMENTAL.0.get() = val };
-    reply(CMD_SET_EXPERIMENTAL, Error::Success, u64::from(val), 0);
+    reply_to(sender, CMD_SET_EXPERIMENTAL, Error::Success, u64::from(val), 0);
 }
 
-fn bind_call(name: u32, mnem: [u8; 4], caller: usize) -> Result<(u32, usize, OpcodeSpec), Error> {
-    let regs = unsafe { &mut *REGS.0.get() };
-    let entry = regs.iter().find(|e| e.used && e.name == name && e.schema_ver == SCHEMA_VERSION)
-        .ok_or(Error::NotFound)?;
-    let spec = *entry.ops[..entry.op_count as usize].iter()
-        .find(|s| s.mnem == mnem && s.text_callable()).ok_or(Error::NotFound)?;
+fn bind_call(
+    name: u32,
+    mnem: [u8; 4],
+    caller: usize,
+    inbox: &mut Inbox,
+) -> Result<(u32, usize, OpcodeSpec), Error> {
+    let (owner, handle, spec) = unsafe {
+        let regs = &*REGS.0.get();
+        let entry = regs
+            .iter()
+            .find(|e| e.used && e.name == name && e.schema_ver == SCHEMA_VERSION)
+            .ok_or(Error::NotFound)?;
+        let spec = *entry.ops[..entry.op_count as usize]
+            .iter()
+            .find(|s| s.mnem == mnem && s.text_callable())
+            .ok_or(Error::NotFound)?;
+        let handle = entry.call_handle.ok_or(Error::InvalidPid)?;
+        (entry.owner, handle, spec)
+    };
     match spec.channel() {
         InterfaceChannel::Stable => {}
         InterfaceChannel::Deprecated => {
@@ -408,12 +671,16 @@ fn bind_call(name: u32, mnem: [u8; 4], caller: usize) -> Result<(u32, usize, Opc
             }
         }
     }
-    let owner = entry.owner;
-    let handle = entry.call_handle.ok_or(Error::InvalidPid)?;
+    if spec.cap_mask != 0 && caller >= SHELL_PID {
+        inbox.query_pm_service_cap(caller, u32::from(spec.cap_mask), name.to_le_bytes())?;
+    }
     let (err, slot) = syscall::handle_grant(handle, caller, HANDLE_RIGHT_SEND);
     if err != Error::Success {
         // 一个提供者可登记多个名字；同权限的 mint 会返回同一槽号。
-        if err == Error::InvalidPid && syscall::handle_send(handle, core::ptr::null()) == Error::InvalidPid {
+        if err == Error::InvalidPid
+            && syscall::handle_send(handle, core::ptr::null()) == Error::InvalidPid
+        {
+            let regs = unsafe { &mut *REGS.0.get() };
             for entry in regs.iter_mut().filter(|e| e.call_handle == Some(handle)) {
                 entry.call_handle = None;
             }
@@ -424,6 +691,7 @@ fn bind_call(name: u32, mnem: [u8; 4], caller: usize) -> Result<(u32, usize, Opc
 }
 
 fn handle_dereg_asm(msg: &Message) {
+    let sender = msg.sender as usize;
     let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
     let raw_realm = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap());
     let realm = if raw_realm == 0 { REALM_DEFAULT } else { raw_realm };
@@ -431,12 +699,13 @@ fn handle_dereg_asm(msg: &Message) {
     let err = Entry::remove_asm_in_realm(regs, name, realm, msg.sender)
         .err()
         .unwrap_or(Error::Success);
-    reply(CMD_DEREG_ASM, err, 0, 0);
+    reply_to(sender, CMD_DEREG_ASM, err, 0, 0);
 }
 
 fn handle_dereg_proc(msg: &Message) {
-    if msg.sender as usize != PM_PID {
-        reply(CMD_DEREG_PROC, Error::CapDenied, 0, 0);
+    let sender = msg.sender as usize;
+    if sender != PM_PID {
+        reply_to(sender, CMD_DEREG_PROC, Error::CapDenied, 0, 0);
         return;
     }
     let pid = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
@@ -476,11 +745,13 @@ fn handle_dereg_proc(msg: &Message) {
         let entries = &mut *GRAPH.0.get();
         if pid as usize == ASM_PID {
             *entries = [EMPTY_ENTRY; MAX_ENTRIES];
+            let _ = (&mut *ACTIONS.0.get()).clear();
         } else {
             cordis::withdraw_registered(entries, regs, pid as usize);
+            let active = cordis::active_selection(entries);
+            (&mut *ACTIONS.0.get()).retain_active_packages(active);
         }
     }
-    let sender = unsafe { (&*RECV.0.get()).sender as usize };
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_DEREG_PROC;
@@ -495,11 +766,12 @@ fn handle_dereg_proc(msg: &Message) {
 }
 
 fn handle_bind_dep(msg: &Message) {
+    let sender = msg.sender as usize;
     let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
     let dep = u32::from_le_bytes(msg.payload[8..12].try_into().unwrap());
     let command = msg.payload[0];
     if dep != msg.sender {
-        reply(command, Error::CapDenied, 0, 0);
+        reply_to(sender, command, Error::CapDenied, 0, 0);
         return;
     }
     unsafe {
@@ -508,15 +780,21 @@ fn handle_bind_dep(msg: &Message) {
             if e.used && e.name == name {
                 if command == CMD_UNBIND_DEP {
                     e.unbind(dep);
-                    reply(command, Error::Success, 0, 0);
+                    reply_to(sender, command, Error::Success, 0, 0);
                 } else {
-                    reply(command, e.bind(dep).err().unwrap_or(Error::Success), 0, 0);
+                    reply_to(
+                        sender,
+                        command,
+                        e.bind(dep).err().unwrap_or(Error::Success),
+                        0,
+                        0,
+                    );
                 }
                 return;
             }
         }
     }
-    reply(command, Error::NotFound, 0, 0);
+    reply_to(sender, command, Error::NotFound, 0, 0);
 }
 
 fn reply_lookup(sender: usize, err: Error, owner: u32, kind: u32, delegated_slot: Option<usize>) {

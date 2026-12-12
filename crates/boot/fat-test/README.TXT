@@ -1,1 +1,1 @@
-ScriptOS /disk FAT32 sample
+ScriptOS /mnt/disk FAT32 sample

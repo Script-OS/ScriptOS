@@ -1698,7 +1698,7 @@ pub fn lore() -> u32 {
                     putdec(dirty as usize);
                     putstr(" base=");
                     puthex(base_prefix as usize);
-                    putstr(" spaces={/bin:ro, /data:rw, /safe:cap, /trash:ro, /shadow:ro, /tmp:volatile, /disk:fat32}\n");
+                    putstr(" spaces={/bin:ro, /app:ro, /deps:ro, /data:rw, /safe:cap, /tmp:volatile, /mnt:ext, /trash:ro, /shadow:ro}\n");
                     if let Ok(v) = vfs.volume_usage() {
                         putstr("volume: ");
                         putdec((v.used_sectors / 2) as usize);
@@ -1872,11 +1872,17 @@ fn print_spec(spec: &OpcodeSpec) {
         if (cm & CAP_STORE_READ) != 0 {
             putstr("SR");
         }
+        if (cm & CAP_IPC_USE) != 0 {
+            putstr("IU");
+        }
         if (cm & CAP_FS_READ) != 0 {
             putstr("FR");
         }
         if (cm & CAP_FS_WRITE) != 0 {
             putstr("FW");
+        }
+        if (cm & CAP_SAFE_ACCESS) != 0 {
+            putstr("SA");
         }
         putstr("]");
     }
@@ -4069,6 +4075,7 @@ pub fn ws() -> u32 {
         }
         "create" => ws_create(),
         "rename" => ws_rename_cmd(),
+        "blueprint" => ws_blueprint_cmd(),
         "status" => match ws_ref_arg(1) {
             Ok(id) => ws_status_cmd(id),
             Err(Some(bad)) => ws_unknown_err(bad),
@@ -4537,6 +4544,228 @@ fn query_active_pkg_count() -> usize {
     ActiveSelection::from_u64(client::vu64(&reply, 8)).len()
 }
 
+const WS_BP_VA: usize = 0x5300_0000;
+
+fn ws_blueprint_cmd() -> u32 {
+    use sos_services::cap_policy::{
+        BP_FLAG_HAS_EXP, BP_FLAG_HAS_MAX_TTL, BP_FLAG_HAS_PACKAGES, BP_FLAG_HAS_USER_CAPS,
+    };
+    use sos_services::pm_protocol::{
+        BLUEPRINT_OP_CLEAR, BLUEPRINT_OP_STAGE, BLUEPRINT_OP_STATUS, CMD_BLUEPRINT, PM_PID,
+    };
+    use sos_services::vfs_protocol::DATA_OFF;
+
+    let sub = arg_str(1).unwrap_or("status");
+    if is_help_opt(sub) {
+        putstr("ws: usage: ws blueprint [status | stage [--graph <path>] [--exp <on|off>] [--max-safe-ttl <ms>] [--user-caps <mask>] | clear]\n");
+        return 0;
+    }
+    match sub {
+        "status" => {
+            if arg_str(2).is_some() {
+                putstr("ws: usage: ws blueprint status\n");
+                return 1;
+            }
+            let Some(hpa) = client::alloc_block(WS_BP_VA) else {
+                putstr("ws blueprint: out of lease blocks\n");
+                return 1;
+            };
+            let msg = client::send_msg_mut();
+            *msg = Message::new();
+            msg.payload[0] = CMD_BLUEPRINT;
+            msg.payload[1] = BLUEPRINT_OP_STATUS;
+            let serr = sos_services::syscall::ipc_send(PM_PID, msg);
+            if serr != Error::Success {
+                client::free_block(hpa);
+                putstr("ws blueprint: status send failed\n");
+                return 1;
+            }
+            let rep = client::wait_reply(PM_PID, CMD_BLUEPRINT);
+            let code = client::vu32(&rep, 4);
+            let len = (client::vu32(&rep, 8) as usize).min(768);
+            if code == 0 {
+                for i in 0..len {
+                    let b = unsafe {
+                        core::ptr::read_volatile((WS_BP_VA + DATA_OFF + i) as *const u8)
+                    };
+                    sos_services::syscall::putchar(b);
+                }
+            }
+            client::free_block(hpa);
+            if code != 0 {
+                putstr("ws blueprint: status error ");
+                putdec(code as usize);
+                putstr("\n");
+                return 1;
+            }
+            0
+        }
+        "clear" => {
+            if arg_str(2).is_some() {
+                putstr("ws: usage: ws blueprint clear\n");
+                return 1;
+            }
+            let msg = client::send_msg_mut();
+            *msg = Message::new();
+            msg.payload[0] = CMD_BLUEPRINT;
+            msg.payload[1] = BLUEPRINT_OP_CLEAR;
+            if sos_services::syscall::ipc_send(PM_PID, msg) != Error::Success {
+                putstr("ws blueprint: clear send failed\n");
+                return 1;
+            }
+            let rep = client::wait_reply(PM_PID, CMD_BLUEPRINT);
+            let code = client::vu32(&rep, 4);
+            if code != 0 {
+                putstr("ws blueprint: clear error ");
+                putdec(code as usize);
+                putstr("\n");
+                return 1;
+            }
+            putstr("ws: pending next-boot blueprint cleared\n");
+            0
+        }
+        "stage" => {
+            let mut flags = 0u8;
+            let mut exp_raw = 0u8;
+            let mut max_ttl = 0u32;
+            let mut ucaps = 0u32;
+            let mut graph_buf = [0u8; 513];
+            let mut graph_len = 0usize;
+            let mut idx = 2usize;
+            while let Some(opt) = arg_str(idx) {
+                let Some(val) = arg_str(idx + 1) else {
+                    putstr("ws blueprint: missing argument for option ");
+                    putstr(opt);
+                    putstr("\n");
+                    return 1;
+                };
+                match opt {
+                    "--graph" => {
+                        match sos_app::fs::read(val.as_bytes(), &mut graph_buf) {
+                            Ok(n) if n <= 512 => {
+                                graph_len = n;
+                                flags |= BP_FLAG_HAS_PACKAGES;
+                            }
+                            Ok(_) => {
+                                putstr("ws blueprint: graph exceeds 512 bytes\n");
+                                return 1;
+                            }
+                            Err(e) => {
+                                putstr("ws blueprint: cannot read graph (");
+                                putstr(vfs_err_name(e));
+                                putstr(")\n");
+                                return 1;
+                            }
+                        }
+                    }
+                    "--exp" => {
+                        exp_raw = match val {
+                            "on" | "1" | "true" => 1,
+                            "off" | "0" | "false" => 0,
+                            _ => {
+                                putstr("ws blueprint: --exp expects on|off\n");
+                                return 1;
+                            }
+                        };
+                        flags |= BP_FLAG_HAS_EXP;
+                    }
+                    "--max-safe-ttl" => {
+                        let Ok(v) = val.parse::<u32>() else {
+                            putstr("ws blueprint: invalid --max-safe-ttl\n");
+                            return 1;
+                        };
+                        max_ttl = v;
+                        flags |= BP_FLAG_HAS_MAX_TTL;
+                    }
+                    "--user-caps" => {
+                        let Some(m) = parse_u32_mask(val) else {
+                            putstr("ws blueprint: invalid --user-caps mask\n");
+                            return 1;
+                        };
+                        ucaps = m;
+                        flags |= BP_FLAG_HAS_USER_CAPS;
+                    }
+                    _ => {
+                        putstr("ws blueprint: unknown option ");
+                        putstr(opt);
+                        putstr("\n");
+                        return 1;
+                    }
+                }
+                idx += 2;
+            }
+            if flags == 0 {
+                putstr("ws: usage: ws blueprint stage [--graph <path>] [--exp <on|off>] [--max-safe-ttl <ms>] [--user-caps <mask>]\n");
+                return 1;
+            }
+            let lease_hpa = if (flags & BP_FLAG_HAS_PACKAGES) != 0 && graph_len > 0 {
+                let Some(hpa) = client::alloc_block(WS_BP_VA) else {
+                    putstr("ws blueprint: out of lease blocks\n");
+                    return 1;
+                };
+                for (i, &b) in graph_buf[..graph_len].iter().enumerate() {
+                    unsafe {
+                        core::ptr::write_volatile((WS_BP_VA + DATA_OFF + i) as *mut u8, b);
+                    }
+                }
+                hpa
+            } else {
+                0
+            };
+            let msg = client::send_msg_mut();
+            *msg = Message::new();
+            msg.payload[0] = CMD_BLUEPRINT;
+            msg.payload[1] = BLUEPRINT_OP_STAGE;
+            msg.payload[2] = flags;
+            msg.payload[3] = exp_raw;
+            msg.payload[4..8].copy_from_slice(&max_ttl.to_le_bytes());
+            msg.payload[8..12].copy_from_slice(&ucaps.to_le_bytes());
+            msg.payload[12..16].copy_from_slice(&(graph_len as u32).to_le_bytes());
+            let serr = sos_services::syscall::ipc_send(PM_PID, msg);
+            if serr != Error::Success {
+                client::free_block(lease_hpa);
+                putstr("ws blueprint: stage send failed\n");
+                return 1;
+            }
+            let rep = client::wait_reply(PM_PID, CMD_BLUEPRINT);
+            client::free_block(lease_hpa);
+            let code = client::vu32(&rep, 4);
+            if code != 0 {
+                putstr("ws blueprint: stage rejected (err ");
+                putdec(code as usize);
+                putstr(")\n");
+                return 1;
+            }
+            let rev = client::vu32(&rep, 8);
+            putstr("ws: staged next-boot blueprint rev=");
+            putdec(rev as usize);
+            putstr(" (effective on next boot / ws restart)\n");
+            0
+        }
+        _ => {
+            putstr("ws: usage: ws blueprint [status | stage [--graph <path>] [--exp <on|off>] [--max-safe-ttl <ms>] [--user-caps <mask>] | clear]\n");
+            1
+        }
+    }
+}
+
+fn query_action_count() -> u8 {
+    use sos_services::action_view::{decode_action_query_reply, encode_action_query_by_index};
+    use sos_services::pm_protocol::IP_PID;
+    use sos_services::reg_protocol::CMD_ACTION_QUERY;
+
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    encode_action_query_by_index(&mut msg.payload, CMD_ACTION_QUERY, 0);
+    if sos_services::syscall::ipc_send(IP_PID, msg) != Error::Success {
+        return 0;
+    }
+    let rep = client::wait_reply(IP_PID, CMD_ACTION_QUERY);
+    decode_action_query_reply(&rep.payload, CMD_ACTION_QUERY)
+        .map(|(total, _)| total)
+        .unwrap_or(0)
+}
+
 pub fn df() -> u32 {
     match (arg_str(0), arg_str(1)) {
         (None, None) => {}
@@ -4613,8 +4842,13 @@ pub fn df() -> u32 {
     out_pad_str("rw", 11);
     out_str("ephemeral per-app ramfs\n");
 
-    // 4. /disk
-    out_pad_str("/disk", 11);
+    // 4. /mnt & /mnt/disk
+    out_pad_str("/mnt", 11);
+    out_pad_str("mntfs", 11);
+    out_pad_str("ro(root)", 11);
+    out_str("explicit external mount root\n");
+
+    out_pad_str("/mnt/disk", 11);
     out_pad_str("fat32", 11);
     out_pad_str("rw", 11);
     match disk_kib {
@@ -4626,29 +4860,48 @@ pub fn df() -> u32 {
     }
 
     // 5. /bin
+    let act_count = query_action_count();
     out_pad_str("/bin", 11);
     out_pad_str("sysimg", 11);
     out_pad_str("ro", 11);
     out_u64(BIN_APPS.len() as u64);
     out_str(" system PIEs (");
     out_u64(bin_kib.unwrap_or(0) as u64);
-    out_str(" KiB)\n");
+    if act_count == 0 {
+        out_str(" KiB)\n");
+    } else {
+        out_str(" KiB) + ");
+        out_u64(u64::from(act_count));
+        out_str(" actions\n");
+    }
 
-    // 6. /pkg
+    // 6. /app
+    out_pad_str("/app", 11);
+    out_pad_str("appfs", 11);
+    out_pad_str("ro", 11);
+    out_str("current package manifest & payload\n");
+
+    // 7. /deps
+    out_pad_str("/deps", 11);
+    out_pad_str("depsfs", 11);
+    out_pad_str("ro", 11);
+    out_str("direct-only dependency projection\n");
+
+    // 9. /pkg
     out_pad_str("/pkg", 11);
     out_pad_str("pkgfs", 11);
     out_pad_str("ro", 11);
     out_u64(pkg_count as u64);
     out_str(" active packages\n");
 
-    // 7. /trash
+    // 10. /trash
     out_pad_str("/trash", 11);
     out_pad_str("lore-ro", 11);
     out_pad_str("ro", 11);
     out_u64(trash_count as u64);
     out_str(" archived workspaces\n");
 
-    // 8. /shadow
+    // 11. /shadow
     out_pad_str("/shadow", 11);
     out_pad_str("lore-ro", 11);
     out_pad_str("ro", 11);
@@ -4699,6 +4952,45 @@ pub fn which() -> u32 {
             out_str(bin_name);
             out_str("  (system PIE)\n");
             continue;
+        }
+        // 2b. Dynamic ActionView command in /bin (ADR-T3)
+        if !bin_name.contains('/') {
+            let msg = client::send_msg_mut();
+            *msg = Message::new();
+            if sos_services::action_view::encode_action_query_by_name(
+                &mut msg.payload,
+                sos_services::reg_protocol::CMD_ACTION_QUERY,
+                bin_name.as_bytes(),
+            ) && sos_services::syscall::ipc_send(
+                sos_services::pm_protocol::IP_PID,
+                msg,
+            ) == Error::Success
+            {
+                let rep = client::wait_reply(
+                    sos_services::pm_protocol::IP_PID,
+                    sos_services::reg_protocol::CMD_ACTION_QUERY,
+                );
+                if let Ok((_, Some(entry))) = sos_services::action_view::decode_action_query_reply(
+                    &rep.payload,
+                    sos_services::reg_protocol::CMD_ACTION_QUERY,
+                ) {
+                    out_str("/bin/");
+                    out_str(bin_name);
+                    match entry.target {
+                        sos_services::action_view::ActionTarget::TypedRpc { iface, op } => {
+                            out_str("  (action -> rpc ");
+                            out_bytes(iface.as_trimmed());
+                            out_str(".");
+                            out_bytes(op.as_trimmed());
+                            out_str(")\n");
+                        }
+                        sos_services::action_view::ActionTarget::Package { .. } => {
+                            out_str("  (action -> package)\n");
+                        }
+                    }
+                    continue;
+                }
+            }
         }
         // 3. Explicit /pkg/... path
         if name.starts_with("/pkg/") {
@@ -5486,7 +5778,7 @@ fn caps_list_grants() -> u32 {
     };
     putstr("caps grants pid ");
     putdec(principal.pid as usize);
-    putstr(" -> principal=(uid=0x");
+    putstr(" -> principal=(uid=");
     puthex32(principal.user_id as usize);
     putstr(", ws=");
     putdec(principal.ws_id as usize);
@@ -5494,7 +5786,7 @@ fn caps_list_grants() -> u32 {
     putdec(principal.pkg_id as usize);
     putstr(", pid=");
     putdec(principal.pid as usize);
-    putstr(") base=0x");
+    putstr(") base=");
     puthex8(base_caps as usize);
     putstr(" active=");
     putdec(count as usize);
@@ -5532,7 +5824,7 @@ fn caps_list_grants() -> u32 {
                 }
             }
         }
-        putstr(" rights=0x");
+        putstr(" rights=");
         puthex8(info.rights as usize);
         putstr(" depth=");
         putdec(info.max_depth as usize);
@@ -5604,7 +5896,7 @@ fn caps_grant_path() -> u32 {
             putstr(prefix);
             putstr(" -> ok (pid=");
             putdec(resolved);
-            putstr(", rights=0x");
+            putstr(", rights=");
             puthex8(rights as usize);
             putstr(", depth=");
             putdec(max_depth as usize);
@@ -5713,7 +6005,7 @@ fn caps_grant_svc() -> u32 {
             putstr(tag_s);
             putstr(" -> ok (pid=");
             putdec(resolved);
-            putstr(", rights=0x");
+            putstr(", rights=");
             puthex8(rights as usize);
             putstr(", depth=");
             putdec(max_depth as usize);
@@ -5849,7 +6141,8 @@ fn check_grant_and_lease() -> u32 {
         putstr("caps: check-grant zero-HPA BlockLease blk_io failed\n");
         return 1;
     }
-    let spoof_hpa = 0x8100_0000usize;
+    // 0x8540_0000 位于 MM 物理帧池内且归属 PM_PID/顶层会话，非当前子进程所有；必须触发 CapDenied。
+    let spoof_hpa = 0x8540_0000usize;
     if client::blk_io(BLK_CMD_READ, 0, spoof_hpa, 0) != BLK_ERR_CAP_DENIED {
         putstr("caps: check-grant blk foreign HPA spoof was not CapDenied\n");
         return 1;
@@ -6040,7 +6333,7 @@ fn check_grant_and_lease() -> u32 {
     let eph_scope = GrantScope::path_prefix(b"/safe/_cg").unwrap();
     if send_scoped_grant(&ScopedGrantReq {
         target_pid: self_pid,
-        rights: CAP_FS_READ,
+        rights: CAP_SAFE_ACCESS,
         ttl_ms: 15_000,
         max_depth: 1,
         delegate: false,
@@ -6061,7 +6354,7 @@ fn check_grant_and_lease() -> u32 {
         putstr("caps: check-grant commit v2 failed\n");
         return 1;
     }
-    if send_scoped_revoke(self_pid, CAP_FS_READ, &eph_scope, true).is_err() {
+    if send_scoped_revoke(self_pid, CAP_SAFE_ACCESS, &eph_scope, true) != Ok(1) {
         let _ = vfs.rollback(orig_branch);
         putstr("caps: check-grant revoke ephemeral grant failed\n");
         return 1;
@@ -6090,7 +6383,7 @@ fn check_grant_and_lease() -> u32 {
         encode_scoped_query_req(
             &mut qmsg.payload,
             self_pid,
-            CAP_FS_READ,
+            CAP_SAFE_ACCESS,
             &QueryScope::path_from_raw(b"/safe/_cg/key"),
         );
         if client::send_to_service(0, PM_PID, qmsg) != Error::Success {

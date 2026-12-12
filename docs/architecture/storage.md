@@ -41,23 +41,23 @@ flowchart BT
    - `lore trash <list|delete <branch>|restore <name> [dst]|purge <name>>`：将非活动、非 `main` 分支按“先写 `trash/<name>`、再删原名”的崩溃安全顺序归档至只读回收站，支持直接经 `/trash/<name>/...` 读取单文件、恢复为活动分支或永久清除。
 6. **应用级同步标记、离线归档、跨 VM 信箱与跨 QEMU 网络增量 CAS 同步（D2 + D3 + L2 Net Sync）**
    - `lore sync mark <path> <sync|local-only>` / `class <path>` / `list`（及双轨 SDK `sos_app::fs::{set_sync_class, get_sync_class}`）：按最长前缀匹配管理路径同步分类（子路径可显式覆盖父目录规则），并持久化为 Lore 追加日志中的 `SYNC_MARKER = 5` 记录；`/pkg` 及 `/pkg/@src/...` 私有包安全底层永远排除在同步之外；
-   - `lore archive export <dst-path> [branch]` / `import <src-path> <target-branch>`：生成或导入便携 `SOSARC\0\x01` 离线归档包（可直写 FAT32 `/disk/*.sosa`），导出剔除 `LocalOnly` 与 `/pkg*`，导入前逐对象验证域分离 BLAKE3 哈希与树闭环完整性并按 CAS 自动去重；
+   - `lore archive export <dst-path> [branch]` / `import <src-path> <target-branch>`：生成或导入便携 `SOSARC\0\x01` 离线归档包（可直写 FAT32 `/mnt/disk/*.sosa`），导出剔除 `LocalOnly` 与 `/pkg*`，导入前逐对象验证域分离 BLAKE3 哈希与树闭环完整性并按 CAS 自动去重；
    - `lore sync export-delta <src> <base> <dst>` / `import-delta <src> <target>`、`lore sync serve-ws <peer-ws> [branch]` / `pull-ws <peer-ws> <target-branch>`、**`lore sync serve-net [branch]` / `pull-net <target-branch>`** 与 `lore shadow <list|mount|drop>`：仅序列化相对基线/对端缺失的 BLAKE3 CAS 对象为 `SOSDLT\0\x01` 增量包。三阶段握手协议（`MSG_ADVERTISE` → `MSG_WANT` → `MSG_DELTA`）既可经同机 `hivebase` 32B 跨工作区信箱（`serve-ws` / `pull-ws`）实时运行，也可经本工作区常驻 `service-net`（`ETHERTYPE_LORE_SYNC = 0x88B6`，带会话 ID、序号确认与超时重传，`crates/boot/test-udp-sync.sh` 双 4 核 QEMU UDP 隧道实测验证）跨独立机器/QEMU 实例增量同步，导入为只读影子分支 `shadow/<name>`（实时挂载于 `/shadow/<name>`）并配合 `lore merge shadow/<name>` 执行 `.lww` 确定性收敛。
 
-## 3. Workspace 命名空间与空间隔离（`/data` / `/safe` / `/trash` / `/shadow` / `/tmp`）
+## 3. 原生七根命名空间与空间隔离（`ADR-T2`）
 
-每个 Workspace 对内提供语义清晰的空间分层，不再向应用暴露底层块号或分区细节：
+每个 Workspace 收束为正交的七类原生根视图（`/bin`、`/app`、`/deps`、`/data`、`/safe`、`/tmp`、`/mnt`）及只读辅助视图（`/pkg`、`/trash`、`/shadow`），彻底移除遗留 `/disk` 根挂载与 Unix FHS 杂糅目录：
 
 | 空间路径 | 底层载体 | 访问控制与持久性语义 |
 |---|---|---|
-| **`/bin`（系统工具）** | 本次启动的共享只读命令镜像 | 各 Workspace 从同一份镜像读取 45 个 4 KiB W^X PIE 系统命令。切换用户分支时继续使用本次发行的版本。旧 Lore 树中的同名目录由挂载覆盖，原提交保持可检出。 |
-| **`/pkg`（活动应用包）** | 只读启动目录中的 ELF / WASM 载体 | `pkg apply` 保存本 Workspace 选择的清单修订。包选择独立于用户文件分支。 |
-| **`/data`（常规持久工作空间）** | `/`（LoreFS + `WorkspaceOverlay`） | 受 `CAP_FS_READ` / `CAP_FS_WRITE` 管控，支持增量草稿、`lore init / fork / handoff / sync / archive / commit / discard / merge` 与快照回滚 |
-| **`/safe`（受保护高敏空间）** | `/` 受控高敏子树 | 默认对普通进程及 Shell 拒绝访问（`CapDenied`）；须经 `caps grant-safe [ms]` 授予带单调时钟截止期的 `CAP_SAFE_ACCESS` 租约后方可访问，子进程仅继承剩余截止时间且绝不延期，支持 `caps revoke-safe` 即时吊销 |
-| **`/trash`（只读死工作区回收站）** | `trash/<name>` 归档分支只读视图 | 根 `ls /` 可见；与 `/shadow` 共用 `service-vfs` 统一只读分支处理器；受 `CAP_FS_READ` 管控（`/safe` 仍要求 `CAP_SAFE_ACCESS`，`/pkg` 私有子树屏蔽），所有写/建目录/删除操作一律返回 `EROFS`，且禁止直接 `lore checkout trash/...`；经 `lore trash restore` 恢复或 `lore trash purge` 持久清除 |
-| **`/shadow`（只读远端影子视图）** | `shadow/<name>` 远端同步分支只读视图 | 根 `ls /` 可见；由 `lore sync import-delta / pull-ws / pull-net` 或 `lore shadow mount` 发布并持久化于本卷，支持实时只读浏览与 `lore merge shadow/<name>` 合并，所有写操作返回 `EROFS` 且禁止直接 `lore checkout shadow/...`；经 `lore shadow drop <name>` 移除 |
-| **`/tmp`（纯瞬态草稿空间）** | `ramfs` 有界内存树 | 临时文件与中间草稿；不进入 `WorkspaceOverlay` 快照与同步，随 Workspace 销毁或 `service-vfs` 监督重生自然清零 |
-| **`/disk`（宿主交换盘）** | `fatfs` FAT32（`virtio-blk`） | 保存宿主交换文件、Shell 历史 `/disk/.history`、离线 `*.sosa` 归档、`*.delta` 增量包及可执行的 ELF、WASM 和脚本。以前发行留下的 `/disk/bin` 仍可作为普通目录访问。 |
+| **`/bin`（命令与动作视图）** | 共享只读命令镜像 + `ActionView` 动态投影 | 各 Workspace 从同一份镜像读取 52 个封存 4 KiB W^X PIE 系统命令，并叠加 `pkg action` 发布的动态动作（指向活跃包或零包装进程的类型化 RPC 描述符 `#!action rpc <iface>.<op>`）。 |
+| **`/app`（当前包只读根）** | `appfs`（按调用进程包实例上下文） | 对正在运行的包进程暴露自身只读 `/app/manifest` 与 `/app/payload`（内禀只读）；非包主体（如 Shell）下为空只读目录，写操作恒返 `EROFS`。 |
+| **`/deps`（直接依赖投影）** | `depsfs`（经 `CMD_QUERY_PKG_DEPS` 解析） | 仅向运行包暴露其清单显式声明的**直接依赖** `/deps/<alias>/{manifest[,payload]}`，严格隐藏传递依赖与同工作区无关活跃包（访问返回 `ENOENT`）。 |
+| **`/data`（常规持久工作空间）** | `/`（LoreFS + `WorkspaceOverlay`） | 受 `CAP_FS_READ` / `CAP_FS_WRITE`（及 `PathPrefix` 作用域）管控，支持增量草稿、`lore init / fork / handoff / sync / archive / commit / discard / merge` 与快照回滚。 |
+| **`/safe`（受保护高敏空间）** | `/` 受控高敏子树 | 默认拒绝访问（`CapDenied`）；须经 `caps grant-safe` 或 `caps grant-pkg-safe` 授予时限 `CAP_SAFE_ACCESS` 租约，包实例按 `(source, name)` 严格隔离。 |
+| **`/tmp`（纯瞬态草稿空间）** | `ramfs` 有界内存树 | 临时文件与包实例引用计数内存树；不进入 `WorkspaceOverlay` 快照与同步，随实例清空、Workspace 销毁或 `service-vfs` 监督重生自然清零。 |
+| **`/mnt`（显式外部卷挂载）** | `mntfs` -> `/mnt/disk`（`fatfs` FAT32） | `/mnt` 根只读列举外部卷 `disk/`；`/mnt/disk` 承载宿主交换文件、Shell 历史 `/mnt/disk/.history`、`*.sosa` 归档及测试脚本。受限包主体（`pkg_id != 0`）必须持有显式 `GrantScope::PathPrefix("/mnt...")` 授权方可访问。 |
+| **`/pkg` / `/trash` / `/shadow`** | 只读包目录与只读 Lore 分支视图 | `/pkg` 按 Realm 与包源分层暴露活跃包；`/trash` 与 `/shadow` 分别提供归档分支与远端增量同步影子分支的只读浏览（写操作恒返 `EROFS`）。 |
 
 通过 `/pkg` 启动的应用共用本 Workspace 的 `/data`，并看到按包身份划分的 `/safe/<包名>` 和 `/tmp/<包名>`。前者受包专属时限租约保护，后者在同名包的最后一个活动实例退出时回收。普通工具的同名路径有独立内容。[包的文件空间与授权](security-and-ipc.md#包的文件空间与授权)
 
@@ -76,11 +76,11 @@ flowchart BT
 |---|---|---|
 | A（`ws 0`） | `disk.img`，MMIO 槽 3 | `lore-a.img`，槽 4，初始 32 MiB（支持按需扩容至任意容量） |
 | B（`ws 1`） | `disk-b.img`，MMIO 槽 5 | `lore-b.img`，槽 6，初始 32 MiB（支持按需扩容至任意容量） |
-| 动态交互工作区（`ws 2+`） | 无（`/disk` 不可用） | 私有 RAMDISK 高 24 MiB（49,152 扇区，纯内存 Lore 卷，支持双区 GC） |
+| 动态交互工作区（`ws 2+`） | 无（`/mnt/disk` 不可用） | 私有 RAMDISK 高 24 MiB（49,152 扇区，纯内存 Lore 卷，支持双区 GC） |
 
-Lore 卷（`LOREseg1` v2，向后兼容 legacy v1 根扇区）按 512 字节扇区追加对象（`OBJECT = 1`）、分支记录（`BRANCH = 2`）、包修订选择（`PACKAGES = 3`）、分支删除墓碑（`BRANCH_DELETE = 4`）、路径同步分类标记（`SYNC_MARKER = 5`）与系统安全策略/自定义 CAP 模板（`POLICY = 6`）。扇区 `0` 与 `1` 交替保存带 BLAKE3 校验的 `RootHeader`（含单调递增 `generation`、当前活跃区边界 `[arena_start, arena_end)`、日志尾 `next_sector`、`arena_id (0|1)` 及记录链摘要 `tail_digest`），扇区 `2..total_sectors` 在双区容量满足 `>= 2 × MIN_ARENA_SECTORS` 时划分为平衡乒乓双区 `[2, mid)`（Arena 0）与 `[mid, total_sectors)`（Arena 1）。
+Lore 卷（`LOREseg1` v2）按 512 字节扇区追加对象（`OBJECT = 1`）、分支记录（`BRANCH = 2`）、包修订选择（`PACKAGES = 3`）、分支删除墓碑（`BRANCH_DELETE = 4`）、路径同步分类标记（`SYNC_MARKER = 5`）、系统安全策略/自定义 CAP 模板（`POLICY = 6`）与待生效下次启动蓝图（`BLUEPRINT = 7`，`SBP\x01`，`ADR-T8`）。扇区 `0` 与 `1` 交替保存带 BLAKE3 校验的 `RootHeader`（含单调递增 `generation`、当前活跃区边界 `[arena_start, arena_end)`、日志尾 `next_sector`、`arena_id (0|1)` 及记录链摘要 `tail_digest`），扇区 `2..total_sectors` 在双区容量满足 `>= 2 × MIN_ARENA_SECTORS` 时划分为平衡乒乓双区 `[2, mid)`（Arena 0）与 `[mid, total_sectors)`（Arena 1）。
 
-- **Mark-and-Sweep CAS 垃圾回收与崩溃安全双区压缩（`crates/lore-store/src/gc.rs` + `segment.rs`）**：遍历全部存活分支（`main`、活动分支、`trash/*`、`shadow/*`）的 `revision` / `fs_root` 及持久化包修订对象，将存活对象、最新分支、包选择、同步标记与 `SystemPolicy` 顺序写入与活跃区严格不相交的对端目标区，落盘完整后再原子提交递增代次的交替根扇区；压缩中途任意时刻断电 100% 恢复压缩前状态，根扇区提交后重挂载即无缝切换至新压缩区。支持用户显式调用 `lore gc`（经 `service-vfs::CMD_GC_COMPACT` → `service-store::CMD_GC_COMPACT`），亦支持活跃区写满时单次透明自动压缩重试。
+- **Mark-and-Sweep CAS 垃圾回收与崩溃安全双区压缩（`crates/lore-store/src/gc.rs` + `segment.rs`）**：遍历全部存活分支（`main`、活动分支、`trash/*`、`shadow/*`）的 `revision` / `fs_root` 及持久化包修订对象，将存活对象、最新分支、包选择、同步标记、`SystemPolicy` 与待生效 `NextBootBlueprint` 顺序写入与活跃区严格不相交的对端目标区，落盘完整后再原子提交递增代次的交替根扇区；压缩中途任意时刻断电 100% 恢复压缩前状态，根扇区提交后重挂载即无缝切换至新压缩区。支持用户显式调用 `lore gc`（经 `service-vfs::CMD_GC_COMPACT` → `service-store::CMD_GC_COMPACT`），亦支持活跃区写满时单次透明自动压缩重试。
 - **按需动态卷扩容（离线与在线）**：`virtio-blk::capacity_sectors()` 与 `service-blk` 实时查询 VirtIO-blk 配置空间容量（无 32 MiB 硬编码钳制），`service-store` 通过 `Repo::sync_volume_capacity()` 与 `Repo::volume_usage()`（`CMD_VOLUME_USAGE`）动态感知扩大的扇区数；离线扩容（如将 `lore-a.img` 从 32 MiB 扩大至 48 MiB 或更大）后首次挂载即自动吸收新增容量，`lore status` 与 `/bin/df` 实时显示更新后的卷容量，随后执行 `lore gc` 即可按新中点重新平衡双区且全程零丢数。[扇区后端](../../crates/lore-store/src/segment.rs)
 
-`run.sh test` 在临时目录创建四张新盘。第一台 4 核模拟器执行全量回归、F3/F4 流式管道与中断验收、F5 全 6 项受监督服务故障恢复验收与 `lore gc` 压缩后退出，脚本将 `lore-a.img` 从 32 MiB 扩容至 48 MiB 再启动第二台模拟器，校验 A、B 各自的活动分支、基线根、分支提交序号、包选择、`/trash`、`/shadow`、策略模板、`/disk/.history` 以及扩容后的 `49152 KiB` 容量与双区重平衡压缩零丢数；`test-udp-sync.sh` 则并发启动两台独立 4 核模拟器（UDP `18013 <-> 18014`）校验三轮跨机增量同步、零重复对象重传、`local-only` 排除与 `.lww` 合并落盘。
+`run.sh test` 在临时目录创建四张新盘。第一台 4 核模拟器执行全量回归、F3/F4 流式管道与中断验收、F5 全 6 项受监督服务故障恢复验收、`ADR-T1..T9` 全套架构验收与 `lore gc` 压缩后退出，脚本将 `lore-a.img` 从 32 MiB 扩容至 48 MiB 再启动第二台模拟器，校验 A、B 各自的活动分支、基线根、分支提交序号、包选择、`ADR-T8` 下次启动蓝图原子晋升与清空、`/trash`、`/shadow`、策略模板、`/mnt/disk/.history` 以及扩容后的 `49152 KiB` 容量与双区重平衡压缩零丢数；`test-udp-sync.sh` 则并发启动两台独立 4 核模拟器（UDP `18013 <-> 18014`）校验三轮跨机增量同步、零重复对象重传、`local-only` 排除与 `.lww` 合并落盘。

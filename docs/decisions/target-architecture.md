@@ -5,7 +5,7 @@
 ## ADR-T1：三层版本化环境变量与“环境零特权”铁律（源自 D116 / D103）
 
 - **背景与问题**：将环境变量仅存放在单个 Shell 进程的私有 `.bss` 内存中，会导致冷重启丢失、工作区 `snapshot` / `rollback` / `fork` 无法连同环境配置一起回滚，且会话临时实验变量与工作区持久基线混杂，还会把全量环境无差别暴露给所有子进程。反之，为其单独设立跨控制虚拟机的重型加密服务又违背了极简原则。
-- **核心决策**：
+- **核心决策（已落地）**：
   1. **三层环境架构（`Workspace Base → Session Overlay → Process RO Snapshot`）**：
      - **Workspace Base（工作区持久基线）**：作为工作区级受控元数据存储在本地 Lore 版本树（由 `service-vfs` / `service-store` 托管于普通文件视图不可直写的系统元数据槽，而非 `/data` 下可绕过校验随意篡改的裸文本文件），携带单调递增修订号（CAS 防静默覆盖），并**天然随工作区 `snapshot`、`rollback`、`lore fork` 与冷重启原子持久化与回滚**。
      - **Session Overlay（会话增量分支）**：交互 Shell 内的普通 `export KEY=VALUE` 与 `unset KEY`（含对基线键的遮蔽墓碑）仅修改当前会话层增量；只有通过显式的工作区环境提交指令（需写权限与 CAS 校验）才将变更写入 Workspace Base。
@@ -15,17 +15,17 @@
 
 ## ADR-T2：原生七根命名空间与三层数据所有权/同步隔离（源自 D74 / D76 / D79 / D133 / D137）
 
-- **核心决策**：
-  1. **拒绝 Unix FHS 全局杂糅目录树**：ScriptOS 原生根命名空间不设 `/usr`、`/etc`、`/var`、`/dev`、`/proc` 作为系统权威接口，统一收束为正交的七类视图：`/bin`（当前装配发布的命令视图）、`/app`（当前运行包自身的只读内容根）、`/deps`（当前包显式声明的直接依赖只读投影，传递依赖不可见）、`/data`（经授权的用户/工作区持久业务数据）、`/safe`（按 `(Workspace, Package)` 严格隔离的包私有版本化持久状态）、`/tmp`（激活期内存临时态）、`/mnt`（显式授权的外部卷挂载，不向所有包默认暴露裸 `/disk`）。
-  2. **存储 CoW 与三层生命周期对齐**：`/data` 与 `/safe` 共享底层 Lore CAS 写时复制（CoW）对象去重，工作区 `snapshot` / `rollback` / `fork` 原子绑定代码装配与 `/data`、`/safe` 状态，而 `/tmp` 在进程退出或回滚时清空且永不纳入快照。
-  3. **同步安全边界**：`/tmp` 永不同步；`/safe` 默认本地独占（仅显式声明时同步）；远端节点拉取的增量必须先落地带来源标记的只读隔离分支（`/shadow/<peer>`），经显式检视与合并后才进入工作区，**严禁远端同步字节直接成为可执行代码或包装配图输入**。
+- **核心决策（已落地）**：
+  1. **拒绝 Unix FHS 全局杂糅目录树与遗留裸 `/disk`**：ScriptOS 原生根命名空间彻底移除遗留 `/disk` 根挂载，不设 `/usr`、`/etc`、`/var`、`/dev`、`/proc` 作为系统权威接口，统一收束为正交的七类原生根视图：`/bin`（封存系统工具与 `ActionView` 动态发布的命令视图）、`/app`（`AppFs`：当前运行包实例自身的只读 `manifest` 与 `payload`，非包主体下为空只读目录）、`/deps`（`DepsFs`：经 `CMD_QUERY_PKG_DEPS` 仅投影当前运行包在所属 Realm 显式声明的**直接依赖** `/deps/<alias>/{manifest[,payload]}`，严格隐藏传递依赖与同工作区无关活跃包）、`/data`（经授权的用户/工作区持久业务数据）、`/safe`（按 `(Workspace, Package)` 严格隔离的包私有版本化持久状态）、`/tmp`（按包身份引用计数的激活期内存临时态）、`/mnt`（`MntMount`：显式外部卷挂载根，外部交换卷统一挂载于 `/mnt/disk`，对受限包主体 `pkg_id != 0` 强制经 `GrantTable::query_explicit_path` 要求显式 `GrantScope::PathPrefix("/mnt...")` 授权，拒绝无作用域 `base_caps` 与 `GrantScope::Any`）。
+  2. **存储 CoW 与三层生命周期对齐**：`/data` 与 `/safe` 共享底层 Lore CAS 写时复制（CoW）对象去重，工作区 `snapshot` / `rollback` / `fork` 原子绑定 `/pkg/@env` 与 `/data`、`/safe` 状态，而 `/tmp` 在进程退出或回滚时清空且永不纳入快照。
+  3. **同步安全边界**：`/tmp` 永不同步；`/safe` 默认本地独占；远端节点拉取的增量必须先落地带来源标记的只读隔离分支（`/shadow/<peer>`），经显式检视与合并后才进入工作区，**严禁远端同步字节直接成为可执行代码或包装配图输入**。
 
 ## ADR-T3：`Assembler` 命令视图（ActionView）与无包装二进制的直接类型化 RPC（源自 D66 / D71 / E2）
 
-- **核心决策**：
-  1. **启动编排与生命周期职责解耦**：`service-pm` 专注进程创建、死亡事实收集、服务监督与权限快照；包装配求解、多版本激活与 `/bin` 命令视图发布统一收归 `service-assembler`。
-  2. **四类命名空间彻底分离**：内容依赖别名（consumer-local `/deps/<alias>`）、服务接口标识（`InterfaceId`）、服务操作码（`OperationId`）与终端命令名（`/bin/<action>`）各自拥有独立类型空间，不再混用平面 4 字节标签；同一 Workspace 内不同包绑定同一依赖库的不同版本（多 Realm 并存）是一等基础能力。
-  3. **指令即类型化 RPC（无需多余包装 ELF）**：命令视图中的 Action 既可指向包的可执行入口（ELF/WASM），也可直接绑定已注册系统服务的类型化 `OpcodeSpec` 操作——用户在 Shell 中执行系统管理指令时可直接触发受 `CAP` 门控的轻量服务 RPC，无需为每个简单查询或开关都单独编译并拉起一个包装进程。
+- **核心决策（已落地）**：
+  1. **启动编排与生命周期职责解耦**：`service-pm` 专注进程创建、死亡事实收集、服务监督与权限快照；包装配求解、多版本激活与 `/bin` 动态命令视图（`CMD_PKG_ACTION = 0xB3` -> `CMD_ACTION_SET = 13` / `CMD_ACTION_QUERY = 14`）发布统一收归 `service-assembler` 与 `service-ipc-reg`。
+  2. **四类命名空间强类型彻底分离（`sos_services::action_view`）**：消费者局部内容依赖别名（`DepAlias` -> `/deps/<alias>`）、服务接口标识（`InterfaceId`）、服务操作码（`OperationId`）与终端动作名（`ActionName` -> `/bin/<action>`，`1..=16` 字节 ASCII `[a-z0-9_-]`，严禁遮蔽 52 个封存 `BIN_APPS`，包失活时自动剔除）各自拥有独立新类型空间，同一 Workspace 内多 Realm 并存是一等基础能力。
+  3. **指令即类型化 RPC（零包装 ELF 派生）**：`pkg action` 发布的 Action 既可指向活跃包入口（`ActionTarget::Package`），也可直接指向已注册系统服务的类型化 `OpcodeSpec`（`ActionTarget::TypedRpc`，含无参 `ARG_INLINE_VOID`）——Shell 解析到 `TypedRpc` 时直接在进程内发起受 `QueryScope::ServiceTag` + `spec.cap_mask` 门控的类型化调用（原生支持标准输出重定向与管道组合，**0 包装 ELF 进程派生**），同时在 `/bin/<action>` 投影 `#!action rpc <iface>.<op>` 只读描述符并由 `which` / `df` 实时呈现。
 
 ## ADR-T4：拒绝“万物皆文件”，转向代际端点句柄、三态 IPC 与受控零拷贝（源自 D80 / D82 / D83 / D87）
 
@@ -44,27 +44,27 @@
 ## ADR-T6：可重入多会话 Shell、解耦 Workspace 生命周期与独立整机 `shutdown`（源自 D49 / D99 / D105–D107）
 
 - **背景与问题**：早期实现将交互 Shell 硬编码绑定为单例 `SHELL_PID = 9` 与单块 `SHELL_W_VA_PM` / `EXEC_PID_CUR` 全局状态，导致在 Shell 中再次执行 `shell`、`shell -c` 或 `shell <script.sos>` 无法重入（或争抢同一前台槽位死锁），且顶层 Shell 一旦 `exit` 或异常崩溃便直接级联关闭整个 Workspace 乃至触发整机 `SBI SRST` 关机，把“普通终端会话进程”与“Workspace / 操作系统生命周期”错误捆绑在了一起。
-- **核心决策**：
+- **核心决策（已落地）**：
   1. **多槽位可重入 `ShellSession`（无固定 `SHELL_PID` 特权锁死）**：`service-pm` 以定长多槽位会话表（`ShellSession[0..MAX_SHELL_SESSIONS]`，每会话拥有独立 2 MiB 工作块、独立前台子进程跟踪、独立后台作业归属与管道暂存）替代 `SHELL_PID == 9` 单例假设。任意 `/bin/shell` 实例启动时通过 `CMD_SHELL_INIT` 动态领用独立会话槽位，原生支持嵌套交互子 Shell（`shell`）、单行求值（`shell -c "<cmd>" [args...]`）、脚本子进程执行（`shell <script.sos> [args...]`）以及子 Shell 标准输出参与管道与重定向（如 `shell -c "..." | wc -l`），各层拥有隔离的 `cwd`、`Session Overlay` 环境变量与别名表，并准确向上层传递 `$?` 退出码。
   2. **Workspace 生命周期与顶层 Shell 解耦（崩溃/退出自动自愈重拉）**：Workspace 的权威宿主是 `hivebase` + `sos-kernel` + 核心常驻服务群，而非某一个 Shell 进程。顶层交互 Shell 执行 `exit`（或 `Ctrl-D` EOF）以及意外崩溃退出时，仅回收该会话关联的孤儿作业与临时块，并由 `service-pm` 自动拉起全新干净的顶层交互会话（不重跑 `init.sos`，不丢失 `/data`、`/tmp`、`/pkg/@env` 与后台常驻服务状态）。
   3. **会话 `exit` 与整机 `shutdown` 严格分离**：`exit [code]` 永远只结束当前这一层 Shell 会话；整机有序落盘关机必须显式执行受内核映像标签校验的独立命令 `/bin/shutdown`（触发 `CMD_SYSTEM_SHUTDOWN` -> `net -> vfs -> asm -> store -> blk -> ipc-reg -> mm -> pm` 有序停机链 -> `SBI SRST`）。
 
 ## ADR-T7：4 KiB PIE 地址随机化与显式内存承诺（源自 D93–D95 / D115）
 
-- **核心决策**：
+- **核心决策（已落地）**：
   1. **发挥全栈 PIE 的按进程布局随机化价值**：全系统服务与命令均已构建为位置无关可执行文件（4 KiB W^X PIE）；`service-pm` 加载器（`sos-services::aslr::AslrRng`）为每个运行期独立 Sv39 地址空间在 `0x4400_0000..0x4FE0_0000`（`190 MiB`，预留 `512 KiB` 映像尾余量，共 `48,513` 个 4 KiB 对齐槽位与连续 64 KiB 桶防碰撞）内选择差异化虚拟装载基址并动态重定位 `R_RISCV_RELATIVE`，而离线预重定位引导根服务 `PM(1)` / `MM(2)` 保留 `0x4010_0000` 并标记 `EntropyQuality::FixedBoot`。在缺乏硬件真随机源（TRNG）时绝不阻塞系统启动，采用混合单调时钟抖动、工作区 ID 与进程代次的确定性 SplitMix64 流派生，并在启动日志（`dmesg`）与进程遥测（`ps maps`）中显式标记 `DegradedNoEntropy`。
   2. **虚拟预留与物理承诺（Commitment）分离**：在无磁盘交换分区的配置下严格禁止匿名可写内存无担保超售（Overcommit）；`service-mm` 维护每进程未物化承诺账本（`CMD_MM_COMMIT = 12`），在全工作区范围强制执行 `occupied_pages + reserved_pages <= capacity_pages` 不变量（覆盖 `CMD_MM_COMMIT`、`CMD_ALLOC`、`CMD_ALLOC_PAGE` 与在线缩容 `CMD_MM_SHRINK`）。每个运行期 PIE 进程准入前必须先预承诺 K2 弹性栈懒加载余量（`14 × 4 KiB = 56 KiB`），运行期栈缺页通过 `ALLOC_PAGE_CONSUME_COMMIT` 直接扣减该预承诺配额完成物化（总承诺量恒定），进程退出、中止或受监督服务重生时经 `CMD_RECLAIM` 自动清零回收，保证已承诺内存绝不会在写时因物理页耗尽突发随机崩溃。
 
 ## ADR-T8：每 VM 本地自治控制面与启动蓝图“下次生效”边界（源自 D132 / D134 / D135）
 
-- **核心决策**：
-  1. **每 SoS 实例本地自治**：当 `hivebase` 同时承载多个虚拟机级 Workspace（包括多个独立 SoS 实例或未来的 Linux Workspace）时，每个 SoS 内核拥有自己本地自治的 `service-pm`、`service-mm` 与存储视图，仅管理本内核对象；`hivebase` 统一调度物理帧、G 阶段页表与跨工作区受控通道，绝不把本地内存分配或进程管理变成跨 VM 远程 RPC。
-  2. **声明式启动蓝图“下次启动生效”**：系统基础服务与上层工作区加载流程支持配置替换，但整套启动蓝图的切换固定在**下一次冷启动/工作区重启（Next Boot）**时干净生效，不在运行期强行实施高风险的系统核心服务在线状态热迁移。
+- **核心决策（已落地）**：
+  1. **每 SoS 实例本地自治**：当 `hivebase` 同时承载多个虚拟机级 Workspace（`ws 0`、`ws 1` 及动态 `ws 2..7`）时，每个 SoS 内核拥有自己本地自治的 `service-pm(1)`、`service-mm(2)`、`service-ipc-reg(3)`、`service-store(4)`、`service-blk(5)`、`service-vfs(6)`、`service-assembler(7)` 与 `service-net(8)` 控制面，仅管理本内核对象与本卷状态；`hivebase` 统一调度物理帧、G 阶段页表与跨工作区受控通道，绝不把本地内存分配、策略或包管理变成跨 VM 远程 RPC。
+  2. **声明式启动蓝图“下次启动生效”（`Running` vs `PendingNextBoot`）**：用户通过 `ws blueprint [status | stage [--graph <path>] [--exp <on|off>] [--max-safe-ttl <ms>] [--user-caps <mask>] | clear]`（`CMD_BLUEPRINT = 0x20`）暂存下一启动周期策略与声明式装配图。暂存期经 `SystemGate` 边界校验及 `IP_PID::CMD_VALIDATE_GRAPH(16)` 零副作用干跑校验后持久化至本地 Lore 卷 `RecordKind::Blueprint = 7`（`SBP\x01`，双区 `gc_and_compact` 全程保留），**绝不篡改当前运行态 `SystemPolicy`、实验性 RPC 开关或活跃包图**；仅在下一次冷启动或 `ws restart` 的 `service-pm` 早期引导阶段（VFS/Assembler 启动前）经 `apply_staged_boot_blueprint()` 原子晋升并清空待生效槽位。
 
 ## ADR-T9：FDT 单一硬件拓扑源、四级用户态中断投递与动态设备能力授权（源自 D80 / D121 / 设备与驱动正交化）
 
 - **背景与问题**：此前硬件发现仅从 FDT 读取了 `/memory` 容量，VirtIO 块设备与网卡的物理基址、槽位归属均靠编译期硬编码常量，且外设完成通知依赖轮询或退化自旋等待，既没有打通从硬件 PLIC 到用户态驱动的真实外部中断链路，也缺乏符合 ScriptOS 哲学的运行时硬件拓扑检视工具。
-- **核心决策**：
+- **核心决策（已落地）**：
   1. **HS 启动期一次性 FDT 全量拓扑发现**：`hivebase` 在 HS 引导期解析设备树（FDT）并冻结权威硬件拓扑表——涵盖物理内存区间、在线 CPU 核心数、`timebase-frequency`、PLIC 控制器、UART 以及全部在线 `virtio,mmio` 外设节点的 MMIO 基址/长度、中断号（IRQ）与实测设备类型（`blk` / `net`），按确定性物理基址顺序切分归属至对应 Workspace，并通过受控超调用 `WS_OP_DEV_INFO` 向 Guest 内核及监督服务暴露只读拓扑快照。
   2. **四级无内核驱动的纯机制外部中断链路（`HS PLIC -> HVIP.VSEIP -> VS SYSCALL_IRQ -> VU Driver`）**：`sos-kernel` 绝不内嵌任何具体块设备或网卡驱动，仅提供最小中断转发机制：
      - `hivebase` 在 PLIC 使能已发现外设 IRQ；收到 HS 外部中断后在 PLIC `claim` 并**立即屏蔽该电平触发 IRQ 源**（防止 VirtIO Legacy MMIO 电平中断在用户态驱动写 `INTERRUPT_ACK` 前引发中断风暴），累加硬件 IRQ 计数、置位目标 Workspace 待决位图并通过 `hvip.VSEIP`（或跨核 IPI 唤醒）注入 VS 层；

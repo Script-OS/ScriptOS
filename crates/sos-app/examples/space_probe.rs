@@ -16,7 +16,7 @@ fn number(n: u32) {
 fn probe() -> u32 {
     let Some(path) = arg(0) else { return 1 };
     let value = arg(1);
-    let mut buf = [0; 32];
+    let mut buf = [0; 128];
     let (operation, result) = match value {
         Some(b"--list") => (&b"list "[..], fs::list(path, &mut buf)),
         Some(value) => (

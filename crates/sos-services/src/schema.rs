@@ -55,6 +55,8 @@ pub const ARG_SCHEMA_OP: u8 = 5;
 pub const ARG_INLINE_U32: u8 = 6;
 /// 一个右侧补空格的四字节标签，编码至 payload[4..8]。
 pub const ARG_INLINE_TAG: u8 = 7;
+/// 无参数内联文本可调用指令（严格拒绝多余命令行参数，返回标准 `[4..8]=err, [8..24]=2×u64`）。
+pub const ARG_INLINE_VOID: u8 = 8;
 
 /// 指令回复类型标签。
 pub const RET_STATUS: u8 = 0;
@@ -177,7 +179,7 @@ impl OpcodeSpec {
 
     pub fn arg_label(&self) -> &'static str {
         match self.base_arg_kind() {
-            ARG_NONE => "void",
+            ARG_NONE | ARG_INLINE_VOID => "void",
             ARG_SCALAR => "u64",
             ARG_BLOCK_REF => "blk",
             ARG_PAGE_SPEC => "page",
@@ -200,8 +202,10 @@ impl OpcodeSpec {
     }
 
     pub fn text_callable(&self) -> bool {
-        matches!(self.base_arg_kind(), ARG_INLINE_U32 | ARG_INLINE_TAG)
-            && self.base_ret_kind() == RET_U64_PAIR
+        matches!(
+            self.base_arg_kind(),
+            ARG_INLINE_VOID | ARG_INLINE_U32 | ARG_INLINE_TAG
+        ) && self.base_ret_kind() == RET_U64_PAIR
             && self.ipc_mode() == IpcMode::Invoke
     }
 }
@@ -222,6 +226,12 @@ pub fn text_request(spec: &OpcodeSpec, args: &[u8], payload: &mut [u8; 32]) -> R
         return Err(Error::NotFound);
     }
     let arg = match spec.base_arg_kind() {
+        ARG_INLINE_VOID => {
+            if args.iter().any(|b| !b.is_ascii_whitespace()) {
+                return Err(Error::InvalidArg);
+            }
+            [0; 4]
+        }
         ARG_INLINE_U32 => core::str::from_utf8(args)
             .ok()
             .and_then(|s| s.parse::<u32>().ok())
@@ -406,6 +416,7 @@ pub const MM_OPS: &[OpcodeSpec] = &[
     OpcodeSpec::new(mm_protocol::CMD_RECLAIM, ARG_SCALAR, RET_U64_PAIR, 0, *b"rclm"),
     OpcodeSpec::new(mm_protocol::CMD_MEM_INFO, ARG_NONE, RET_U64_PAIR, 0, *b"info"),
     OpcodeSpec::new(mm_protocol::CMD_MM_COMMIT, ARG_SCALAR, RET_U64_PAIR, 0, *b"comm"),
+    OpcodeSpec::new(mm_protocol::CMD_MM_STATS, ARG_INLINE_VOID, RET_U64_PAIR, 0, *b"stat"),
 ];
 
 pub const STORE_OPS: &[OpcodeSpec] = &[
@@ -440,7 +451,7 @@ pub const NET_OPS: &[OpcodeSpec] = &[
         .with_mode(IpcMode::Send),
     OpcodeSpec::new(net_protocol::CMD_RECV, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"recv")
         .with_mode(IpcMode::Stream),
-    OpcodeSpec::new(net_protocol::CMD_METRICS, ARG_NONE, RET_U64_PAIR, CAP_IPC_USE as u8, *b"metr"),
+    OpcodeSpec::new(net_protocol::CMD_METRICS, ARG_INLINE_VOID, RET_U64_PAIR, CAP_IPC_USE as u8, *b"metr"),
     OpcodeSpec::new(net_protocol::CMD_SWITCH, ARG_SCALAR, RET_STATUS, CAP_IPC_USE as u8, *b"swch"),
     OpcodeSpec::new(net_protocol::CMD_IFCONFIG, ARG_INLINE_U32, RET_U64_PAIR, CAP_IPC_USE as u8, *b"ifcf"),
     OpcodeSpec::new(net_protocol::CMD_PING, ARG_SCALAR, RET_U64_PAIR, CAP_IPC_USE as u8, *b"ping"),
@@ -615,6 +626,11 @@ mod tests {
             assert_eq!(text_request(lookup, invalid, &mut buf), Err(Error::InvalidArg));
         }
         assert_eq!(text_request(&MM_OPS[0], b"0", &mut buf), Err(Error::NotFound));
+        let mm_stat = MM_OPS.iter().find(|s| s.mnem == *b"stat").unwrap();
+        assert!(mm_stat.text_callable());
+        text_request(mm_stat, b"", &mut buf).unwrap();
+        assert_eq!(buf[0], mm_protocol::CMD_MM_STATS);
+        assert_eq!(text_request(mm_stat, b"1", &mut buf), Err(Error::InvalidArg));
         let custom = OpcodeSpec::new(42, ARG_INLINE_U32, RET_U64_PAIR, 0, *b"ping");
         text_request(&custom, b"7", &mut buf).unwrap();
         assert_eq!((buf[0], buf[4]), (42, 7));

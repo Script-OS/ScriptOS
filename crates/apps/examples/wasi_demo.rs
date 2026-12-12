@@ -2,7 +2,7 @@
 //!
 //! 零 `sos-app` / `env.*` 导入：仅依赖标准 `wasi_snapshot_preview1` 接口与 `_start` 入口，
 //! 由 `crates/boot/run.sh` 使用 `wasm32v1-none` 编译并同时：
-//! 1. 放入 `/disk/wasi_demo.wasm` 供双轨透明执行与安全沙盒验收；
+//! 1. 放入 `/mnt/disk/wasi_demo.wasm` 供双轨透明执行与安全沙盒验收；
 //! 2. 作为可选第三方兼容包（`community/wasi-demo 1.0`）登记于 `packages.manifest`（默认不激活）。
 
 #![cfg_attr(target_arch = "wasm32", no_std)]

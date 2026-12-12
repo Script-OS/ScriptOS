@@ -38,10 +38,13 @@ pub enum RecordKind {
     BranchDelete = 4,
     SyncMarker = 5,
     Policy = 6,
+    Blueprint = 7,
 }
 
 /// Numeric discriminant for `RecordKind::Policy` in `LOREseg1` append-log records.
 pub const RECORD_POLICY: u8 = RecordKind::Policy as u8;
+/// Numeric discriminant for `RecordKind::Blueprint` in `LOREseg1` append-log records (`ADR-T8`).
+pub const RECORD_BLUEPRINT: u8 = RecordKind::Blueprint as u8;
 
 /// Minimum sectors per arena required to enable dual-arena ping-pong compaction.
 pub const MIN_ARENA_SECTORS: u64 = 16;
@@ -55,6 +58,7 @@ const PACKAGES: u32 = RecordKind::Packages as u32;
 const BRANCH_DELETE: u32 = RecordKind::BranchDelete as u32;
 const SYNC_MARKER: u32 = RecordKind::SyncMarker as u32;
 const POLICY: u32 = RecordKind::Policy as u32;
+const BLUEPRINT: u32 = RecordKind::Blueprint as u32;
 // kind + length + object/revision address + record digest; small records fit one sector.
 const HEADER: usize = 72;
 const INVALID: BackendError = BackendError::new("invalid Lore segment");
@@ -102,6 +106,7 @@ pub struct SegmentBackend<I> {
     objects: Vec<(Hash, u64)>,
     packages: Option<Vec<Hash>>,
     policy: Option<Vec<u8>>,
+    blueprint: Option<Vec<u8>>,
     stats: BackendStats,
     gets: Cell<u64>,
 }
@@ -367,6 +372,7 @@ impl<I: SectorIo> Repo<SegmentBackend<I>> {
             objects: Vec::new(),
             packages: None,
             policy: None,
+            blueprint: None,
             stats: BackendStats::default(),
             gets: Cell::new(0),
         });
@@ -442,6 +448,18 @@ impl<I: SectorIo> Repo<SegmentBackend<I>> {
                         return Err(INVALID);
                     }
                     repo.backend.policy = Some(data);
+                }
+                BLUEPRINT => {
+                    repo.backend.read_payload(lba, &sector, Some(&mut data))?;
+                    if data.is_empty() {
+                        repo.recover_clear_blueprint();
+                        repo.backend.blueprint = None;
+                    } else {
+                        if !repo.recover_blueprint(&data) {
+                            return Err(INVALID);
+                        }
+                        repo.backend.blueprint = Some(data);
+                    }
                 }
                 _ => return Err(INVALID),
             }
@@ -741,6 +759,17 @@ impl<I: SectorIo> SegmentBackend<I> {
             cursor = next_cursor;
         }
 
+        // 5b. Write latest staged Next-Boot Blueprint bytes (`ADR-T8`), if staged.
+        if let Some(bp_bytes) = snapshot.blueprint.or(self.blueprint.as_deref()) {
+            if bp_bytes.is_empty() {
+                return Err(INVALID);
+            }
+            let (next_cursor, rec_digest) =
+                write_record_sectors(&self.io, cursor, new_end, BLUEPRINT, Hash::ZERO, bp_bytes)?;
+            new_tail = chain_tail_digest(&new_tail, &rec_digest);
+            cursor = next_cursor;
+        }
+
         // 6. Atomically commit the alternate root sector with `generation + 1`.
         let new_root = RootHeader {
             generation: next_gen,
@@ -866,6 +895,25 @@ impl<I: SectorIo> StoreBackend for SegmentBackend<I> {
     }
     fn persisted_policy(&self) -> Option<&[u8]> {
         self.policy.as_deref()
+    }
+    fn put_blueprint(&mut self, encoded: &[u8]) -> Result<(), BackendError> {
+        if encoded.is_empty() {
+            if self.blueprint.is_none() {
+                return Ok(());
+            }
+            self.append(BLUEPRINT, Hash::ZERO, &[])?;
+            self.blueprint = None;
+            return Ok(());
+        }
+        if self.blueprint.as_deref() == Some(encoded) {
+            return Ok(());
+        }
+        self.append(BLUEPRINT, Hash::ZERO, encoded)?;
+        self.blueprint = Some(encoded.to_vec());
+        Ok(())
+    }
+    fn persisted_blueprint(&self) -> Option<&[u8]> {
+        self.blueprint.as_deref()
     }
     fn persisted_package_revisions(&self) -> Option<&[Hash]> {
         self.packages.as_deref()

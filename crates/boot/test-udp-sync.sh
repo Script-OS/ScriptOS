@@ -12,7 +12,7 @@
 #      - 实例 B `/shadow/peer-a` 逐字节还原同步文件、严格排除 `local-only` 路径、严格只读 (`EROFS`)；
 #   3. 第二轮无变更重拉：`objects=0, new=0`，零重复对象重传；
 #   4. 第三轮单文件增量提交后重拉：仅增量传输新增对象 (`new > 0, dedup > 0`)，并在实例 B `lore merge shadow/peer-a` 落盘；
-#   5. 两个 4 核 QEMU 实例均经 `exit` 干净有序关机，日志 0 PANIC。
+#   5. 两个 4 核 QEMU 实例均经 `shutdown` 干净有序关机，日志 0 PANIC。
 
 set -eu
 cd "$(dirname "$0")"
@@ -141,7 +141,7 @@ def write_line(fifo, line):
 def run_cmd(fifo, log_path, label, cmd, timeout=12.0):
     off = os.path.getsize(log_path) if os.path.exists(log_path) else 0
     write_line(fifo, cmd)
-    if cmd == "exit":
+    if cmd in ("shutdown", "shutdown now"):
         return ""
     _, out = wait_prompt(log_path, off, timeout, f"{label}:{cmd}")
     time.sleep(0.08)
@@ -235,8 +235,8 @@ assert "incremental-second-commit" in run_cmd(fb, log_b_path, "VM-B", "cat /data
 # 6. Check netstat on both VMs and shut down cleanly
 assert "netstat -> throughput " in run_cmd(fa, log_a_path, "VM-A", "netstat")
 assert "netstat -> throughput " in run_cmd(fb, log_b_path, "VM-B", "netstat")
-run_cmd(fa, log_a_path, "VM-A", "exit")
-run_cmd(fb, log_b_path, "VM-B", "exit")
+run_cmd(fa, log_a_path, "VM-A", "shutdown")
+run_cmd(fb, log_b_path, "VM-B", "shutdown")
 fa.close()
 fb.close()
 print(

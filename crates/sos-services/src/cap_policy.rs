@@ -997,6 +997,178 @@ pub fn decode_policy_wire(
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// ADR-T8 声明式“下次启动生效”蓝图零堆分配线协议编解码（严格对齐 `lore_store::blueprint_store` `SBP\x01`）
+// ---------------------------------------------------------------------------
+
+pub const BLUEPRINT_MAGIC: [u8; 4] = *b"SBP\x01";
+pub const BLUEPRINT_HEADER_LEN: usize = 20;
+pub const MAX_BLUEPRINT_PKGS: usize = 4;
+pub const BLUEPRINT_WIRE_MAX: usize = BLUEPRINT_HEADER_LEN + MAX_BLUEPRINT_PKGS * 32;
+
+pub const BP_FLAG_HAS_PACKAGES: u8 = 1 << 0;
+pub const BP_FLAG_HAS_EXP: u8 = 1 << 1;
+pub const BP_FLAG_HAS_MAX_TTL: u8 = 1 << 2;
+pub const BP_FLAG_HAS_USER_CAPS: u8 = 1 << 3;
+pub const BP_ALL_FLAGS: u8 =
+    BP_FLAG_HAS_PACKAGES | BP_FLAG_HAS_EXP | BP_FLAG_HAS_MAX_TTL | BP_FLAG_HAS_USER_CAPS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlueprintWire {
+    pub revision: u32,
+    pub flags: u8,
+    pub allow_experimental: bool,
+    pub max_safe_ttl_ms: u32,
+    pub user_caps: u32,
+    pub pkg_count: u8,
+    pub pkg_revisions: [[u8; 32]; MAX_BLUEPRINT_PKGS],
+}
+
+impl BlueprintWire {
+    pub const EMPTY: Self = Self {
+        revision: 0,
+        flags: 0,
+        allow_experimental: false,
+        max_safe_ttl_ms: 0,
+        user_caps: 0,
+        pkg_count: 0,
+        pkg_revisions: [[0; 32]; MAX_BLUEPRINT_PKGS],
+    };
+}
+
+pub fn encode_blueprint_wire(bp: &BlueprintWire, out: &mut [u8]) -> Result<usize, Error> {
+    if bp.revision == 0 || bp.flags == 0 || (bp.flags & !BP_ALL_FLAGS) != 0 {
+        return Err(Error::InvalidArg);
+    }
+    let pkg_count = if (bp.flags & BP_FLAG_HAS_PACKAGES) != 0 {
+        let c = bp.pkg_count as usize;
+        if c > MAX_BLUEPRINT_PKGS {
+            return Err(Error::InvalidArg);
+        }
+        c
+    } else {
+        if bp.pkg_count != 0 {
+            return Err(Error::InvalidArg);
+        }
+        0
+    };
+    if (bp.flags & BP_FLAG_HAS_MAX_TTL) != 0
+        && !(MIN_SAFE_TTL_MS..=MAX_SAFE_TTL_CEILING_MS).contains(&bp.max_safe_ttl_ms)
+    {
+        return Err(Error::InvalidArg);
+    }
+    if (bp.flags & BP_FLAG_HAS_USER_CAPS) != 0 && (bp.user_caps & !PERMANENT_USER_CAP_MASK) != 0 {
+        return Err(Error::InvalidArg);
+    }
+    let total = BLUEPRINT_HEADER_LEN + pkg_count * 32;
+    if out.len() < total {
+        return Err(Error::NoSpace);
+    }
+    let mut sorted = [[0u8; 32]; MAX_BLUEPRINT_PKGS];
+    sorted[..pkg_count].copy_from_slice(&bp.pkg_revisions[..pkg_count]);
+    for i in 1..pkg_count {
+        let mut j = i;
+        while j > 0 && sorted[j - 1] > sorted[j] {
+            sorted.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    for i in 1..pkg_count {
+        if sorted[i - 1] == sorted[i] {
+            return Err(Error::InvalidArg);
+        }
+    }
+    let exp_u8 = if (bp.flags & BP_FLAG_HAS_EXP) != 0 {
+        u8::from(bp.allow_experimental)
+    } else {
+        0
+    };
+    let ttl = if (bp.flags & BP_FLAG_HAS_MAX_TTL) != 0 {
+        bp.max_safe_ttl_ms
+    } else {
+        0
+    };
+    let ucaps = if (bp.flags & BP_FLAG_HAS_USER_CAPS) != 0 {
+        bp.user_caps
+    } else {
+        0
+    };
+    out[..4].copy_from_slice(&BLUEPRINT_MAGIC);
+    out[4] = bp.flags;
+    out[5] = exp_u8;
+    out[6] = pkg_count as u8;
+    out[7] = 0;
+    out[8..12].copy_from_slice(&bp.revision.to_le_bytes());
+    out[12..16].copy_from_slice(&ttl.to_le_bytes());
+    out[16..20].copy_from_slice(&ucaps.to_le_bytes());
+    for (i, rev) in sorted.iter().take(pkg_count).enumerate() {
+        let off = BLUEPRINT_HEADER_LEN + i * 32;
+        out[off..off + 32].copy_from_slice(rev);
+    }
+    Ok(total)
+}
+
+pub fn decode_blueprint_wire(bytes: &[u8]) -> Result<BlueprintWire, Error> {
+    if bytes.len() < BLUEPRINT_HEADER_LEN || bytes[..4] != BLUEPRINT_MAGIC {
+        return Err(Error::InvalidArg);
+    }
+    let flags = bytes[4];
+    if flags == 0 || (flags & !BP_ALL_FLAGS) != 0 {
+        return Err(Error::InvalidArg);
+    }
+    let exp_raw = bytes[5];
+    if exp_raw > 1 || ((flags & BP_FLAG_HAS_EXP) == 0 && exp_raw != 0) {
+        return Err(Error::InvalidArg);
+    }
+    let pkg_count = bytes[6] as usize;
+    if pkg_count > MAX_BLUEPRINT_PKGS || ((flags & BP_FLAG_HAS_PACKAGES) == 0 && pkg_count != 0) {
+        return Err(Error::InvalidArg);
+    }
+    if bytes[7] != 0 {
+        return Err(Error::InvalidArg);
+    }
+    let revision = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    if revision == 0 {
+        return Err(Error::InvalidArg);
+    }
+    let max_safe_ttl_ms = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]);
+    if (flags & BP_FLAG_HAS_MAX_TTL) != 0 {
+        if !(MIN_SAFE_TTL_MS..=MAX_SAFE_TTL_CEILING_MS).contains(&max_safe_ttl_ms) {
+            return Err(Error::InvalidArg);
+        }
+    } else if max_safe_ttl_ms != 0 {
+        return Err(Error::InvalidArg);
+    }
+    let user_caps = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    if (flags & BP_FLAG_HAS_USER_CAPS) != 0 {
+        if (user_caps & !PERMANENT_USER_CAP_MASK) != 0 {
+            return Err(Error::InvalidArg);
+        }
+    } else if user_caps != 0 {
+        return Err(Error::InvalidArg);
+    }
+    if bytes.len() != BLUEPRINT_HEADER_LEN + pkg_count * 32 {
+        return Err(Error::InvalidArg);
+    }
+    let mut pkg_revisions = [[0u8; 32]; MAX_BLUEPRINT_PKGS];
+    for i in 0..pkg_count {
+        let off = BLUEPRINT_HEADER_LEN + i * 32;
+        pkg_revisions[i].copy_from_slice(&bytes[off..off + 32]);
+        if i > 0 && pkg_revisions[i - 1] >= pkg_revisions[i] {
+            return Err(Error::InvalidArg);
+        }
+    }
+    Ok(BlueprintWire {
+        revision,
+        flags,
+        allow_experimental: exp_raw == 1,
+        max_safe_ttl_ms,
+        user_caps,
+        pkg_count: pkg_count as u8,
+        pkg_revisions,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1621,5 +1793,44 @@ caps = store_read, ipc_use, fs_read, fs_write, safe_access
         valid[2] = 0;
         valid.push(0xAA);
         assert_rejected(&valid, Error::InvalidArg as u32);
+    }
+
+    #[test]
+    fn blueprint_wire_matches_lore_store_blueprint_codec_byte_for_byte() {
+        extern crate alloc;
+        use lore_store::{
+            decode_blueprint as lore_dec, encode_blueprint as lore_enc, Hash, NextBootBlueprint,
+        };
+
+        let mut bp = BlueprintWire::EMPTY;
+        bp.revision = 5;
+        bp.flags = BP_ALL_FLAGS;
+        bp.allow_experimental = true;
+        bp.max_safe_ttl_ms = 42_000;
+        bp.user_caps = CAP_STORE_READ | CAP_IPC_USE | CAP_FS_READ;
+        bp.pkg_count = 2;
+        bp.pkg_revisions[0] = [0x99; 32];
+        bp.pkg_revisions[1] = [0x11; 32];
+
+        let mut wire = [0u8; BLUEPRINT_WIRE_MAX];
+        let n = encode_blueprint_wire(&bp, &mut wire).unwrap();
+        let lore_bp = lore_dec(&wire[..n]).unwrap();
+        assert_eq!(
+            lore_bp,
+            NextBootBlueprint {
+                revision: 5,
+                packages: Some(alloc::vec![Hash::from([0x11; 32]), Hash::from([0x99; 32])]),
+                allow_experimental: Some(true),
+                max_safe_ttl_ms: Some(42_000),
+                user_caps: Some(CAP_STORE_READ | CAP_IPC_USE | CAP_FS_READ),
+            }
+        );
+        let re = lore_enc(&lore_bp).unwrap();
+        assert_eq!(&wire[..n], re.as_slice());
+        let round = decode_blueprint_wire(&re).unwrap();
+        assert_eq!(round.revision, 5);
+        assert_eq!(round.pkg_count, 2);
+        assert_eq!(round.pkg_revisions[0], [0x11; 32]);
+        assert_eq!(round.pkg_revisions[1], [0x99; 32]);
     }
 }

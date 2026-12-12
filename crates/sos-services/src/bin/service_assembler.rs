@@ -1,10 +1,10 @@
-//! `service-assembler` —— Cordis 风格包装配器与包启动服务（固定 PID 7）。
+//! `service-assembler` —— Cordis 风格包装配器、`/bin` 命令视图编排与包启动服务（固定 PID 7）。
 //!
 //! 职责：
 //! - 启动准备阶段将缓存中的 `hello` 和故障演示包 `crash` 提交进 `service-store`，
 //!   随后立即归还临时数据区块并通知 `service-pm`（`MAGIC_PREP_READY`）；
-//! - 运行期响应 `CMD_LAUNCH`：从 `service-store` 检出目标包内容到共享区块并调用微内核 `process_create`；
-//! - 验证共享候选清单并处理 Shell 的列举与提交请求。图、提供键与订阅由 REG 在一次消息中发布。
+//! - 运行期响应 `CMD_LAUNCH`：从 `service-store` 检出目标包内容到共享区块；
+//! - 验证共享候选清单并处理用户会话的列举、多版本图应用、导出与 `ADR-T3` `ActionView` 命令视图发布（`CMD_PKG_ACTION`）。
 
 #![no_std]
 #![no_main]
@@ -13,32 +13,40 @@ use core::cell::UnsafeCell;
 use core::panic::PanicInfo;
 
 use shared::{Error, Message};
-use sos_services::asm_protocol::{
-    CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, CMD_PKG_APPLY, CMD_PKG_EXPORT,
-    CMD_PKG_LIST, MAX_ENTRIES, REALM_DEFAULT,
+use sos_services::action_view::{
+    decode_action_mutation, decode_action_query_reply, encode_action_mutation,
+    encode_action_query_by_index, ActionMutation, ActionName, ActionTarget, ACTION_NAME_MAX,
+    ACTION_OP_BIND_PKG, ACTION_OP_LIST, MAX_ACTIONS,
 };
+use sos_services::asm_protocol::{
+    CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, CMD_PKG_ACTION, CMD_PKG_APPLY,
+    CMD_PKG_EXPORT, CMD_PKG_LIST, MAX_ENTRIES, REALM_DEFAULT,
+};
+use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CMD_CAP_QUERY_SCOPED};
 use sos_services::console::{klog, putdec, putstr};
+use sos_services::grant::{decode_scoped_query_reply, encode_scoped_query_req, QueryScope};
 use sos_services::mm_protocol::{CMD_ALLOC, CMD_FREE, CMD_MAP, PERM_R, PERM_RW};
 use sos_services::package_image::{boot_catalog, ActiveSelection, Carrier, Catalog};
 use sos_services::pm_protocol::{
     CMD_INJECT_FAULT, IP_PID, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MM_PID, PM_PID,
 };
+use sos_services::protocol::CMD_EXIT_REQUEST;
+use sos_services::reg_protocol::{CMD_ACTION_QUERY, CMD_ACTION_SET};
+use sos_services::shell_protocol::{
+    APP_VA_ASM, CMD_LAUNCH, CRASH_LEN, HELLO_CACHE_VA, HELLO_LEN, WHICH_CRASH, WHICH_HELLO,
+};
+use sos_services::store_protocol::{
+    ASM_PID, CMD_CHECKOUT, CMD_LOAD_PACKAGES, CMD_PUT_DETACHED, CMD_SHUTDOWN, ERR_SUCCESS,
+    MAGIC_GO_F1, MAGIC_PREP_READY, ST_PID,
+};
+use sos_services::syscall;
+use sos_services::vfs_protocol::{DATA_OFF, FS_CONTENT_MAX};
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 #[export_name = "_start"]
 pub extern "C" fn __service_entry() -> ! {
     rust_main()
 }
-use sos_services::protocol::CMD_EXIT_REQUEST;
-use sos_services::shell_protocol::{
-    APP_VA_ASM, CMD_LAUNCH, CRASH_LEN, HELLO_CACHE_VA, HELLO_LEN, SHELL_PID, WHICH_CRASH, WHICH_HELLO,
-};
-use sos_services::store_protocol::{
-    ASM_PID, CMD_CHECKOUT, CMD_LOAD_PACKAGES, CMD_PUT_DETACHED, CMD_SHUTDOWN, ERR_SUCCESS, MAGIC_GO_F1, MAGIC_PREP_READY,
-    ST_PID,
-};
-use sos_services::syscall;
-use sos_services::vfs_protocol::{DATA_OFF, FS_CONTENT_MAX};
 
 const BLOCK_VA: usize = 0x5000_0000;
 
@@ -66,7 +74,9 @@ pub extern "C" fn rust_main() -> ! {
         }
     }
 
-    let mut inbox = Inbox { pending: [None; 2] };
+    let mut inbox = Inbox {
+        pending: [None; 8],
+    };
     let scratch_hpa = mm_alloc(&mut inbox);
     boot_prep_packages(scratch_hpa, &mut inbox);
     mm_free(scratch_hpa, &mut inbox);
@@ -78,7 +88,7 @@ pub extern "C" fn rust_main() -> ! {
     } else {
         klog("[service-assembler] invalid preinstalled package catalog\n");
     }
-    klog("[service-assembler] ready (cordis package graph)\n");
+    klog("[service-assembler] ready (cordis package graph + action view)\n");
 
     let ack = unsafe { &mut *SEND.0.get() };
     *ack = Message::new();
@@ -100,14 +110,16 @@ pub extern "C" fn rust_main() -> ! {
             }
         }
         if matches!(cmd, CMD_PKG_LIST | CMD_PKG_APPLY | CMD_PKG_EXPORT) {
-            let result = if msg.sender as usize != SHELL_PID {
-                Err(Error::CapDenied)
-            } else {
-                catalog
-                    .as_ref()
-                    .ok_or(Error::InvalidArg)
-                    .and_then(|c| manage_packages(c, &msg, &mut inbox))
-            };
+            let need_write = cmd == CMD_PKG_APPLY;
+            let result = authorize_user_session(msg.sender as usize, need_write, &mut inbox)
+                .and_then(|()| catalog.as_ref().ok_or(Error::InvalidArg))
+                .and_then(|c| manage_packages(c, &msg, &mut inbox));
+            respond(msg.sender as usize, cmd, result);
+        } else if cmd == CMD_PKG_ACTION {
+            let need_write = msg.payload[1] != ACTION_OP_LIST;
+            let result = authorize_user_session(msg.sender as usize, need_write, &mut inbox)
+                .and_then(|()| catalog.as_ref().ok_or(Error::InvalidArg))
+                .and_then(|c| manage_actions(c, &msg, &mut inbox));
             respond(msg.sender as usize, cmd, result);
         } else if cmd == CMD_LAUNCH {
             handle_launch(&msg, &mut inbox);
@@ -115,6 +127,159 @@ pub extern "C" fn rust_main() -> ! {
             shutdown_flow(&mut inbox);
         }
     }
+}
+
+fn authorize_user_session(
+    sender: usize,
+    need_write: bool,
+    inbox: &mut Inbox,
+) -> Result<(), Error> {
+    let rights = CAP_IPC_USE | if need_write { CAP_FS_WRITE } else { CAP_FS_READ };
+    let mut req = Message::new();
+    encode_scoped_query_req(&mut req.payload, sender as u16, rights, &QueryScope::Any);
+    let err = syscall::ipc_send(PM_PID, &req);
+    if err != Error::Success {
+        return Err(err);
+    }
+    let rep = inbox.wait(PM_PID, CMD_CAP_QUERY_SCOPED);
+    let info = decode_scoped_query_reply(&rep.payload)?;
+    // 包上下文（pkg_id != 0）严禁篡改装配图或 `/bin` 命令视图。
+    if info.principal.is_package_context() {
+        return Err(Error::CapDenied);
+    }
+    Ok(())
+}
+
+fn registry_action_set(mutation: &ActionMutation, inbox: &mut Inbox) -> Result<u32, Error> {
+    let mut req = Message::new();
+    encode_action_mutation(&mut req.payload, CMD_ACTION_SET, mutation);
+    let err = syscall::ipc_send(IP_PID, &req);
+    if err != Error::Success {
+        return Err(err);
+    }
+    let rep = inbox.wait(IP_PID, CMD_ACTION_SET);
+    let code = u32::from_le_bytes(rep.payload[4..8].try_into().unwrap()) as usize;
+    let status = shared::error_from_code(code);
+    if status != Error::Success {
+        return Err(status);
+    }
+    Ok(u64::from_le_bytes(rep.payload[8..16].try_into().unwrap()) as u32)
+}
+
+fn manage_actions(catalog: &Catalog<'_>, msg: &Message, inbox: &mut Inbox) -> Result<u32, Error> {
+    let op_code = msg.payload[1];
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    if op_code == ACTION_OP_LIST {
+        let err = mm_map(hpa, APP_VA_ASM, PERM_RW, msg.sender, inbox);
+        if err != Error::Success {
+            return Err(err);
+        }
+        let dst = unsafe {
+            core::slice::from_raw_parts_mut((APP_VA_ASM + DATA_OFF) as *mut u8, FS_CONTENT_MAX)
+        };
+        let res = format_action_list(catalog, dst, inbox);
+        syscall::unmap_block(ASM_PID, APP_VA_ASM);
+        return res;
+    }
+    if op_code == ACTION_OP_BIND_PKG {
+        let nlen = msg.payload[2] as usize;
+        if nlen == 0 || nlen > ACTION_NAME_MAX {
+            return Err(Error::InvalidArg);
+        }
+        let name = ActionName::parse(&msg.payload[16..16 + nlen])?;
+        let spec_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+        if spec_len == 0 || spec_len > 128 {
+            return Err(Error::InvalidArg);
+        }
+        let err = mm_map(hpa, APP_VA_ASM, PERM_R, msg.sender, inbox);
+        if err != Error::Success {
+            return Err(err);
+        }
+        let mut spec_buf = [0u8; 128];
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                (APP_VA_ASM + DATA_OFF) as *const u8,
+                spec_buf.as_mut_ptr(),
+                spec_len,
+            );
+        }
+        syscall::unmap_block(ASM_PID, APP_VA_ASM);
+        let raw_spec = core::str::from_utf8(&spec_buf[..spec_len])
+            .map_err(|_| Error::InvalidArg)?
+            .trim();
+        let rel = raw_spec.strip_prefix("/pkg/").unwrap_or(raw_spec);
+        let ws_id = syscall::my_ws_id();
+        let active = registry_request(CMD_ACTIVE_PACKAGES, ActiveSelection::EMPTY, inbox)?;
+        let (slot, realm, _) = catalog
+            .find_active_path(rel, active, ws_id)
+            .ok_or(Error::NotFound)?;
+        return registry_action_set(
+            &ActionMutation::BindPkg {
+                name,
+                slot: slot as u8,
+                realm: realm as u8,
+            },
+            inbox,
+        );
+    }
+    let mutation = decode_action_mutation(&msg.payload, CMD_PKG_ACTION)?;
+    registry_action_set(&mutation, inbox)
+}
+
+fn format_action_list(
+    catalog: &Catalog<'_>,
+    dest: &mut [u8],
+    inbox: &mut Inbox,
+) -> Result<u32, Error> {
+    let mut pos = 0usize;
+    for idx in 0..MAX_ACTIONS {
+        let mut req = Message::new();
+        encode_action_query_by_index(&mut req.payload, CMD_ACTION_QUERY, idx as u8);
+        let err = syscall::ipc_send(IP_PID, &req);
+        if err != Error::Success {
+            return Err(err);
+        }
+        let rep = inbox.wait(IP_PID, CMD_ACTION_QUERY);
+        let (total, entry_opt) = decode_action_query_reply(&rep.payload, CMD_ACTION_QUERY)?;
+        if idx >= total as usize {
+            break;
+        }
+        let Some(entry) = entry_opt else {
+            break;
+        };
+        push_bytes(dest, &mut pos, b"/bin/")?;
+        push_bytes(dest, &mut pos, entry.name.as_bytes())?;
+        match entry.target {
+            ActionTarget::TypedRpc { iface, op } => {
+                push_bytes(dest, &mut pos, b" -> rpc ")?;
+                push_bytes(dest, &mut pos, iface.as_trimmed())?;
+                push_bytes(dest, &mut pos, b".")?;
+                push_bytes(dest, &mut pos, op.as_trimmed())?;
+                push_bytes(dest, &mut pos, b"\n")?;
+            }
+            ActionTarget::Package { slot, realm } => {
+                push_bytes(dest, &mut pos, b" -> pkg /pkg/")?;
+                if u32::from(realm) != REALM_DEFAULT {
+                    push_bytes(dest, &mut pos, b"@")?;
+                    push_u32(dest, &mut pos, u32::from(realm))?;
+                    push_bytes(dest, &mut pos, b"/")?;
+                }
+                if let Some(pkg) = catalog.get(slot as usize) {
+                    if !pkg.is_official() {
+                        push_bytes(dest, &mut pos, pkg.source.as_bytes())?;
+                        push_bytes(dest, &mut pos, b"/")?;
+                    }
+                    push_bytes(dest, &mut pos, pkg.name.as_bytes())?;
+                    push_bytes(dest, &mut pos, b" (")?;
+                    push_bytes(dest, &mut pos, pkg.version.as_bytes())?;
+                    push_bytes(dest, &mut pos, b")\n")?;
+                } else {
+                    push_bytes(dest, &mut pos, b"?\n")?;
+                }
+            }
+        }
+    }
+    Ok(pos as u32)
 }
 
 fn registry_request(
@@ -148,7 +313,8 @@ fn restore_packages(catalog: &Catalog<'_>, inbox: &mut Inbox) -> Result<ActiveSe
         return Err(err);
     }
     let reply = inbox.wait(ST_PID, CMD_LOAD_PACKAGES);
-    let err = shared::error_from_code(u32::from_le_bytes(reply.payload[4..8].try_into().unwrap()) as usize);
+    let err =
+        shared::error_from_code(u32::from_le_bytes(reply.payload[4..8].try_into().unwrap()) as usize);
     if err != Error::Success {
         return Err(err);
     }
@@ -190,7 +356,6 @@ fn manage_packages(catalog: &Catalog<'_>, msg: &Message, inbox: &mut Inbox) -> R
     let result = match cmd {
         CMD_PKG_LIST => registry_request(CMD_ACTIVE_PACKAGES, ActiveSelection::EMPTY, inbox)
             .and_then(|sel| {
-                // Shell 单线程等待回复，工作块在回复前由此次请求独占。
                 let dst = unsafe { core::slice::from_raw_parts_mut(data, FS_CONTENT_MAX) };
                 list_packages(catalog, sel, ws_id, dst)
             }),
@@ -245,7 +410,6 @@ fn list_packages(
     let mut length = 0usize;
     for slot in 0..catalog.len() {
         let p = catalog.get(slot).ok_or(Error::InvalidArg)?;
-        // 租户隐私边界：仅列举对当前 Workspace 可见的候选包。
         if !p.visible_to(ws_id) {
             continue;
         }
@@ -309,7 +473,6 @@ fn acknowledge_withdraw(msg: &Message) -> bool {
     if msg.sender as usize != PM_PID || msg.payload[..4] != MAGIC_WITHDRAW.to_le_bytes() {
         return false;
     }
-    // REG 在回复 PM 的 DEREG_PROC 之前已撤出依赖闭包。
     let mut ack = Message::new();
     ack.payload[..4].copy_from_slice(&MAGIC_WITHDRAW_ACK.to_le_bytes());
     ack.payload[4..8].copy_from_slice(&msg.payload[4..8]);
@@ -326,14 +489,12 @@ fn shutdown_flow(inbox: &mut Inbox) -> ! {
 }
 
 fn boot_prep_packages(hpa: usize, inbox: &mut Inbox) {
-    // 1. Commit `hello` package from shared read-only package cache.
     unsafe {
         core::ptr::copy_nonoverlapping(HELLO_CACHE_VA as *const u8, BLOCK_VA as *mut u8, HELLO_LEN);
     }
     let hello_rev = store_commit(hpa, HELLO_LEN, inbox).expect("hello package commit failed");
     unsafe { *HELLO_REV.0.get() = hello_rev };
 
-    // 2. Commit `crash` 64-byte fault test blob (all zeros = RV64 `unimp`).
     unsafe {
         core::ptr::write_bytes(BLOCK_VA as *mut u8, 0, CRASH_LEN);
     }
@@ -467,9 +628,9 @@ fn store_commit(hpa: usize, len: usize, inbox: &mut Inbox) -> Option<[u8; 32]> {
     Some(rev)
 }
 
-// PM 和 Shell 使用同步请求。等待下游回复时保留交错到达的管理消息，按原顺序分派。
+// PM 和用户会话均使用同步请求。等待下游回复时按到达顺序保留交错请求。
 struct Inbox {
-    pending: [Option<Message>; 2],
+    pending: [Option<Message>; 8],
 }
 
 impl Inbox {
@@ -481,9 +642,10 @@ impl Inbox {
         msg
     }
     fn next(&mut self) -> Message {
-        if let Some(m) = self.pending[0].take() {
-            self.pending[0] = self.pending[1].take();
-            return m;
+        for i in 0..self.pending.len() {
+            if let Some(m) = self.pending[i].take() {
+                return m;
+            }
         }
         Self::receive()
     }
@@ -498,11 +660,10 @@ impl Inbox {
             }
             let sender = msg.sender as usize;
             let op = msg.payload[0];
-            if matches!(op, CMD_PKG_LIST | CMD_PKG_APPLY | CMD_PKG_EXPORT) && sender != SHELL_PID {
-                respond(sender, op, Err(Error::CapDenied));
-            } else if (sender == SHELL_PID
-                && matches!(op, CMD_PKG_LIST | CMD_PKG_APPLY | CMD_PKG_EXPORT))
-                || (sender == PM_PID && matches!(op, CMD_LAUNCH | CMD_SHUTDOWN))
+            if matches!(
+                op,
+                CMD_PKG_LIST | CMD_PKG_APPLY | CMD_PKG_EXPORT | CMD_PKG_ACTION
+            ) || (sender == PM_PID && matches!(op, CMD_LAUNCH | CMD_SHUTDOWN))
             {
                 if let Some(slot) = self.pending.iter_mut().find(|s| s.is_none()) {
                     *slot = Some(msg);

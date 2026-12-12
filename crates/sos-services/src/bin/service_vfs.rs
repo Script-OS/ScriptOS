@@ -19,8 +19,9 @@
 //! - `/tmp` = tmpfs：.bss 内有界 inode 树（64 节点 + 8KiB 文件内容区，
 //!   结构化 ENOSPC）；**内存语义——不参与快照/回滚**（snapshot/rollback 只作用于
 //!   lorefs 根挂载，D51）。
-//! - `/bin` = 构建时生成的只读系统命令镜像。
-//! - `/disk` = FAT32（virtio-blk disk_id=1；FS-FAT-W 可写）。
+//! - `/bin` = 构建时生成的只读系统命令镜像与 ActionView 动态动作投影。
+//! - `/mnt` = 显式外部卷挂载根（`/mnt/disk` = FAT32，virtio-blk disk_id=1；FS-FAT-W 可写）。
+//! - `/app` / `/deps` = 当前运行包只读清单载荷与直接依赖投影（ADR-T2）。
 //!
 //! **FS-VFS**：路径命令经 `crates/fs` `match_mount` + `walk` + `Inode`。
 //! lorefs/tmpfs 仍以本 bin 内 inode shim 实现（抽出 = FS-RAM / FS-LORE）。
@@ -979,10 +980,10 @@ fn reply_mtime(cmd: u8, code: u32, value0: u64, value1: u64, mtime: u64) {
     }
 }
 
-/// ADR-T5：向 PM 查询请求者在指定路径前缀样本（`QueryScope`）上的作用域化 Grant 与四元组 `pkg_id`。
-fn pm_cap_query(requester: usize, cap: u32, scope: QueryScope) -> (u32, u32) {
+/// ADR-T2 / ADR-T5：向 PM 查询请求者在指定路径前缀样本（`QueryScope`）上的作用域化 Grant、四元组 `pkg_id` 及运行实例 `(slot+1, realm)`。
+fn pm_cap_query(requester: usize, cap: u32, scope: QueryScope) -> (u32, u32, u8, u8) {
     if requester == PM_PID {
-        return (Error::Success as u32, 0);
+        return (Error::Success as u32, 0, 0, 0);
     }
     let msg = send_msg_mut();
     *msg = Message::new();
@@ -992,7 +993,7 @@ fn pm_cap_query(requester: usize, cap: u32, scope: QueryScope) -> (u32, u32) {
         putstr("[sos-services] service-vfs: cap query send failed err ");
         putdec(err as usize);
         putstr(" — deny (conservative)\n");
-        return (Error::CapDenied as u32, 0);
+        return (Error::CapDenied as u32, 0, 0, 0);
     }
     loop {
         let r = recv_reply();
@@ -1000,8 +1001,13 @@ fn pm_cap_query(requester: usize, cap: u32, scope: QueryScope) -> (u32, u32) {
         let echo = unsafe { core::ptr::read_volatile(r.payload.as_ptr()) };
         if sender == PM_PID && echo == CMD_CAP_QUERY_SCOPED {
             return match decode_scoped_query_reply(&r.payload) {
-                Ok(qr) => (Error::Success as u32, u32::from(qr.principal.pkg_id)),
-                Err(e) => (e as u32, 0),
+                Ok(qr) => (
+                    Error::Success as u32,
+                    u32::from(qr.principal.pkg_id),
+                    qr.pkg_slot_plus_1,
+                    qr.pkg_realm,
+                ),
+                Err(e) => (e as u32, 0, 0, 0),
             };
         }
         // **架构裁决 2026-08-16**：pm 的 CMD_SHUTDOWN 不得丢弃（同
@@ -1258,11 +1264,77 @@ fn fs_to_vfs(e: FsError) -> VfsError {
     }
 }
 
-fn backend_fs<'a>(name: &str, tmpfs: &'a ramfs::RamFs) -> &'a dyn FileSystem {
+/// 将显式外部挂载视图 `/mnt/disk[...]` 路由至底层 `fatfs`，保持 `/mnt` 根只读列举挂载子目录。
+fn resolve_mount_target<'a>(fs_name: &'a str, rel: &'a str) -> (&'a str, &'a str) {
+    if fs_name == "mntfs" {
+        if rel == "/disk" {
+            return ("fatfs", "/");
+        }
+        if rel.starts_with("/disk/") {
+            return ("fatfs", &rel[5..]);
+        }
+    }
+    (fs_name, rel)
+}
+
+#[derive(Clone, Copy)]
+struct MntMount;
+
+impl FileSystem for MntMount {
+    fn name(&self) -> &'static str {
+        "mntfs"
+    }
+    fn flags(&self) -> FsFlags {
+        FsFlags::RDONLY
+    }
+    fn root_inode(&self) -> InodeRef {
+        Rc::new(*self)
+    }
+}
+
+impl FileOps for MntMount {
+    fn readdir_at(&self, offset: u64) -> Result<Vec<(String, NodeKind)>, VfsError> {
+        if offset > 0 || fat_ensure().is_err() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![(String::from("disk"), NodeKind::Dir)])
+    }
+}
+
+impl Inode for MntMount {
+    fn ino(&self) -> u64 {
+        0x5_0000
+    }
+    fn type_(&self) -> NodeKind {
+        NodeKind::Dir
+    }
+    fn size(&self) -> u64 {
+        0
+    }
+    fn mtime(&self) -> u64 {
+        0
+    }
+    fn lookup(&self, _name: &str) -> Result<InodeRef, VfsError> {
+        Err(VfsError::NotFound)
+    }
+}
+
+fn backend_fs<'a>(
+    name: &str,
+    tmpfs: &'a ramfs::RamFs,
+    appfs: &'a images::AppFs,
+    depsfs: &'a images::DepsFs,
+) -> &'a dyn FileSystem {
     match name {
         "tmpfs" => tmpfs,
         "binfs" => &images::ImageFs::System,
         "pkgfs" => &images::ImageFs::Packages,
+        "appfs" => appfs,
+        "depsfs" => depsfs,
+        "mntfs" => {
+            static MNTM: MntMount = MntMount;
+            &MNTM
+        }
         "fatfs" => {
             static FATM: FatMount = FatMount;
             &FATM
@@ -1415,7 +1487,7 @@ fn fat_ensure() -> Result<(), VfsError> {
     let storage = BlkStorage::new(vis, base, fat_read512, Some(fat_write512));
     let fs = FatFs::mount(storage)?;
     unsafe { *FAT.0.get() = Some(fs) };
-    putstr("[service-vfs] fatfs mounted /disk (disk_id=1, ");
+    putstr("[service-vfs] fatfs mounted /mnt/disk (disk_id=1, ");
     putdec(vis as usize);
     putstr(" sectors, part lba ");
     putdec(base as usize);
@@ -1448,7 +1520,7 @@ pub extern "C" fn rust_main() -> ! {
         sos_services::bump::ensure_arena_block() != 0,
         "vfs heap arena alloc failed"
     );
-    putstr("[service-vfs] ready (mounts: /, /tmp, /disk, /bin, /pkg, /trash, /shadow)\n");
+    putstr("[service-vfs] ready (mounts: /, /tmp, /mnt, /app, /deps, /bin, /pkg, /trash, /shadow)\n");
     let tmpfs = ramfs::RamFs::new();
     register_as_provider();
     sos_services::schema::publish_schema(NAME_VFS, sos_services::vfs_protocol::VFS_PID, sos_services::schema::VFS_OPS);
@@ -1629,9 +1701,9 @@ fn handle_mounts() {
     putstr(MOUNT_ROOT);
     putstr(" (lore repo current branch tip; CoW tree commits), /tmp = ");
     putstr(MOUNT_TMP);
-    putstr(" (volatile inode tree, excluded from snapshot), /disk = ");
+    putstr(" (volatile inode tree, excluded from snapshot), /mnt/disk = ");
     putstr(MOUNT_DISK);
-    putstr(" (FAT32, virtio-blk disk_id=1), /bin = binfs (read-only), /pkg = pkgfs (read-only), /trash = ");
+    putstr(" (FAT32, virtio-blk disk_id=1), /app = appfs (read-only), /deps = depsfs (read-only), /bin = binfs (read-only), /pkg = pkgfs (read-only), /trash = ");
     putstr(MOUNT_TRASH);
     putstr(", /shadow = ");
     putstr(MOUNT_SHADOW);
@@ -1762,7 +1834,8 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
     } else {
         QueryScope::path_from_raw(b"/")
     };
-    let (cap_err, package_id) = pm_cap_query(requester, needed, cap_scope);
+    let (cap_err, package_id, pkg_slot_plus_1, pkg_realm) =
+        pm_cap_query(requester, needed, cap_scope);
     if cap_err != Error::Success as u32 {
         syscall::unmap_block(own_pid(), SCRATCH_VA);
         let op = if needed == CAP_FS_READ {
@@ -1807,7 +1880,18 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         }
     };
 
-    dispatch(requester, package_id, cmd, path, data_off, data_len, io_off, tmpfs);
+    dispatch(
+        requester,
+        package_id,
+        pkg_slot_plus_1,
+        pkg_realm,
+        cmd,
+        path,
+        data_off,
+        data_len,
+        io_off,
+        tmpfs,
+    );
 
     syscall::unmap_block(own_pid(), SCRATCH_VA);
 }
@@ -1829,9 +1913,12 @@ fn own_pid() -> usize {
 ///
 /// WRITE 仍走既有 `fs_write`/`tmp_write`：一次 lore 提交（多一次
 /// create 空文件会改 tip seq），ENOSPC 文案逐字。
+#[allow(clippy::too_many_arguments)]
 fn dispatch(
     requester: usize,
     package_id: u32,
+    pkg_slot_plus_1: u8,
+    pkg_realm: u8,
     cmd: u8,
     path: &str,
     data_off: usize,
@@ -2020,13 +2107,14 @@ fn dispatch(
             }
             return;
         }
-        let Some((fs_name, _, rel)) = match_mount(path) else {
+        let Some((raw_fs_name, _, raw_rel)) = match_mount(path) else {
             reply(cmd, ERR_BADPATH, 0, 0);
             return;
         };
+        let (fs_name, rel) = resolve_mount_target(raw_fs_name, raw_rel);
         if cmd == CMD_SET_SYNC_CLASS {
             if fs_name != "lorefs" {
-                let code = if matches!(fs_name, "binfs" | "pkgfs") {
+                let code = if matches!(fs_name, "binfs" | "pkgfs" | "appfs" | "depsfs" | "mntfs") {
                     ERR_ROFS
                 } else {
                     ERR_INVALID_ARG
@@ -2053,10 +2141,19 @@ fn dispatch(
         return;
     }
 
-    let Some((fs_name, _prefix, rel)) = match_mount(path) else {
+    let Some((raw_fs_name, _prefix, raw_rel)) = match_mount(path) else {
         put_path_err(cmd, path, ERR_BADPATH);
         reply(cmd, ERR_BADPATH, 0, 0);
         return;
+    };
+    let (fs_name, rel) = resolve_mount_target(raw_fs_name, raw_rel);
+    let appfs = images::AppFs {
+        slot_plus_1: pkg_slot_plus_1,
+        realm: pkg_realm,
+    };
+    let depsfs = images::DepsFs {
+        slot_plus_1: pkg_slot_plus_1,
+        realm: pkg_realm,
     };
     let private_tmp;
     let private_safe;
@@ -2099,7 +2196,9 @@ fn dispatch(
     }
 
     if matches!(cmd, CMD_WRITE | CMD_MKDIR | CMD_RM)
-        && backend_fs(fs_name, tmpfs).flags().contains(FsFlags::RDONLY)
+        && backend_fs(fs_name, tmpfs, &appfs, &depsfs)
+            .flags()
+            .contains(FsFlags::RDONLY)
     {
         putstr("[sos-services] service-vfs: ");
         put_path(path);
@@ -2118,7 +2217,7 @@ fn dispatch(
         }
     }
 
-    let fs = backend_fs(fs_name, tmpfs);
+    let fs = backend_fs(fs_name, tmpfs, &appfs, &depsfs);
     match cmd {
         CMD_LS => dispatch_ls(path, fs, rel, is_tmp),
         CMD_STAT => dispatch_stat(path, fs, rel, is_tmp),
@@ -2890,17 +2989,23 @@ fn fs_handoff_file(requester: usize, data_off: usize, data_len: usize) {
     }
     if is_path_under(dst_path, "/bin")
         || is_path_under(dst_path, "/pkg")
+        || is_path_under(dst_path, "/app")
+        || is_path_under(dst_path, "/deps")
+        || (is_path_under(dst_path, "/mnt") && !is_path_under(dst_path, "/mnt/disk"))
         || is_path_under(dst_path, "/trash")
         || is_path_under(dst_path, "/shadow")
     {
         reply(CMD_HANDOFF_FILE, ERR_ROFS, 0, 0);
         return;
     }
-    if is_path_under(dst_path, "/tmp") || is_path_under(dst_path, "/disk") {
+    if is_path_under(dst_path, "/tmp") || is_path_under(dst_path, "/mnt/disk") {
         reply(CMD_HANDOFF_FILE, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if is_path_under(src_path, "/pkg") {
+    if is_path_under(src_path, "/pkg")
+        || is_path_under(src_path, "/app")
+        || is_path_under(src_path, "/deps")
+    {
         reply(CMD_HANDOFF_FILE, ERR_CAP_DENIED, 0, 0);
         return;
     }
@@ -3169,13 +3274,14 @@ fn vfs_read_file_internal(
     {
         return Err(ERR_CAP_DENIED);
     }
-    let (fs_name, _, rel) = match_mount(path).ok_or(ERR_BADPATH)?;
+    let (raw_fs_name, _, raw_rel) = match_mount(path).ok_or(ERR_BADPATH)?;
+    let (fs_name, rel) = resolve_mount_target(raw_fs_name, raw_rel);
     if fs_name == "fatfs" {
         fat_ensure().map_err(|e| vfs_err_code(&e))?;
     } else if fs_name == "lorefs" {
         ensure_overlay().map_err(|e| fs_err_code(&e))?;
     }
-    let fs = backend_fs(fs_name, tmpfs);
+    let fs = backend_fs(fs_name, tmpfs, &images::AppFs::EMPTY, &images::DepsFs::EMPTY);
     let node = walk(fs, rel).map_err(|e| vfs_err_code(&e))?;
     if node.type_() == NodeKind::Dir {
         return Err(ERR_ISDIR);
@@ -3215,13 +3321,14 @@ fn vfs_write_file_internal(
         None => return Err(ERR_CAP_DENIED),
         _ => {}
     }
-    let (fs_name, _, rel) = match_mount(path).ok_or(ERR_BADPATH)?;
+    let (raw_fs_name, _, raw_rel) = match_mount(path).ok_or(ERR_BADPATH)?;
+    let (fs_name, rel) = resolve_mount_target(raw_fs_name, raw_rel);
     if fs_name == "fatfs" {
         fat_ensure().map_err(|e| vfs_err_code(&e))?;
     } else if fs_name == "lorefs" {
         ensure_overlay().map_err(|e| fs_err_code(&e))?;
     }
-    let fs = backend_fs(fs_name, tmpfs);
+    let fs = backend_fs(fs_name, tmpfs, &images::AppFs::EMPTY, &images::DepsFs::EMPTY);
     if fs.flags().contains(FsFlags::RDONLY) {
         return Err(ERR_ROFS);
     }
@@ -3692,7 +3799,7 @@ fn disk_write(fs: &dyn FileSystem, rel: &str, data_off: usize, data_len: usize, 
         Ok(n) => {
             if !quiet() {
                 putstr("[sos-services] service-vfs: write ");
-                put_path("/disk");
+                put_path("/mnt/disk");
                 if rel != "/" {
                     put_path(rel);
                 }

@@ -1204,7 +1204,7 @@ Shell Builtins:
   jobs / fg [job]     List background jobs or bring a job to foreground
   export / unset      Manage session overlay env (printenv / env commit)
   alias / unalias     List, define, or remove service aliases (with call)
-  history [-w|-c]     Show, save (/disk/.history), or clear history
+  history [-w|-c]     Show, save (/mnt/disk/.history), or clear history
   feat / about        Show ScriptOS capabilities and system overview
   help / exit [code]  Show this reference or exit current shell session
 
@@ -1232,7 +1232,8 @@ Workspaces:
   switch <id|name>         Switch foreground shell to workspace
   status <id|name>         Show state, region, weight, hart & migration stats
   logs <id|name> [--clear] Inspect (or clear) buffered virtual console log
-  restart <id|name>        Destroy and recreate workspace
+  blueprint [op] [opts]    Manage next-boot blueprint (status|stage|clear)
+  restart <id|name>        Destroy and recreate workspace (promotes blueprint)
   destroy <id|name>        Terminate background workspace & reclaim RAM
 
 Scheduling & Memory:
@@ -1276,7 +1277,7 @@ Interactive Keys:
   q / Ctrl-C               Quit pager
 
 Examples:
-  more /disk/README.TXT    Page through a file interactively
+  more /mnt/disk/README.TXT Page through a file interactively
   ls /bin | more | wc -l   Transparently pass through in a pipeline
 ";
 
@@ -1380,7 +1381,7 @@ Examples:
   uname -a                 Print ScriptOS 0.2 riscv64 HiveBase
 ";
 
-    /// `df` `/disk` 容量（KiB）计算 helper（host 可测；0 块或无效返回 `None` 表示 `unavailable`）。
+    /// `df` `/mnt/disk` 容量（KiB）计算 helper（host 可测；0 块或无效返回 `None` 表示 `unavailable`）。
     pub const fn disk_capacity_kib(blocks: u64, block_size: u64) -> Option<u64> {
         if blocks == 0 || block_size == 0 {
             return None;
@@ -1733,10 +1734,11 @@ Subcommands:
   list                     List visible catalog packages & active realms
   apply <graph-file>       Atomically apply a package graph to this ws
   export <dest-path>       Export active multi-realm graph to a file
+  action [subcmd]          Manage /bin ActionView (list|bind|unbind|clear)
 
 Examples:
   pkg list                   Show available & active packages in /pkg
-  pkg apply /disk/app.graph  Activate packages declared in app.graph
+  pkg apply /mnt/disk/app.graph  Activate packages declared in app.graph
   pkg export /tmp/env.graph  Save current package selection
 ";
 
@@ -1756,8 +1758,8 @@ Targets:
 
 Examples:
   run hello                Launch the Cordis hello demo
-  run /disk/pie_demo.elf   Run a 4 KiB W^X PIE ELF from /disk
-  run /disk/wasi_demo.wasm greet world
+  run /mnt/disk/pie_demo.elf   Run a 4 KiB W^X PIE ELF from /mnt/disk
+  run /mnt/disk/wasi_demo.wasm greet world
 ";
 
     /// `/bin/env` 80 列分组帮助菜单（ADR-T1 轻量三层版本化环境变量）。

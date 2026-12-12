@@ -73,8 +73,8 @@ flowchart TD
    - `2 = service-mm`（4 KiB W^X PIE，根账本持有者，统一接管 `0x8520_0000..0x8700_0000` 中已占用引导页之外的全部空闲 4 KiB 页与 2 MiB 帧）。
 2. **PM 顺序编排与常驻服务监督树（`system-services.bin` `@ 0x89A0_0000`）**：
    - 拉起并监督 `3 = service-ipc-reg`（委托 `KCAP_MINT_GRANT`，自举加载 `"reg "` 指令契约表）；
-   - 拉起并监督 `4 = service-store` 与 `5 = service-blk`，按 `WS_OP_DEV_INFO` FDT 分配结果经 `KCAP_DEV_MAP` 将 RAMDISK（`0x4200_0000`）与获配的 2×4 KiB VirtIO-blk MMIO 页（`0x40C0_0000`）私密映射进 `service-blk`，调用 `SYSCALL_IRQ(IRQ_OP_BIND)` 绑定对应两条 PLIC IRQ，建立扇区交换页并等待 `MAGIC_STORE_READY`，随后恢复冷重启持久化的 S2 `SystemPolicy` 与自定义 `.cap` 模板；
-   - 拉起并监督 `6 = service-vfs`（发布 `"vfs "`，挂载 `/` 当前分支与只读 `/bin` 52 个工具，补齐初始 `/data`、`/safe`）；
+   - 拉起并监督 `4 = service-store` 与 `5 = service-blk`，按 `WS_OP_DEV_INFO` FDT 分配结果经 `KCAP_DEV_MAP` 将 RAMDISK（`0x4200_0000`）与获配的 2×4 KiB VirtIO-blk MMIO 页（`0x40C0_0000`）私密映射进 `service-blk`，调用 `SYSCALL_IRQ(IRQ_OP_BIND)` 绑定对应两条 PLIC IRQ，建立扇区交换页并等待 `MAGIC_STORE_READY`，随后恢复冷重启持久化的 S2 `SystemPolicy` 与自定义 `.cap` 模板，并按 **ADR-T8** 在 VFS/Assembler 启动前检查并原子晋升、清空本地 `RecordKind::Blueprint = 7` 待生效下次启动蓝图（`ws blueprint`）；
+   - 拉起并监督 `6 = service-vfs`（发布 `"vfs "`，挂载 `/` 当前分支、`/bin`、`/app`、`/deps`、`/tmp`、`/mnt` 等原生七根命名空间视图，补齐初始 `/data`、`/safe`）；
    - 拉起并监督 `7 = service-assembler` 完成初始 Cordis 包装配；
    - 拉起并监督常驻网络服务 `8 = service-net`（分配专用 2 MiB `NET_DMA_VA = 0x40A0_0000`；若当前工作区在 FDT 中获配 VirtIO-net，则私密映射 `NET_MMIO_VA = 0x40E0_0000`、绑定其 PLIC IRQ 并激活中断驱动 `CHANNEL_VIRTIO`，否则激活 `CHANNEL_SIMULATED`，发布 `"net "` 契约）；
    - 发布 `"pm  "` 指令契约并以分离内存模型 4 KiB W^X PIE 启动顶层交互会话 **`9 = /bin/shell`（`SHELL_PID = 9`，会话槽 0）**，经 `CMD_SHELL_INIT` 握手后输出简洁欢迎横幅并进入彩色交互提示符 `[ws0] / > `；普通用户进程、嵌套子 `/bin/shell`（会话槽 `1..=3`）与按需 `service-exec` 使用槽位 `10..=31`。

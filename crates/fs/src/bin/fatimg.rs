@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const DISK_BYTES: u64 = 64 * 1024 * 1024;
-const README: &[u8] = b"ScriptOS /disk FAT32 sample\n";
+const README: &[u8] = b"ScriptOS /mnt/disk FAT32 sample\n";
 const LONG: &[u8] = b"long file name ok\n";
 
 fn main() -> ExitCode {
