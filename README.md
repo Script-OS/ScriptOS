@@ -9,10 +9,10 @@ ScriptOS 是一个面向 RISC-V 虚拟化与异构分布式场景、从零构建
    - **M 态（RustSBI）**：跨镜像源可复现固件引导、4 核 HSM 启动、时钟与系统复位；
    - **HS 态（`hivebase`）**：物理内存发现、G 阶段地址隔离与交互工作区动态页映射（`WS_OP_GPA_TO_HPA(25)`）、共享只读包与服务缓存、4 核全对称无绑定注意力加权 `vtime` 工作窃取调度（`WS_OP_SET_WEIGHT(23)` / `WS_OP_SCHED_INFO(24)`）、PLIC UART0 RX 硬件中断驱动唤醒与低功耗 `wfi`/IPI 休眠、每工作区 ASCII 命名（`WS_OP_SET_NAME`/`WS_OP_GET_NAME`）、全局 `Ctrl-]` (`0x1D`) 前缀切屏/摘要热键、每工作区 4 KiB 虚拟控制台（`vcon`）、每工作区 16 KiB `dmesg` 环形日志缓冲（`klog`）与跨 Workspace 受控邮箱通道；
    - **VS 态（`sos-kernel`）**：保持“最小 CPU 驱动”定位（**25 个**机制系统调用，`MAX_PROCS = 32`），仅提供 Sv39 地址空间（2MiB 大页 + 4KiB 细粒度 W^X 页、按需弹性用户栈与永久 Guard Page、设备与包目录硬件隔离）、进程级注意力加权 `vtime` 调度与同步 IPC 权重继承（`SYSCALL_PROC_ATTENTION(24)`）、内核 4 KiB 环形流式管道（`SYSCALL_PIPE(25)` + `Error::BrokenPipe`，支撑并发多级原生管道零 16 KiB 截断与零临时文件）、防 ABA 轻量能力句柄 IPC、系统服务日志通道（`SYSCALL_KLOG(23)`）、全局 `Ctrl-C` 转发、零分配进程遥测（S3）、根账本服务（`PM=1`/`MM=2`）异常停机保护与 Death Watcher；
-   - **VU 态（`sos-services` + `apps`）**：**全部 9 个系统服务与全部 45 个 `/bin` 系统工具（共 54 个二进制）100% 构建为 4 KiB W^X PIE ELF**（配备硬件 Guard Page 与 K2 弹性栈）。`service-pm`（PID 1）与统一 4 KiB 页帧 / 2 MiB 块分配器 `service-mm`（PID 2）作为根账本持有者，由 `service-pm` 构建确定性 **服务监督树（Supervision Tree）** 统一监督并自愈重启常驻 `service-ipc-reg(3)`、`service-store(4)`、`service-blk(5)`、`service-vfs(6)`、`service-assembler(7)` 与常驻网络服务 `service-net(8)`（含 VirtIO MMIO 静默复位、4 KiB/2 MiB 零泄漏回收、代数递增防 ABA 句柄作废、状态重握手与 `caps supervise-fault` 故障注入验证），交互式 `/bin/shell`（PID 9）、`/bin/top`、`/bin/dmesg`、`/bin/kill` 与按需 WASM 执行器 `service-exec` 全部运行在隔离用户态。
-3. **LayerFS 式轻量存储、双区压缩 GC、按需卷扩容与跨 VM / 跨 QEMU 增量 CAS 同步**。A、B 各自拥有持久 VirtIO Lore 卷（默认 32 MiB，支持按需动态扩容至任意容量并在重启后透明重平衡，已实机验证 32 MiB → 48 MiB 零丢数扩容；动态 `ws 2+` 拥有独立 24 MiB RAMDISK Lore 卷），复用 FastCDC/BLAKE3 CAS 对象，内置可达根集 Mark-and-Sweep CAS 垃圾回收与崩溃安全双区乒乓压缩（`lore gc` 及满区自动压缩），并完整支持三模式模板初始化（W2）、父子 `fork()` 与零拷贝 CAS 文件移交（W3）、只读 `/trash` 回收站（W5）、路径级同步标记与 `SOSARC\0\x01` 离线归档（D2）、基于 32B 跨工作区信箱的双 VM 增量同步（`lore sync serve-ws / pull-ws`），以及基于常驻 `service-net`（`ETHERTYPE_LORE_SYNC = 0x88B6`）的 **跨 QEMU 实例 UDP 隧道实时增量 BLAKE3 CAS 同步**（`lore sync serve-net / pull-net`）与只读 `/shadow` 视图（D3）。[存储架构](docs/architecture/storage.md) · [LayerFS](https://github.com/Ephemeral-AI-Lab/layerfs)
-4. **极简分层安全与策略持久化**：依靠硬件特权级隔离（`kernel_caps` + Sv39 设备/目录隔离）、代数绑定的防 ABA 能力句柄、声明式 `CAP` 模板（`minimal`/`readonly`/`standard` + `.cap`）与单次限时白名单受控 `SYSTEM` 配置凭证（无 `sudo`/`su` 提权，变更与自定义模板经 Lore `POLICY = 6` 冷重启持久化）；内部组件之间拒绝自哈希验签、线性收据链等过度防御噪音。
-5. **透明双轨执行、流式作业控制、可选 WASI 与常驻指标化网络渠道**：`service-pm` 根据文件魔数透明派发 RISC-V 64 位 4KiB W^X PIE ELF（全部 45 个 `/bin` 工具，含 `/bin/shell`、`/bin/kill`、`/bin/top`、`/bin/edit`、`/bin/more`、`/bin/dmesg` 与日常系统命令 `df`/`which`/`free`/`uptime`/`uname`）与 `.wasm` 模块（`service-exec` 同时支持原生 `env` 与可选沙箱化 WASI Preview 1 `wasi_snapshot_preview1` 适配层）；常驻受监督 `service-net` 向上暴露吞吐量与延迟等性能指标（`Channel`），向应用隐藏底层物理链路协议差异并承载跨机 L2 增量 CAS 同步。
+   - **VU 态（`sos-services` + `apps`）**：**全部 9 个系统服务与全部 50 个 `/bin` 系统工具（共 59 个二进制）100% 构建为 4 KiB W^X PIE ELF**（配备硬件 Guard Page 与 K2 弹性栈）。`service-pm`（PID 1）与统一 4 KiB 页帧 / 2 MiB 块分配器 `service-mm`（PID 2）作为根账本持有者，由 `service-pm` 构建确定性 **服务监督树（Supervision Tree）** 统一监督并自愈重启常驻 `service-ipc-reg(3)`、`service-store(4)`、`service-blk(5)`、`service-vfs(6)`、`service-assembler(7)` 与常驻网络服务 `service-net(8)`（含 VirtIO MMIO 静默复位、4 KiB/2 MiB 零泄漏回收、代数递增防 ABA 句柄作废、状态重握手与 `caps supervise-fault` 故障注入验证），交互式 `/bin/shell`（PID 9）、`/bin/env`、`/bin/{ifconfig,ping,dns,curl,netstat}`、`/bin/top`、`/bin/dmesg`、`/bin/kill` 与按需 WASM 执行器 `service-exec` 全部运行在隔离用户态。
+3. **LayerFS 式轻量存储、三层版本化环境变量（`ADR-T1`）、双区压缩 GC 与跨 VM / 跨 QEMU 增量 CAS 同步**。A、B 各自拥有持久 VirtIO Lore 卷（默认 32 MiB，支持按需动态扩容至任意容量并在重启后透明重平衡，已实机验证 32 MiB → 48 MiB 零丢数扩容；动态 `ws 2+` 拥有独立 24 MiB RAMDISK Lore 卷），复用 FastCDC/BLAKE3 CAS 对象，内置可达根集 Mark-and-Sweep CAS 垃圾回收与崩溃安全双区乒乓压缩（`lore gc` 及满区自动压缩）；将工作区基线环境变量作为受保护分支元数据 `/pkg/@env`（单调 `revision` CAS）纳入 Lore 分支树（`Workspace Base -> Shell Session Overlay -> 进程只读启动快照`，随 `snapshot`/`rollback`/冷重启一致演进）；并完整支持三模式模板初始化（W2）、父子 `fork()` 与零拷贝 CAS 文件移交（W3）、只读 `/trash` 回收站（W5）、路径级同步标记与 `SOSARC\0\x01` 离线归档（D2）、基于 32B 跨工作区信箱的双 VM 增量同步（`lore sync serve-ws / pull-ws`），以及基于常驻 `service-net`（`ETHERTYPE_LORE_SYNC = 0x88B6`）的 **跨 QEMU 实例 UDP 隧道实时增量 BLAKE3 CAS 同步**（`lore sync serve-net / pull-net`）与只读 `/shadow` 视图（D3）。[存储架构](docs/architecture/storage.md) · [LayerFS](https://github.com/Ephemeral-AI-Lab/layerfs)
+4. **极简分层安全与 MVP 反过度密码学治理**：依靠硬件特权级隔离（`kernel_caps` + Sv39 设备/目录隔离）、代数绑定的防 ABA 能力句柄、声明式 `CAP` 模板（`minimal`/`readonly`/`standard` + `.cap`）与单次限时白名单受控 `SYSTEM` 配置凭证（无 `sudo`/`su` 提权，变更与自定义模板经 Lore `POLICY = 6` 冷重启持久化）；严格遵循 [`docs/decisions/`](docs/decisions/index.md) MVP 安全简化治理红线——内部组件之间拒绝全镜像自哈希重验、线性收据链（Witness/Receipt）或未经用户显式裁决的启动签名仪式。
+5. **透明双轨执行、流式作业控制与用户态零堆微网络协议栈**：`service-pm` 根据文件魔数透明派发 RISC-V 64 位 4KiB W^X PIE ELF（全部 50 个 `/bin` 工具，含 `/bin/shell`、`/bin/env`、网络工具集 `/bin/{ifconfig,ping,dns,curl,netstat}`、`/bin/kill`、`/bin/top`、`/bin/edit`、`/bin/more`、`/bin/dmesg` 与 `df`/`which`/`free`/`uptime`/`uname`）与 `.wasm` 模块（`service-exec` 同时支持原生 `env` 与可选沙箱化 WASI Preview 1 `wasi_snapshot_preview1` 适配层）；常驻受监督 `service-net` 在用户态运行零堆微协议栈（Ethernet II / ARP / IPv4 / ICMP / UDP-DNS / 单流 TCP + HTTP/1.x，严格分离 40B IPC 控制面与 2 MiB 共享块数据面），支持 `virtio` 与内置 `VirtualPeer` 的 `simulated` 双渠道热切换及跨机 L2 增量 CAS 同步。
 
 ## 快速开始
 
@@ -68,14 +68,15 @@ ScriptOS/
 │   ├── sos-kernel/            # VS 态极简微内核（25 个系统调用、32 槽注意力调度、流式环形管道、4KiB W^X 分页、防 ABA 句柄 IPC）
 │   ├── shared/                # 内核与用户态共享的系统调用与消息 ABI 契约
 │   ├── sos-services/          # VU 态全部 9 个 4KiB W^X PIE 系统服务（含统一页帧 MM 与 PM 服务监督树）及运行时组件
-│   ├── apps/                  # VU 态全部 45 个 4KiB W^X PIE 系统命令（含 shell、kill、top、edit、more、dmesg、df/which/free/uptime/uname）
+│   ├── apps/                  # VU 态全部 50 个 4KiB W^X PIE 系统命令（含 shell、env、ifconfig/ping/dns/curl/netstat、kill、top、edit、more、dmesg 等）
 │   ├── lore-store/            # 内容寻址存储引擎（FastCDC + BLAKE3 + Mark-and-Sweep GC 双区压缩 + 按需扩容 + WorkspaceOverlay）
 │   ├── fs/                    # 用户态 VFS 抽象、ramfs、FAT32 适配与宿主镜像工具 fatimg
 │   ├── mem/                   # 无标准库分级页堆分配器（带独立页描述符与提交位图）
-│   ├── net/                   # 指标驱动的网络渠道抽象、virtio-net 与模拟限速渠道
+│   ├── net/                   # 指标驱动的网络渠道抽象、virtio-net、模拟渠道 VirtualPeer 与零堆微协议栈（ARP/IPv4/ICMP/DNS/TCP-HTTP）
 │   └── virtio-blk/            # 零静态状态的 virtio-blk MMIO 块驱动
-└── docs/                      # 架构设计、路线图与远期研究笔记
+└── docs/                      # 架构设计、权威决策集、路线图与远期研究笔记
     ├── index.md               # 文档导航与工程准则
+    ├── decisions/             # 提炼恢复的权威架构决策集（ADR：MVP 安全治理红线、基础决策与目标演进 ADR）
     ├── roadmap.md             # 渐进式演进路线图（Gall 定律）
     ├── architecture/          # 分主题权威架构文档（描述已落地运行事实）
     └── research/              # 远期实验线研究笔记（Phase 3，未进入主线）
@@ -84,6 +85,7 @@ ScriptOS/
 ## 文档阅读入口
 
 - [文档导航与工程准则](docs/index.md)
+- [权威架构决策集（ADR）](docs/decisions/index.md)
 - [整体分层与 Workspace 架构](docs/architecture/overview.md)
 - [存储架构：CAS 对象库与 LayerFS 式 WorkspaceOverlay](docs/architecture/storage.md)
 - [安全模型、能力句柄 IPC 与声明式包装配](docs/architecture/security-and-ipc.md)

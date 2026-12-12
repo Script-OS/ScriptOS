@@ -17,14 +17,17 @@
    - 内核防 ABA 轻量能力句柄 IPC、服务监督树重生代数失效与 `service-ipc-reg` 带通道治理的类型化指令契约注册表
    - Cordis 风格的声明式只读包装配（多版本 Realm、官方源优先、硬件反枚举与快照导出）
 4. **[双轨执行模型、4KiB W^X 分页与指标网络渠道](architecture/execution-and-networking.md)**
-   - RISC-V Native PIE ELF（全部 9/9 系统服务 + 全部 45/45 `/bin` 命令 = 54 个 4 KiB W^X PIE，含 `shell`、`kill` 与 `top`）、流式环形管道与后台作业控制，以及 WASM（原生 `env` + 可选 WASI Preview 1）透明双轨执行
-   - 微内核 4KiB W^X 分页、按需弹性用户栈（K2）、进程注意力调度与 IPC 权重继承、零分配进程遥测（S3）以及用户态 `service-mm` 统一 4 KiB 页帧 / 2 MiB 块分配器解耦
-   - 常驻受监督 `service-net` 统一指标网络渠道（`Channel`）、跨 QEMU UDP L2 增量同步、ANSI/VT100 帧缓冲与跨 Workspace 受控通道
+   - RISC-V Native PIE ELF（全部 9/9 系统服务 + 全部 50/50 `/bin` 命令 = 59 个 4 KiB W^X PIE，含 `shell`、`env`、`ifconfig`/`ping`/`dns`/`curl`/`netstat`、`kill` 与 `top`）、流式环形管道与后台作业控制，以及 WASM（原生 `env` + 可选 WASI Preview 1）透明双轨执行
+   - 微内核 4KiB W^X 分页、按需弹性用户栈（K2）、进程注意力调度与 IPC 权重继承、零分配进程遥测（S3）、`ADR-T1` 轻量三层分支版本化环境变量（`/pkg/@env` + Session Overlay + 只读启动页）以及用户态 `service-mm` 统一 4 KiB 页帧 / 2 MiB 块分配器解耦
+   - 常驻受监督 `service-net` 统一指标网络渠道（`Channel`）与纯用户态零堆微协议栈（Ethernet II / ARP / IPv4 / ICMP / UDP-DNS / 单流 TCP + HTTP/1.x）、跨 QEMU UDP L2 增量同步、ANSI/VT100 帧缓冲与跨 Workspace 受控通道
 5. **[驱动接口契约与通道治理](architecture/driver-interface.md)**
    - 用户态驱动接口契约（`DriverContract`：常驻受监督 `blk` / `net` v1.0）、监督重启 VirtIO MMIO 静默复位与 `KCAP_DEV_MAP` 最小硬件隔离
    - `OpcodeSpec` 零膨胀通道分级（`Stable` / `Experimental` / `Deprecated`）与受控 `SYSTEM` 开关治理
-6. **[演进路线图](roadmap.md)**
-   - Phase 1、Phase 2 与 Foundation 1..5（4 核注意力 SMP、双区压缩 GC/扩容、进程注意力与流式管道/后台作业、PLIC 硬件中断 Tickless 低功耗、全服务 4 KiB W^X PIE + 统一 `service-mm` + 服务监督树 + 跨 QEMU UDP Lore 增量同步）完整闭环基线及 Phase 3 长期实验线
+6. **[权威架构决策集（ADR）](decisions/index.md)**
+   - [治理总纲与索引](decisions/index.md)：明确 **MVP 安全与极简治理红线**（舍弃过度内部密码学仪式，任何启动签名或重型密码学方案必须经用户显式裁决后方可立项）
+   - [核心基础架构决策（D2–D64）](decisions/foundations.md) 与 [目标架构演进决策（ADR-T1..ADR-T8）](decisions/target-architecture.md)
+7. **[演进路线图](roadmap.md)**
+   - Phase 1、Phase 2、Foundation 1..5 及 `ADR-T1` 三层版本化环境变量 + 用户态微网络工具集完整闭环基线及 Phase 3 长期实验线
 
 ## 远期架构研究笔记（`research/`，未合入主线）
 
