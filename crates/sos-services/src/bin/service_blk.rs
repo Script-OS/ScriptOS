@@ -321,6 +321,7 @@ fn handle_read(msg: &Message) {
         handle_disk1_read(msg, disk);
         return;
     }
+    let sender = unsafe { core::ptr::read_volatile(&msg.sender as *const u32) } as usize;
     let block_no = payload_u64(msg, 4) as usize;
     let hpa = payload_u64(msg, 12) as usize;
     let offset = payload_u32(msg, 20) as usize;
@@ -335,11 +336,18 @@ fn handle_read(msg: &Message) {
         reply(CMD_READ, ERR_OUT_OF_RANGE, 0, 0);
         return;
     }
-    if offset + BLOCK_SIZE > 0x20_0000 || !mm_map(hpa) {
+    if offset + BLOCK_SIZE > 0x20_0000 {
         putstr("[sos-services] service-blk: read block ");
         putdec(block_no);
-        putstr(" = InvalidArg (offset or shared block)\n");
+        putstr(" = InvalidArg (offset)\n");
         reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if let Err(code) = mm_map(hpa, sender) {
+        putstr("[sos-services] service-blk: read block ");
+        putdec(block_no);
+        putstr(" = map rejected\n");
+        reply(CMD_READ, code, 0, 0);
         return;
     }
     // SAFETY：RAM disk VA 由内核共享中间表 U=1 RW 映射（D50）；SCRATCH_VA
@@ -369,6 +377,7 @@ fn handle_write(msg: &Message) {
         reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
         return;
     }
+    let sender = unsafe { core::ptr::read_volatile(&msg.sender as *const u32) } as usize;
     let block_no = payload_u64(msg, 4) as usize;
     let hpa = payload_u64(msg, 12) as usize;
     let offset = payload_u32(msg, 20) as usize;
@@ -383,11 +392,18 @@ fn handle_write(msg: &Message) {
         reply(CMD_WRITE, ERR_OUT_OF_RANGE, 0, 0);
         return;
     }
-    if offset + BLOCK_SIZE > 0x20_0000 || !mm_map(hpa) {
+    if offset + BLOCK_SIZE > 0x20_0000 {
         putstr("[sos-services] service-blk: write block ");
         putdec(block_no);
-        putstr(" = InvalidArg (offset or shared block)\n");
+        putstr(" = InvalidArg (offset)\n");
         reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if let Err(code) = mm_map(hpa, sender) {
+        putstr("[sos-services] service-blk: write block ");
+        putdec(block_no);
+        putstr(" = map rejected\n");
+        reply(CMD_WRITE, code, 0, 0);
         return;
     }
     // SAFETY：同 handle_read（方向相反）。
@@ -546,9 +562,9 @@ fn handle_disk1_read(msg: &Message, disk: u32) {
     let bounce = drv.bounce_va();
     match virtio_transfer(DISK_VIRTIO, block_no, false) {
         Ok(()) => {
-            if !mm_map(hpa) {
-                putstr("[sos-services] service-blk: read disk 1 = InvalidArg (copy-out)\n");
-                reply(CMD_READ, ERR_INVALID_ARG, 0, 0);
+            if let Err(code) = mm_map(hpa, sender) {
+                putstr("[sos-services] service-blk: read disk 1 = map rejected (copy-out)\n");
+                reply(CMD_READ, code, 0, 0);
                 return;
             }
             copy_bytes(SCRATCH_VA + offset, bounce);
@@ -599,9 +615,9 @@ fn handle_disk1_write(msg: &Message) {
         reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa) {
-        putstr("[sos-services] service-blk: write disk 1 = InvalidArg (copy-in)\n");
-        reply(CMD_WRITE, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(hpa, sender) {
+        putstr("[sos-services] service-blk: write disk 1 = map rejected (copy-in)\n");
+        reply(CMD_WRITE, code, 0, 0);
         return;
     }
     let bounce = drv.bounce_va();
@@ -719,20 +735,20 @@ fn service_store_io(msg: &Message) -> bool {
     true
 }
 
-/// 经 MM map 命令把客户端区块 HPA 映射进自身根的 SCRATCH_VA（R|W）。
-/// 返回是否成功（失败已记日志）。
-fn mm_map(hpa: usize) -> bool {
+/// 经 MM map 命令按真实 IPC `sender` 归属校验把客户端区块（或 `hpa == 0` 调用方 `BlockLease`）映射进 SCRATCH_VA（R|W）。
+fn mm_map(hpa: usize, expected_owner: usize) -> Result<(), u32> {
     let mut req = Message::new();
     req.payload[0] = CMD_MAP;
     req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
     req.payload[12..20].copy_from_slice(&(SCRATCH_VA as u64).to_le_bytes());
     req.payload[20..28].copy_from_slice(&(PERM_RW as u64).to_le_bytes());
+    req.payload[28..32].copy_from_slice(&(expected_owner as u32).to_le_bytes());
     let err = syscall::ipc_send(MM_PID, &req);
     if err != Error::Success {
         putstr("[sos-services] service-blk: mm_map send failed err ");
         putdec(err as usize);
         putstr("\n");
-        return false;
+        return Err(ERR_INVALID_ARG);
     }
     let reply = loop {
         let msg = recv_reply();
@@ -750,7 +766,13 @@ fn mm_map(hpa: usize) -> bool {
         putdec(reply_err as usize);
         putstr("\n");
     }
-    reply_err == 0
+    if reply_err == 0 {
+        Ok(())
+    } else if reply_err == Error::CapDenied as u32 || reply_err == Error::CapExpired as u32 {
+        Err(ERR_CAP_DENIED)
+    } else {
+        Err(ERR_INVALID_ARG)
+    }
 }
 
 /// 等待并校验回复（payload[0] 应回显命令；由调用方按需再校验）。

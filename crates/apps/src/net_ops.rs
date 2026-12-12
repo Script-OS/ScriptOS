@@ -16,13 +16,14 @@ use crate::cmd::{
 use shared::{Error, Message};
 use sos_services::app_vfs::Client;
 use sos_services::console::putstr;
+use sos_services::endpoint::BlockLease;
 use sos_services::net_protocol::{
     NetIfSnapshot, CHANNEL_SIMULATED, CHANNEL_VIRTIO, CMD_DNS, CMD_HTTP, CMD_IFCONFIG, CMD_METRICS,
     CMD_PING, CMD_SWITCH, DNS_OP_RESOLVE, DNS_SRC_CACHE, DNS_SRC_LITERAL, DNS_SRC_WIRE,
     ERR_BAD_CHANNEL, ERR_BUF_TOO_SMALL, ERR_CAP_DENIED, ERR_CONN_REFUSED, ERR_DEVICE,
     ERR_DNS_NXDOMAIN, ERR_INVALID_ARG, ERR_NET_DOWN, ERR_PROTOCOL, ERR_SUCCESS, ERR_TIMEOUT,
     ERR_UNREACHABLE, HTTP_METHOD_GET, HTTP_METHOD_HEAD, IFCFG_OP_FLUSH_ARP, IFCFG_OP_FLUSH_DNS,
-    IFCFG_OP_GET, IFCFG_OP_SET_DNS, IFCFG_OP_SET_GW, IFCFG_OP_SET_IPV4, IFCFG_OP_SET_LINK, NET_PID,
+    IFCFG_OP_GET, IFCFG_OP_SET_DNS, IFCFG_OP_SET_GW, IFCFG_OP_SET_IPV4, IFCFG_OP_SET_LINK,
 };
 use sos_services::syscall;
 
@@ -142,14 +143,14 @@ fn fetch_if_snapshot() -> Result<NetIfSnapshot, u32> {
     *msg = Message::new();
     msg.payload[0] = CMD_IFCONFIG;
     msg.payload[1] = IFCFG_OP_GET;
-    msg.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    msg.payload[4..12].copy_from_slice(&BlockLease::WIRE_GPA_CALLER_LEASE.to_le_bytes());
     msg.payload[20..24].copy_from_slice(&0u32.to_le_bytes());
     msg.payload[24..28].copy_from_slice(&(snap_size as u32).to_le_bytes());
-    if syscall::ipc_send(NET_PID, msg) != Error::Success {
+    let Ok(net_pid) = client::send_to_net(msg) else {
         client::free_block(hpa);
         return Err(ERR_DEVICE);
-    }
-    let rep = client::wait_reply(NET_PID, CMD_IFCONFIG);
+    };
+    let rep = client::wait_reply(net_pid, CMD_IFCONFIG);
     let err = client::vu32(&rep, 4);
     if err != ERR_SUCCESS {
         client::free_block(hpa);
@@ -171,10 +172,10 @@ fn ifconfig_scalar_op(sub_op: u8, arg_byte: u8, ip: [u8; 4]) -> Result<(), u32> 
     msg.payload[1] = sub_op;
     msg.payload[2] = arg_byte;
     msg.payload[16..20].copy_from_slice(&ip);
-    if syscall::ipc_send(NET_PID, msg) != Error::Success {
+    let Ok(net_pid) = client::send_to_net(msg) else {
         return Err(ERR_DEVICE);
-    }
-    let rep = client::wait_reply(NET_PID, CMD_IFCONFIG);
+    };
+    let rep = client::wait_reply(net_pid, CMD_IFCONFIG);
     let err = client::vu32(&rep, 4);
     if err == ERR_SUCCESS {
         Ok(())
@@ -213,16 +214,16 @@ fn rpc_resolve_dns(host: &str, override_srv: [u8; 4], timeout_ms: u32) -> Result
     *msg = Message::new();
     msg.payload[0] = CMD_DNS;
     msg.payload[1] = DNS_OP_RESOLVE;
-    msg.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    msg.payload[4..12].copy_from_slice(&BlockLease::WIRE_GPA_CALLER_LEASE.to_le_bytes());
     msg.payload[12..16].copy_from_slice(&0u32.to_le_bytes());
     msg.payload[16..20].copy_from_slice(&(hb.len() as u32).to_le_bytes());
     msg.payload[20..24].copy_from_slice(&override_srv);
     msg.payload[24..28].copy_from_slice(&timeout_ms.to_le_bytes());
-    if syscall::ipc_send(NET_PID, msg) != Error::Success {
+    let Ok(net_pid) = client::send_to_net(msg) else {
         client::free_block(hpa);
         return Err(ERR_DEVICE);
-    }
-    let rep = client::wait_reply(NET_PID, CMD_DNS);
+    };
+    let rep = client::wait_reply(net_pid, CMD_DNS);
     client::free_block(hpa);
     let err = client::vu32(&rep, 4);
     if err != ERR_SUCCESS {
@@ -414,10 +415,10 @@ pub fn ifconfig() -> u32 {
             *msg = Message::new();
             msg.payload[0] = CMD_SWITCH;
             msg.payload[4..8].copy_from_slice(&target.to_le_bytes());
-            if syscall::ipc_send(NET_PID, msg) != Error::Success {
+            let Ok(net_pid) = client::send_to_net(msg) else {
                 return report_net_err("ifconfig", ERR_DEVICE);
-            }
-            let rep = client::wait_reply(NET_PID, CMD_SWITCH);
+            };
+            let rep = client::wait_reply(net_pid, CMD_SWITCH);
             let err = client::vu32(&rep, 4);
             if err != ERR_SUCCESS {
                 return report_net_err("ifconfig", err);
@@ -611,10 +612,10 @@ pub fn ping() -> u32 {
         msg.payload[10..12].copy_from_slice(&seq.to_le_bytes());
         msg.payload[12..16].copy_from_slice(&opts.timeout_ms.to_le_bytes());
         msg.payload[16..20].copy_from_slice(&(opts.payload_len as u32).to_le_bytes());
-        if syscall::ipc_send(NET_PID, msg) != Error::Success {
+        let Ok(net_pid) = client::send_to_net(msg) else {
             return report_net_err("ping", ERR_DEVICE);
-        }
-        let rep = client::wait_reply(NET_PID, CMD_PING);
+        };
+        let rep = client::wait_reply(net_pid, CMD_PING);
         let err = client::vu32(&rep, 4);
         match err {
             ERR_SUCCESS => {
@@ -777,7 +778,7 @@ pub fn curl() -> u32 {
     } else {
         HTTP_METHOD_GET
     };
-    msg.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    msg.payload[4..12].copy_from_slice(&BlockLease::WIRE_GPA_CALLER_LEASE.to_le_bytes());
     msg.payload[12..16].copy_from_slice(&(HTTP_REQ_OFF as u32).to_le_bytes());
     msg.payload[16..20].copy_from_slice(&(req_len as u32).to_le_bytes());
     msg.payload[20..24].copy_from_slice(&(HTTP_RESP_OFF as u32).to_le_bytes());
@@ -785,11 +786,11 @@ pub fn curl() -> u32 {
     msg.payload[28..30].copy_from_slice(&opts.url.port.to_le_bytes());
     msg.payload[30..32].copy_from_slice(&timeout_div10.to_le_bytes());
 
-    if syscall::ipc_send(NET_PID, msg) != Error::Success {
+    let Ok(net_pid) = client::send_to_net(msg) else {
         client::free_block(hpa);
         return report_net_err("curl", ERR_DEVICE);
-    }
-    let rep = client::wait_reply(NET_PID, CMD_HTTP);
+    };
+    let rep = client::wait_reply(net_pid, CMD_HTTP);
     let err = client::vu32(&rep, 4);
     if err != ERR_SUCCESS {
         client::free_block(hpa);
@@ -898,11 +899,11 @@ pub fn netstat() -> u32 {
             let msg = client::send_msg_mut();
             *msg = Message::new();
             msg.payload[0] = CMD_METRICS;
-            if syscall::ipc_send(NET_PID, msg) != Error::Success {
+            let Ok(net_pid) = client::send_to_net(msg) else {
                 out_str("netstat -> not running\n");
                 return 0;
-            }
-            let reply = client::wait_reply(NET_PID, CMD_METRICS);
+            };
+            let reply = client::wait_reply(net_pid, CMD_METRICS);
             let err = client::vu32(&reply, 4);
             let bps = client::vu64(&reply, 8);
             if err == 0 {

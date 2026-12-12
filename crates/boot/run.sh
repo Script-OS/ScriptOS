@@ -1456,6 +1456,9 @@ lsdev | grep virtio-blk | wc -l
 caps supervise-fault blk
 blktest
 lsdev
+ps ipc
+caps grants
+caps check-grant
 caps check-commit
 ps maps
 free -c
@@ -3901,6 +3904,11 @@ require(r"^\d+\s+virtio-blk\s+0x1000[0-9a-f]{4}\s+4KiB\s+\d+\s+ws0\s+blk\(pid=5\
 require(r"^\d+\s+virtio-net\s+0x1000[0-9a-f]{4}\s+4KiB\s+\d+\s+ws0\s+net\(pid=8\)\s+[1-9]\d*$", "lsdev 发现 ws0 virtio-net 用户态驱动与非零 PLIC IRQ 计数", st69, "ADR-T6&T9-Boot1")
 require(r"^fdt=dtb cpus=4 ram=512MiB timebase=\d+Hz ws=0 devs=[6-9]\d*$", "lsdev FDT 平台摘要行", st69, "ADR-T6&T9-Boot1")
 require(r"^blktest -> size ok", "service-blk 崩溃自愈重绑 IRQ 后正常响应块请求", st69, "ADR-T6&T9-Boot1")
+require(r"size\(u32->u64\)\[stable\]\[invk\]", "ADR-T4 ps ipc 展示 Invoke 同步调用三态契约", st69, "ADR-T4-Boot1")
+require(r"send\(blk->u64\)\[stable\]\[send\]", "ADR-T4 ps ipc 展示 Send 单向三态契约", st69, "ADR-T4-Boot1")
+require(r"read\(blk->u64\)\[stable\]\[strm\]", "ADR-T4 ps ipc 展示 Stream 流式三态契约", st69, "ADR-T4-Boot1")
+require(r"^caps grants pid 9 -> principal=\(uid=0x75736572, ws=0, pkg=0, pid=9\) base=0x03 active=[1-9]\d*$", "ADR-T5 caps grants 展示正交四元组 Principal 与活跃作用域化 Grant", st69, "ADR-T5-Boot1")
+require(r"^caps: grant-ipc verified \(handle-delegate=ok, hpa-spoof=CapDenied, path-prefix=ok, narrow-delegate=ok, svc-tag=ok, rollback-immunity=ok\)$", "ADR-T4/T5 代际句柄委托、HPA 伪造拦截、路径/服务作用域 Grant、单调收窄与回滚免疫自检", st69, "ADR-T4&T5-Boot1")
 require(r"^caps: adr-t7 verified \(aslr=DegradedNoEntropy, distinct-bases=ok, overcommit=NoSpace, commit-ledger=ok\)$", "ADR-T7 PIE ASLR 与零超售承诺账本自检", st69, "ADR-T7-Boot1")
 require(r"^ps maps -> ok \(\d+ procs, arena=0x44000000\.\.0x4fe00000, entropy=DegradedNoEntropy\)$", "ps maps 展示 PIE ASLR 布局与熵源状态", st69, "ADR-T7-Boot1")
 require(r"^commit \(4K\)\s+\d+ KiB\s+\d+ KiB\s+\d+ KiB\s+\d+/\d+ pages \(rsv=\d+p, no-overcommit\)$", "free -c 展示显式物理页承诺账本", st69, "ADR-T7-Boot1")

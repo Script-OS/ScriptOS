@@ -31,7 +31,8 @@ use sos_services::bin_protocol::BIN_APPS;
 use sos_services::blk_protocol::{
     BLK_PID, BLOCK_SIZE, CMD_READ as BLK_CMD_READ, CMD_SIZE as BLK_CMD_SIZE,
     CMD_WRITE as BLK_CMD_WRITE, DISK_ID_OFF_SIZE, DISK_VIRTIO,
-    ERR_OUT_OF_RANGE as BLK_ERR_OUT_OF_RANGE, ERR_SUCCESS as BLK_ERR_SUCCESS,
+    ERR_CAP_DENIED as BLK_ERR_CAP_DENIED, ERR_OUT_OF_RANGE as BLK_ERR_OUT_OF_RANGE,
+    ERR_SUCCESS as BLK_ERR_SUCCESS,
 };
 use sos_services::cap_policy::{
     decode_tmpl_get_reply, encode_tmpl_apply_req, encode_tmpl_get_req, encode_tmpl_register_req,
@@ -39,10 +40,11 @@ use sos_services::cap_policy::{
 };
 use sos_services::cap_protocol::{
     CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_SAFE_ACCESS, CAP_STORE_READ,
-    CAP_TARGET_CALLER_SHELL, CAP_TARGET_USER, CMD_CAP_GRANT, CMD_CAP_REVOKE, CMD_CAP_TEMPLATE,
-    CMD_PKG_SAFE, CMD_SYSTEM_POLICY, CMD_SYSTEM_REQUEST, CMD_SYSTEM_TICKET, PKG_SAFE_GRANT,
-    PKG_SAFE_NAME_MAX, PKG_SAFE_REVOKE, SYS_OP_SET_EXPERIMENTAL, SYS_OP_SET_MAX_SAFE_TTL,
-    SYS_OP_SET_USER_CAPS, SYS_OP_SET_WS_QUOTA,
+    CAP_TARGET_CALLER_SHELL, CAP_TARGET_USER, CMD_CAP_GRANT, CMD_CAP_GRANT_SCOPED,
+    CMD_CAP_LIST_GRANTS, CMD_CAP_QUERY_SCOPED, CMD_CAP_REVOKE, CMD_CAP_REVOKE_SCOPED,
+    CMD_CAP_TEMPLATE, CMD_PKG_SAFE, CMD_SYSTEM_POLICY, CMD_SYSTEM_REQUEST, CMD_SYSTEM_TICKET,
+    PKG_SAFE_GRANT, PKG_SAFE_NAME_MAX, PKG_SAFE_REVOKE, SYS_OP_SET_EXPERIMENTAL,
+    SYS_OP_SET_MAX_SAFE_TTL, SYS_OP_SET_USER_CAPS, SYS_OP_SET_WS_QUOTA,
 };
 use sos_services::chan_frame::{
     encode_frame, frame_count, FrameAssembler, FrameError, CHAN_FRAME_MAGIC, CHAN_FRAME_MAX,
@@ -51,13 +53,22 @@ use sos_services::chan_frame::{
 use sos_services::aslr::{EntropyQuality, PIE_ASLR_MAX_VA, PIE_ASLR_MIN_VA};
 use sos_services::console::{putdec, puthex, puthex32, puthex8, putstr};
 use sos_services::elf::PIE_DEFAULT_BASE;
+use sos_services::endpoint::{decode_lookup_reply, encode_lookup_handle_req, BlockLease};
+use sos_services::grant::{
+    decode_list_entry_reply, decode_list_principal_reply, decode_scoped_query_reply,
+    encode_scoped_grant_req, encode_scoped_query_req, encode_scoped_revoke_req, GrantScope,
+    QueryScope, ScopedGrantReq, GRANT_MAX_DEPTH, LIST_GRANTS_OP_ENTRY, LIST_GRANTS_OP_PRINCIPAL,
+    TARGET_CALLER_SHELL_U16,
+};
 use sos_services::mm_protocol::{
     decode_mem_info_reply, CMD_MEM_INFO, CMD_MM_COMMIT, COMMIT_OP_ADD, COMMIT_OP_QUERY,
     COMMIT_OP_SET, COMMIT_OP_SUB, PERM_RW,
 };
 use sos_services::net_protocol::{
-    CHANNEL_VIRTIO, CMD_RECV as NET_CMD_RECV, CMD_SEND as NET_CMD_SEND,
-    CMD_SWITCH as NET_CMD_SWITCH, ERR_SUCCESS as NET_ERR_SUCCESS, NET_PID,
+    NetIfSnapshot, CHANNEL_VIRTIO, CMD_IFCONFIG as NET_CMD_IFCONFIG,
+    CMD_METRICS as NET_CMD_METRICS, CMD_RECV as NET_CMD_RECV, CMD_SEND as NET_CMD_SEND,
+    CMD_SWITCH as NET_CMD_SWITCH, ERR_CAP_DENIED as NET_ERR_CAP_DENIED,
+    ERR_SUCCESS as NET_ERR_SUCCESS, IFCFG_OP_GET as NET_IFCFG_OP_GET, NET_PID,
 };
 use sos_services::package_image::ActiveSelection;
 use sos_services::pm_protocol::{
@@ -67,7 +78,7 @@ use sos_services::pm_protocol::{
     CMD_WS_OP, DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID, KILL_TARGET_JOB, KILL_TARGET_PID,
     MM_PID, PM_PID,
 };
-use sos_services::reg_protocol::CMD_QUERY_SCHEMA;
+use sos_services::reg_protocol::{CMD_LOOKUP, CMD_QUERY_SCHEMA, KIND_PROC, NAME_PM};
 use sos_services::schema::{decode_query_reply, encode_query_req, OpcodeSpec, DRIVER_CONTRACTS};
 use sos_services::shell_protocol::{
     APP_CRASH, APP_HELLO, APP_NET, APP_PATH, APP_WASM, CMD_PS, CMD_RUN, SHELL_ARGV_MAX,
@@ -78,6 +89,7 @@ use sos_services::store_protocol::{
     CMD_VOLUME_USAGE as STORE_CMD_VOLUME_USAGE, ERR_CAP_DENIED as STORE_ERR_CAP_DENIED, ST_PID,
 };
 use sos_services::syscall;
+use sos_services::vfs_protocol::{ERR_CAP_DENIED as VFS_ERR_CAP_DENIED, NAME_VFS};
 
 /// QEMU virt CLINT 时钟频率：10 MHz => 1 ms = 10_000 ticks。
 const TICKS_PER_MS: u64 = 10_000;
@@ -1851,6 +1863,8 @@ fn print_spec(spec: &OpcodeSpec) {
     putstr(spec.ret_label());
     putstr(")[");
     putstr(spec.channel_label());
+    putstr("][");
+    putstr(spec.ipc_mode_label());
     putstr("]");
     let cm = spec.cap_mask as u32;
     if cm != 0 {
@@ -3087,6 +3101,12 @@ pub fn caps() -> u32 {
             return 0;
         }
         match first {
+            "grants" => return caps_list_grants(),
+            "grant-path" => return caps_grant_path(),
+            "revoke-path" => return caps_revoke_path(),
+            "grant-svc" => return caps_grant_svc(),
+            "revoke-svc" => return caps_revoke_svc(),
+            "check-grant" => return check_grant_and_lease(),
             "template" => return caps_template(),
             "system" => return caps_system(),
             "grant-pkg-safe" | "revoke-pkg-safe" => {
@@ -4228,11 +4248,12 @@ fn verify_pattern() -> bool {
     true
 }
 
-fn blktest_with_hpa(hpa: usize) -> u32 {
+fn blktest_with_hpa(_hpa: usize) -> u32 {
+    let lease_gpa = BlockLease::WIRE_GPA_CALLER_LEASE as usize;
     let msg = client::send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = BLK_CMD_SIZE;
-    let serr = syscall::ipc_send(BLK_PID, msg);
+    let serr = client::send_to_service(2, BLK_PID, msg);
     if serr != Error::Success {
         putstr("blktest size send failed err ");
         putdec(serr as usize);
@@ -4251,7 +4272,7 @@ fn blktest_with_hpa(hpa: usize) -> u32 {
     }
 
     write_pattern();
-    let err = client::blk_io(BLK_CMD_WRITE, BLK_TEST_BLOCK, hpa, BLK_BUF_OFF);
+    let err = client::blk_io(BLK_CMD_WRITE, BLK_TEST_BLOCK, lease_gpa, BLK_BUF_OFF);
     if err != BLK_ERR_SUCCESS {
         putstr("blktest write -> blk error ");
         putdec(err as usize);
@@ -4260,7 +4281,7 @@ fn blktest_with_hpa(hpa: usize) -> u32 {
     }
 
     corrupt_buffer();
-    let err = client::blk_io(BLK_CMD_READ, BLK_TEST_BLOCK, hpa, BLK_BUF_OFF);
+    let err = client::blk_io(BLK_CMD_READ, BLK_TEST_BLOCK, lease_gpa, BLK_BUF_OFF);
     if err != BLK_ERR_SUCCESS {
         putstr("blktest read -> blk error ");
         putdec(err as usize);
@@ -4276,7 +4297,7 @@ fn blktest_with_hpa(hpa: usize) -> u32 {
     }
     putstr("blktest -> read/write roundtrip byte-exact (block 42, 512B via service-blk shared-block data plane)\n");
 
-    let err = client::blk_io(BLK_CMD_READ, block_count, hpa, BLK_BUF_OFF);
+    let err = client::blk_io(BLK_CMD_READ, block_count, lease_gpa, BLK_BUF_OFF);
     if err == BLK_ERR_OUT_OF_RANGE {
         putstr("blktest -> out-of-range block ");
         putdec(block_count as usize);
@@ -5353,5 +5374,736 @@ pub fn lsdev() -> u32 {
     out_str(" devs=");
     out_str(lsdev_fmt_u64(summary.dev_count as u64, &mut b4));
     out_str("\n");
+    0
+}
+
+// ---------------------------------------------------------------------------
+// 11. ADR-T4 / ADR-T5 Scoped Grant CLI & Adversarial Verification
+// ---------------------------------------------------------------------------
+
+fn parse_fs_rights_arg(s: &str) -> Option<u32> {
+    match s {
+        "r" | "R" | "read" | "FS_READ" => Some(CAP_FS_READ),
+        "w" | "W" | "write" | "FS_WRITE" => Some(CAP_FS_WRITE),
+        "rw" | "RW" => Some(CAP_FS_READ | CAP_FS_WRITE),
+        "s" | "S" | "safe" | "SAFE_ACCESS" => Some(CAP_SAFE_ACCESS),
+        "rs" | "RS" => Some(CAP_FS_READ | CAP_SAFE_ACCESS),
+        "rws" | "RWS" => Some(CAP_FS_READ | CAP_FS_WRITE | CAP_SAFE_ACCESS),
+        _ => parse_u32_mask(s).filter(|&m| m != 0 && (m & !ALL_USER_CAP_MASK) == 0),
+    }
+}
+
+fn parse_svc_rights_arg(s: &str) -> Option<u32> {
+    match s {
+        "ipc" | "IPC_USE" => Some(CAP_IPC_USE),
+        "store" | "STORE_READ" => Some(CAP_STORE_READ),
+        _ => parse_u32_mask(s).filter(|&m| m != 0 && (m & !ALL_USER_CAP_MASK) == 0),
+    }
+}
+
+fn parse_tag4_padded(s: &str) -> Option<[u8; 4]> {
+    let b = s.as_bytes();
+    if b.is_empty() || b.len() > 4 || b.contains(&0) {
+        return None;
+    }
+    let mut out = [b' '; 4];
+    out[..b.len()].copy_from_slice(b);
+    Some(out)
+}
+
+fn send_scoped_grant(req: &ScopedGrantReq) -> Result<usize, Error> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    encode_scoped_grant_req(&mut msg.payload, req);
+    let serr = client::send_to_service(0, PM_PID, msg);
+    if serr != Error::Success {
+        return Err(serr);
+    }
+    let rep = client::wait_reply(PM_PID, CMD_CAP_GRANT_SCOPED);
+    let status = syscall::err_of(client::vu32(&rep, 4) as usize);
+    if status == Error::Success {
+        Ok(client::vu32(&rep, 8) as usize)
+    } else {
+        Err(status)
+    }
+}
+
+fn send_scoped_revoke(
+    target_pid: u16,
+    rights: u32,
+    scope: &GrantScope,
+    exact_scope: bool,
+) -> Result<usize, Error> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    encode_scoped_revoke_req(&mut msg.payload, target_pid, rights, scope, exact_scope);
+    let serr = client::send_to_service(0, PM_PID, msg);
+    if serr != Error::Success {
+        return Err(serr);
+    }
+    let rep = client::wait_reply(PM_PID, CMD_CAP_REVOKE_SCOPED);
+    let status = syscall::err_of(client::vu32(&rep, 4) as usize);
+    if status == Error::Success {
+        Ok(client::vu32(&rep, 8) as usize)
+    } else {
+        Err(status)
+    }
+}
+
+fn caps_list_grants() -> u32 {
+    let target_in = match arg_str(1) {
+        Some(s) => match parse_pid(s).filter(|&p| p > 0 && p <= u16::MAX as usize) {
+            Some(p) => p as u16,
+            None => {
+                putstr("caps grants: invalid pid\n");
+                return 2;
+            }
+        },
+        None => TARGET_CALLER_SHELL_U16,
+    };
+    if arg_str(2).is_some() {
+        putstr("usage: caps grants [pid]\n");
+        return 2;
+    }
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_CAP_LIST_GRANTS;
+    msg.payload[1] = LIST_GRANTS_OP_PRINCIPAL;
+    msg.payload[4..6].copy_from_slice(&target_in.to_le_bytes());
+    if client::send_to_service(0, PM_PID, msg) != Error::Success {
+        putstr("caps grants: pm send failed\n");
+        return 1;
+    }
+    let rep = client::wait_reply(PM_PID, CMD_CAP_LIST_GRANTS);
+    let (principal, base_caps, count) = match decode_list_principal_reply(&rep.payload) {
+        Ok(v) => v,
+        Err(e) => {
+            putstr("caps grants -> ");
+            putstr(pm_err_name(e));
+            putstr("\n");
+            return 1;
+        }
+    };
+    putstr("caps grants pid ");
+    putdec(principal.pid as usize);
+    putstr(" -> principal=(uid=0x");
+    puthex32(principal.user_id as usize);
+    putstr(", ws=");
+    putdec(principal.ws_id as usize);
+    putstr(", pkg=");
+    putdec(principal.pkg_id as usize);
+    putstr(", pid=");
+    putdec(principal.pid as usize);
+    putstr(") base=0x");
+    puthex8(base_caps as usize);
+    putstr(" active=");
+    putdec(count as usize);
+    putstr("\n");
+
+    for i in 0..(count as usize) {
+        let req = client::send_msg_mut();
+        *req = Message::new();
+        req.payload[0] = CMD_CAP_LIST_GRANTS;
+        req.payload[1] = LIST_GRANTS_OP_ENTRY;
+        req.payload[2] = i as u8;
+        req.payload[4..6].copy_from_slice(&principal.pid.to_le_bytes());
+        if client::send_to_service(0, PM_PID, req) != Error::Success {
+            break;
+        }
+        let er = client::wait_reply(PM_PID, CMD_CAP_LIST_GRANTS);
+        let Ok(info) = decode_list_entry_reply(&er.payload) else {
+            break;
+        };
+        putstr("  [");
+        putdec(i);
+        putstr("] scope=");
+        match &info.scope {
+            GrantScope::Any => putstr("any"),
+            GrantScope::PathPrefix { len, bytes } => {
+                putstr("path:");
+                if let Ok(s) = core::str::from_utf8(&bytes[..(*len as usize)]) {
+                    putstr(s);
+                }
+            }
+            GrantScope::ServiceTag(tag) => {
+                putstr("svc:");
+                for &b in trim_ascii(tag) {
+                    let _ = syscall::putchar(b);
+                }
+            }
+        }
+        putstr(" rights=0x");
+        puthex8(info.rights as usize);
+        putstr(" depth=");
+        putdec(info.max_depth as usize);
+        putstr(" ttl=");
+        if info.rem_ttl_ms == u32::MAX {
+            putstr("inf\n");
+        } else {
+            putdec(info.rem_ttl_ms as usize);
+            putstr("ms\n");
+        }
+    }
+    0
+}
+
+fn caps_grant_path() -> u32 {
+    let (Some(prefix), Some(rights_s)) = (arg_str(1), arg_str(2)) else {
+        putstr("usage: caps grant-path <prefix> <r|w|rw|s|rws> [ttl_ms] [depth] [pid]\n");
+        return 2;
+    };
+    let Ok(scope) = GrantScope::path_prefix(prefix.as_bytes()) else {
+        putstr("caps grant-path -> InvalidArg\n");
+        return 1;
+    };
+    let Some(rights) = parse_fs_rights_arg(rights_s) else {
+        putstr("caps grant-path -> InvalidArg\n");
+        return 2;
+    };
+    let default_ttl = if (rights & CAP_SAFE_ACCESS) != 0 { 10_000 } else { 0 };
+    let ttl_ms = match arg_str(3) {
+        Some(s) => match parse_u64(s).filter(|&v| v <= u32::MAX as u64) {
+            Some(v) => v as u32,
+            None => {
+                putstr("caps grant-path -> InvalidArg\n");
+                return 2;
+            }
+        },
+        None => default_ttl,
+    };
+    let max_depth = match arg_str(4) {
+        Some(s) => match parse_u64(s).filter(|&v| v <= GRANT_MAX_DEPTH as u64) {
+            Some(v) => v as u8,
+            None => {
+                putstr("caps grant-path -> InvalidArg\n");
+                return 2;
+            }
+        },
+        None => GRANT_MAX_DEPTH,
+    };
+    let target_pid = match arg_str(5) {
+        Some(s) => match parse_pid(s).filter(|&p| p > 0 && p <= u16::MAX as usize) {
+            Some(p) => p as u16,
+            None => {
+                putstr("caps grant-path -> InvalidPid\n");
+                return 2;
+            }
+        },
+        None => TARGET_CALLER_SHELL_U16,
+    };
+    match send_scoped_grant(&ScopedGrantReq {
+        target_pid,
+        rights,
+        ttl_ms,
+        max_depth,
+        delegate: false,
+        scope,
+    }) {
+        Ok(resolved) => {
+            putstr("caps grant-path ");
+            putstr(prefix);
+            putstr(" -> ok (pid=");
+            putdec(resolved);
+            putstr(", rights=0x");
+            puthex8(rights as usize);
+            putstr(", depth=");
+            putdec(max_depth as usize);
+            putstr(")\n");
+            0
+        }
+        Err(e) => {
+            putstr("caps grant-path ");
+            putstr(prefix);
+            putstr(" -> ");
+            putstr(pm_err_name(e));
+            putstr("\n");
+            1
+        }
+    }
+}
+
+fn caps_revoke_path() -> u32 {
+    let Some(prefix) = arg_str(1) else {
+        putstr("usage: caps revoke-path <prefix> [r|w|rw|s|rws] [pid]\n");
+        return 2;
+    };
+    let Ok(scope) = GrantScope::path_prefix(prefix.as_bytes()) else {
+        putstr("caps revoke-path -> InvalidArg\n");
+        return 1;
+    };
+    let rights = match arg_str(2) {
+        Some(s) => match parse_fs_rights_arg(s) {
+            Some(r) => r,
+            None => {
+                putstr("caps revoke-path -> InvalidArg\n");
+                return 2;
+            }
+        },
+        None => CAP_FS_READ | CAP_FS_WRITE | CAP_SAFE_ACCESS,
+    };
+    let target_pid = match arg_str(3) {
+        Some(s) => match parse_pid(s).filter(|&p| p > 0 && p <= u16::MAX as usize) {
+            Some(p) => p as u16,
+            None => {
+                putstr("caps revoke-path -> InvalidPid\n");
+                return 2;
+            }
+        },
+        None => TARGET_CALLER_SHELL_U16,
+    };
+    match send_scoped_revoke(target_pid, rights, &scope, false) {
+        Ok(touched) => {
+            putstr("caps revoke-path ");
+            putstr(prefix);
+            putstr(" -> ok (revoked=");
+            putdec(touched);
+            putstr(")\n");
+            0
+        }
+        Err(e) => {
+            putstr("caps revoke-path ");
+            putstr(prefix);
+            putstr(" -> ");
+            putstr(pm_err_name(e));
+            putstr("\n");
+            1
+        }
+    }
+}
+
+fn caps_grant_svc() -> u32 {
+    let Some(tag_s) = arg_str(1) else {
+        putstr("usage: caps grant-svc <tag> [cap] [ttl_ms] [depth] [pid]\n");
+        return 2;
+    };
+    let Some(tag4) = parse_tag4_padded(tag_s) else {
+        putstr("caps grant-svc -> InvalidArg\n");
+        return 2;
+    };
+    let default_cap = if tag4 == *b"stor" { CAP_STORE_READ } else { CAP_IPC_USE };
+    let rights = match arg_str(2) {
+        Some(s) => match parse_svc_rights_arg(s) {
+            Some(r) => r,
+            None => {
+                putstr("caps grant-svc -> InvalidArg\n");
+                return 2;
+            }
+        },
+        None => default_cap,
+    };
+    let ttl_ms = arg_str(3).and_then(parse_u64).unwrap_or(0) as u32;
+    let max_depth = arg_str(4)
+        .and_then(parse_u64)
+        .map(|v| v.min(GRANT_MAX_DEPTH as u64) as u8)
+        .unwrap_or(GRANT_MAX_DEPTH);
+    let target_pid = arg_str(5)
+        .and_then(parse_pid)
+        .map(|p| p as u16)
+        .unwrap_or(TARGET_CALLER_SHELL_U16);
+    match send_scoped_grant(&ScopedGrantReq {
+        target_pid,
+        rights,
+        ttl_ms,
+        max_depth,
+        delegate: false,
+        scope: GrantScope::ServiceTag(tag4),
+    }) {
+        Ok(resolved) => {
+            putstr("caps grant-svc ");
+            putstr(tag_s);
+            putstr(" -> ok (pid=");
+            putdec(resolved);
+            putstr(", rights=0x");
+            puthex8(rights as usize);
+            putstr(", depth=");
+            putdec(max_depth as usize);
+            putstr(")\n");
+            0
+        }
+        Err(e) => {
+            putstr("caps grant-svc ");
+            putstr(tag_s);
+            putstr(" -> ");
+            putstr(pm_err_name(e));
+            putstr("\n");
+            1
+        }
+    }
+}
+
+fn caps_revoke_svc() -> u32 {
+    let Some(tag_s) = arg_str(1) else {
+        putstr("usage: caps revoke-svc <tag> [cap] [pid]\n");
+        return 2;
+    };
+    let Some(tag4) = parse_tag4_padded(tag_s) else {
+        putstr("caps revoke-svc -> InvalidArg\n");
+        return 2;
+    };
+    let default_cap = if tag4 == *b"stor" { CAP_STORE_READ } else { CAP_IPC_USE };
+    let rights = match arg_str(2) {
+        Some(s) => match parse_svc_rights_arg(s) {
+            Some(r) => r,
+            None => {
+                putstr("caps revoke-svc -> InvalidArg\n");
+                return 2;
+            }
+        },
+        None => default_cap,
+    };
+    let target_pid = arg_str(3)
+        .and_then(parse_pid)
+        .map(|p| p as u16)
+        .unwrap_or(TARGET_CALLER_SHELL_U16);
+    match send_scoped_revoke(target_pid, rights, &GrantScope::ServiceTag(tag4), false) {
+        Ok(touched) => {
+            putstr("caps revoke-svc ");
+            putstr(tag_s);
+            putstr(" -> ok (revoked=");
+            putdec(touched);
+            putstr(")\n");
+            0
+        }
+        Err(e) => {
+            putstr("caps revoke-svc ");
+            putstr(tag_s);
+            putstr(" -> ");
+            putstr(pm_err_name(e));
+            putstr("\n");
+            1
+        }
+    }
+}
+
+fn net_metrics_status() -> u32 {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = NET_CMD_METRICS;
+    let Ok(net_pid) = client::send_to_net(msg) else {
+        return 0xFFFF;
+    };
+    let rep = client::wait_reply(net_pid, NET_CMD_METRICS);
+    client::vu32(&rep, 4)
+}
+
+/// ADR-T4 + ADR-T5 端到端对抗自检（`caps check-grant`）：
+/// 1. `service-ipc-reg` 按服务名委托 `HANDLE_RIGHT_SEND` 代际能力句柄（含 `vfs` 与 `pm`）；
+/// 2. `BlockLease`（`gpa == 0`）受控零拷贝正常读写，伪造外部物理块 `HPA` 被 `service-blk`/`service-net` 严格拒止（`CapDenied`）；
+/// 3. VFS 路径前缀作用域化 Grant 放行授权子树、拒止兄弟路径与 `..` 目录穿越及整分支快照越权；
+/// 4. 进程间 `GRANT_FLAG_DELEGATE` 单调收窄强制校验（扩权/平级深度拒止，严格子集放行）；
+/// 5. `ServiceTag("net ")` 跨服务隔离（仅 `"stor"` 标签拒止网络请求，授予 `"net "` 标签即刻放行）；
+/// 6. 凭据脱离文件快照回滚（`GrantTable` 撤销在 Lore 分支 `rollback` 后绝不复活，而 `/data` 文件内容精确回退）。
+fn check_grant_and_lease() -> u32 {
+    // 1. ADR-T4: Verify delegated EndpointHandle from service-ipc-reg for NAME_VFS and NAME_PM.
+    let mut self_pid = 0u16;
+    for &(tag, expect_pid) in &[(NAME_VFS, 6usize), (NAME_PM, PM_PID)] {
+        let req = client::send_msg_mut();
+        *req = Message::new();
+        encode_lookup_handle_req(&mut req.payload, tag);
+        if syscall::ipc_send(IP_PID, req) != Error::Success {
+            putstr("caps: check-grant lookup send failed\n");
+            return 1;
+        }
+        let rep = client::wait_reply(IP_PID, CMD_LOOKUP);
+        if self_pid == 0 {
+            self_pid = rep.recver as u16;
+        }
+        let Ok(binding) = decode_lookup_reply(&rep.payload) else {
+            putstr("caps: check-grant lookup decode failed\n");
+            return 1;
+        };
+        let Some(slot) = binding.delegated_slot else {
+            putstr("caps: check-grant missing delegated handle slot\n");
+            return 1;
+        };
+        if binding.owner_pid != expect_pid || binding.kind != KIND_PROC {
+            let _ = syscall::handle_drop(slot);
+            putstr("caps: check-grant unexpected lookup binding\n");
+            return 1;
+        }
+        let _ = syscall::handle_drop(slot);
+    }
+    if self_pid <= NET_PID as u16 {
+        putstr("caps: check-grant invalid self pid\n");
+        return 1;
+    }
+
+    // 2. ADR-T4: Zero-HPA BlockLease works, while spoofed foreign 2MiB HPA (0x8100_0000) is CapDenied.
+    let mut vfs = Client::new();
+    let mut branch_buf = [0u8; 32];
+    let Ok((branch_len, _, _)) = vfs.overlay_status(&mut branch_buf) else {
+        putstr("caps: check-grant overlay_status failed\n");
+        return 1;
+    };
+    if branch_len == 0 || branch_len > branch_buf.len() {
+        putstr("caps: check-grant invalid branch name\n");
+        return 1;
+    }
+    let blk_ok = client::blk_io(
+        BLK_CMD_READ,
+        0,
+        BlockLease::WIRE_GPA_CALLER_LEASE as usize,
+        BLK_BUF_OFF,
+    );
+    if blk_ok != BLK_ERR_SUCCESS {
+        putstr("caps: check-grant zero-HPA BlockLease blk_io failed\n");
+        return 1;
+    }
+    let spoof_hpa = 0x8100_0000usize;
+    if client::blk_io(BLK_CMD_READ, 0, spoof_hpa, 0) != BLK_ERR_CAP_DENIED {
+        putstr("caps: check-grant blk foreign HPA spoof was not CapDenied\n");
+        return 1;
+    }
+    {
+        let msg = client::send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = NET_CMD_IFCONFIG;
+        msg.payload[1] = NET_IFCFG_OP_GET;
+        msg.payload[4..12].copy_from_slice(&(spoof_hpa as u64).to_le_bytes());
+        msg.payload[24..28]
+            .copy_from_slice(&(core::mem::size_of::<NetIfSnapshot>() as u32).to_le_bytes());
+        let Ok(npid) = client::send_to_net(msg) else {
+            putstr("caps: check-grant net spoof probe send failed\n");
+            return 1;
+        };
+        let nrep = client::wait_reply(npid, NET_CMD_IFCONFIG);
+        if client::vu32(&nrep, 4) != NET_ERR_CAP_DENIED {
+            putstr("caps: check-grant net foreign HPA spoof was not CapDenied\n");
+            return 1;
+        }
+    }
+
+    // 3. ADR-T5: PathPrefix VFS enforcement + sibling/traversal/whole-branch confinement.
+    let _ = vfs.mkdir(b"/tmp/_cg_ok");
+    let _ = vfs.mkdir(b"/tmp/_cg_no");
+    if vfs.write(b"/tmp/_cg_ok/a.txt", b"seed-ok").is_err()
+        || vfs.write(b"/tmp/_cg_no/b.txt", b"secret").is_err()
+    {
+        putstr("caps: check-grant tmp seed write failed\n");
+        return 1;
+    }
+    if send_scoped_revoke(
+        self_pid,
+        CAP_FS_READ | CAP_FS_WRITE,
+        &GrantScope::Any,
+        false,
+    )
+    .is_err()
+    {
+        putstr("caps: check-grant self Any FS revoke failed\n");
+        return 1;
+    }
+    let narrow_scope = GrantScope::path_prefix(b"/tmp/_cg_ok").unwrap();
+    if send_scoped_grant(&ScopedGrantReq {
+        target_pid: self_pid,
+        rights: CAP_FS_READ | CAP_FS_WRITE,
+        ttl_ms: 15_000,
+        max_depth: 2,
+        delegate: false,
+        scope: narrow_scope,
+    })
+    .is_err()
+    {
+        putstr("caps: check-grant narrow PathPrefix grant failed\n");
+        return 1;
+    }
+    let mut rbuf = [0u8; 32];
+    if vfs.write(b"/tmp/_cg_ok/a.txt", b"scoped-ok").is_err()
+        || vfs.read(b"/tmp/_cg_ok/a.txt", &mut rbuf) != Ok(9)
+        || &rbuf[..9] != b"scoped-ok"
+    {
+        putstr("caps: check-grant allowed PathPrefix R/W failed\n");
+        return 1;
+    }
+    if vfs.read(b"/tmp/_cg_no/b.txt", &mut rbuf) != Err(VFS_ERR_CAP_DENIED) {
+        putstr("caps: check-grant sibling path was not CapDenied\n");
+        return 1;
+    }
+    if vfs.read(b"/tmp/_cg_ok/../_cg_no/b.txt", &mut rbuf) != Err(VFS_ERR_CAP_DENIED) {
+        putstr("caps: check-grant '..' traversal path was not CapDenied\n");
+        return 1;
+    }
+    if vfs.snapshot(b"cg_should_deny") != Err(VFS_ERR_CAP_DENIED) {
+        putstr("caps: check-grant whole-branch snapshot under narrow prefix was not CapDenied\n");
+        return 1;
+    }
+
+    // 4. ADR-T5: Monotonic narrowing delegation (widened scope & non-decreasing depth rejected; strict subset allowed).
+    if send_scoped_grant(&ScopedGrantReq {
+        target_pid: self_pid,
+        rights: CAP_FS_READ,
+        ttl_ms: 5_000,
+        max_depth: 1,
+        delegate: true,
+        scope: GrantScope::path_prefix(b"/tmp").unwrap(),
+    }) != Err(Error::CapDenied)
+    {
+        putstr("caps: check-grant widened scope delegation was not CapDenied\n");
+        return 1;
+    }
+    if send_scoped_grant(&ScopedGrantReq {
+        target_pid: self_pid,
+        rights: CAP_FS_READ,
+        ttl_ms: 5_000,
+        max_depth: 2,
+        delegate: true,
+        scope: GrantScope::path_prefix(b"/tmp/_cg_ok/sub").unwrap(),
+    }) != Err(Error::CapDenied)
+    {
+        putstr("caps: check-grant non-decreasing depth delegation was not CapDenied\n");
+        return 1;
+    }
+    if send_scoped_grant(&ScopedGrantReq {
+        target_pid: self_pid,
+        rights: CAP_FS_READ,
+        ttl_ms: 5_000,
+        max_depth: 1,
+        delegate: true,
+        scope: GrantScope::path_prefix(b"/tmp/_cg_ok/sub").unwrap(),
+    })
+    .is_err()
+    {
+        putstr("caps: check-grant valid narrowed delegation failed\n");
+        return 1;
+    }
+
+    // 5. ADR-T5: ServiceTag("net ") cross-service isolation.
+    if send_scoped_revoke(self_pid, CAP_IPC_USE, &GrantScope::Any, false).is_err() {
+        putstr("caps: check-grant self IPC_USE revoke failed\n");
+        return 1;
+    }
+    if net_metrics_status() != NET_ERR_CAP_DENIED {
+        putstr("caps: check-grant net without IPC_USE was not CapDenied\n");
+        return 1;
+    }
+    if send_scoped_grant(&ScopedGrantReq {
+        target_pid: self_pid,
+        rights: CAP_IPC_USE,
+        ttl_ms: 10_000,
+        max_depth: 1,
+        delegate: false,
+        scope: GrantScope::ServiceTag(*b"stor"),
+    })
+    .is_err()
+    {
+        putstr("caps: check-grant ServiceTag(stor) grant failed\n");
+        return 1;
+    }
+    if net_metrics_status() != NET_ERR_CAP_DENIED {
+        putstr("caps: check-grant ServiceTag(stor) leaked access to service-net\n");
+        return 1;
+    }
+    if send_scoped_grant(&ScopedGrantReq {
+        target_pid: self_pid,
+        rights: CAP_IPC_USE,
+        ttl_ms: 10_000,
+        max_depth: 1,
+        delegate: false,
+        scope: GrantScope::ServiceTag(*b"net "),
+    })
+    .is_err()
+        || net_metrics_status() != NET_ERR_SUCCESS
+    {
+        putstr("caps: check-grant ServiceTag(net) access failed\n");
+        return 1;
+    }
+
+    // 6. ADR-T5: Rollback immunity — revoked GrantTable credentials never resurrect across Lore branch rollback.
+    if send_scoped_grant(&ScopedGrantReq {
+        target_pid: self_pid,
+        rights: CAP_FS_READ | CAP_FS_WRITE,
+        ttl_ms: 0,
+        max_depth: GRANT_MAX_DEPTH,
+        delegate: false,
+        scope: GrantScope::Any,
+    })
+    .is_err()
+    {
+        putstr("caps: check-grant restore self Any FS failed\n");
+        return 1;
+    }
+    let _ = vfs.remove(b"/tmp/_cg_ok/a.txt");
+    let _ = vfs.remove(b"/tmp/_cg_no/b.txt");
+    let _ = vfs.remove(b"/tmp/_cg_ok");
+    let _ = vfs.remove(b"/tmp/_cg_no");
+
+    let orig_branch = &branch_buf[..branch_len];
+    if vfs.fork_child(b"cg_rb_base").is_err() || vfs.rollback(b"cg_rb_base").is_err() {
+        putstr("caps: check-grant fork cg_rb_base failed\n");
+        return 1;
+    }
+    if vfs.write(b"/data/_cg_rb.txt", b"v1").is_err() || vfs.commit_overlay().is_err() {
+        let _ = vfs.rollback(orig_branch);
+        putstr("caps: check-grant commit v1 failed\n");
+        return 1;
+    }
+    let eph_scope = GrantScope::path_prefix(b"/safe/_cg").unwrap();
+    if send_scoped_grant(&ScopedGrantReq {
+        target_pid: self_pid,
+        rights: CAP_FS_READ,
+        ttl_ms: 15_000,
+        max_depth: 1,
+        delegate: false,
+        scope: eph_scope,
+    })
+    .is_err()
+    {
+        let _ = vfs.rollback(orig_branch);
+        putstr("caps: check-grant ephemeral grant failed\n");
+        return 1;
+    }
+    if vfs.fork_child(b"cg_rb_v2").is_err()
+        || vfs.rollback(b"cg_rb_v2").is_err()
+        || vfs.write(b"/data/_cg_rb.txt", b"v2").is_err()
+        || vfs.commit_overlay().is_err()
+    {
+        let _ = vfs.rollback(orig_branch);
+        putstr("caps: check-grant commit v2 failed\n");
+        return 1;
+    }
+    if send_scoped_revoke(self_pid, CAP_FS_READ, &eph_scope, true).is_err() {
+        let _ = vfs.rollback(orig_branch);
+        putstr("caps: check-grant revoke ephemeral grant failed\n");
+        return 1;
+    }
+    if vfs.rollback(b"cg_rb_base").is_err() {
+        let _ = vfs.rollback(orig_branch);
+        putstr("caps: check-grant rollback cg_rb_base failed\n");
+        return 1;
+    }
+    let rolled_back_v1 =
+        vfs.read(b"/data/_cg_rb.txt", &mut rbuf) == Ok(2) && &rbuf[..2] == b"v1";
+    let _ = vfs.rollback(orig_branch);
+    let _ = vfs.trash_branch(b"cg_rb_v2");
+    let _ = vfs.purge_trash(b"cg_rb_v2");
+    let _ = vfs.trash_branch(b"cg_rb_base");
+    let _ = vfs.purge_trash(b"cg_rb_base");
+    if !rolled_back_v1 {
+        putstr("caps: check-grant /data file did not roll back to v1\n");
+        return 1;
+    }
+
+    // Verify revoked `/safe/_cg` grant did NOT resurrect after branch rollback.
+    {
+        let qmsg = client::send_msg_mut();
+        *qmsg = Message::new();
+        encode_scoped_query_req(
+            &mut qmsg.payload,
+            self_pid,
+            CAP_FS_READ,
+            &QueryScope::path_from_raw(b"/safe/_cg/key"),
+        );
+        if client::send_to_service(0, PM_PID, qmsg) != Error::Success {
+            putstr("caps: check-grant post-rollback query send failed\n");
+            return 1;
+        }
+        let qrep = client::wait_reply(PM_PID, CMD_CAP_QUERY_SCOPED);
+        if decode_scoped_query_reply(&qrep.payload) != Err(Error::CapDenied) {
+            putstr("caps: check-grant revoked grant resurrected after rollback\n");
+            return 1;
+        }
+    }
+
+    putstr("caps: grant-ipc verified (handle-delegate=ok, hpa-spoof=CapDenied, path-prefix=ok, narrow-delegate=ok, svc-tag=ok, rollback-immunity=ok)\n");
     0
 }

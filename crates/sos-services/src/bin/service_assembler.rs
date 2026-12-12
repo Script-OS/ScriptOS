@@ -179,6 +179,7 @@ fn manage_packages(catalog: &Catalog<'_>, msg: &Message, inbox: &mut Inbox) -> R
         hpa,
         APP_VA_ASM,
         if writable { PERM_RW } else { PERM_R },
+        msg.sender,
         inbox,
     );
     if err != Error::Success {
@@ -357,7 +358,7 @@ fn handle_launch(msg: &Message, inbox: &mut Inbox) {
         }
     };
 
-    let merr = mm_map(hpa, APP_VA_ASM, PERM_RW, inbox);
+    let merr = mm_map(hpa, APP_VA_ASM, PERM_RW, sender as u32, inbox);
     if merr != Error::Success {
         launch_reply(sender, merr, 0);
         return;
@@ -387,13 +388,14 @@ fn handle_launch(msg: &Message, inbox: &mut Inbox) {
     launch_reply(sender, Error::Success, 0);
 }
 
-fn mm_map(hpa: usize, va: usize, perm: usize, inbox: &mut Inbox) -> Error {
+fn mm_map(hpa: usize, va: usize, perm: usize, expected_owner: u32, inbox: &mut Inbox) -> Error {
     let req = unsafe { &mut *SEND.0.get() };
     *req = Message::new();
     req.payload[0] = CMD_MAP;
     req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
     req.payload[12..20].copy_from_slice(&(va as u64).to_le_bytes());
     req.payload[20..28].copy_from_slice(&(perm as u64).to_le_bytes());
+    req.payload[28..32].copy_from_slice(&expected_owner.to_le_bytes());
     let err = syscall::ipc_send(MM_PID, req);
     if err != Error::Success {
         return err;

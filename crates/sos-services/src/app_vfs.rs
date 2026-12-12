@@ -1,7 +1,9 @@
-//! 双轨应用的 VFS 客户端，每个运行实例持有一个 SEND 句柄和按需分配的工作块。
+//! 双轨应用的 VFS 客户端，每个运行实例持有经 `service-ipc-reg` 委托的代际 `EndpointHandle` 和按需分配的工作块（ADR-T4）。
 
-use crate::{mm_protocol::CMD_ALLOC, pm_protocol::MM_PID, syscall, vfs_protocol::*};
-use shared::{app_fs, Error, Message, HANDLE_RIGHT_SEND};
+use crate::{
+    endpoint::EndpointHandle, mm_protocol::CMD_ALLOC, pm_protocol::MM_PID, syscall, vfs_protocol::*,
+};
+use shared::{app_fs, Error, Message};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stat {
@@ -11,29 +13,36 @@ pub struct Stat {
 }
 
 pub struct Client {
-    slot: Option<usize>,
+    ep: EndpointHandle,
+    reg_slot: Option<usize>,
+    work_ready: bool,
 }
 
 impl Client {
     pub const fn new() -> Self {
-        Self { slot: None }
+        Self {
+            ep: EndpointHandle::unbound(NAME_VFS),
+            reg_slot: None,
+            work_ready: false,
+        }
     }
 
-    fn bind(&mut self) -> Result<usize, u32> {
-        if let Some(slot) = self.slot {
-            return Ok(slot);
+    fn ensure_work_block(&mut self) -> Result<(), u32> {
+        if !self.ep.is_bound() {
+            self.ep
+                .resolve_via_reg(&mut self.reg_slot)
+                .map_err(err_code)?;
         }
-        let (err, slot) = syscall::handle_mint(VFS_PID, HANDLE_RIGHT_SEND);
-        check(err)?;
-        let mut alloc = Message::new();
-        alloc.payload[0] = CMD_ALLOC;
-        alloc.payload[8..16].copy_from_slice(&(app_fs::WORK_VA as u64).to_le_bytes());
-        // MINT 可能复用本进程已有的同代槽。分配失败后下次仍复用该槽，退出时由内核释放。
-        check(syscall::ipc_send(MM_PID, &alloc))?;
-        let reply = receive(MM_PID, CMD_ALLOC)?;
-        check(syscall::err_of(status(&reply) as usize))?;
-        self.slot = Some(slot);
-        Ok(slot)
+        if !self.work_ready {
+            let mut alloc = Message::new();
+            alloc.payload[0] = CMD_ALLOC;
+            alloc.payload[8..16].copy_from_slice(&(app_fs::WORK_VA as u64).to_le_bytes());
+            check(syscall::ipc_send(MM_PID, &alloc))?;
+            let reply = receive(MM_PID, CMD_ALLOC)?;
+            check(syscall::err_of(status(&reply) as usize))?;
+            self.work_ready = true;
+        }
+        Ok(())
     }
 
     pub fn read(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
@@ -451,7 +460,7 @@ impl Client {
         if packed.len() < 4 || packed.len() > shared::startup::ENV_SIZE {
             return Err((ERR_INVALID_ARG, 0));
         }
-        let slot = self.bind().map_err(|e| (e, 0))?;
+        self.ensure_work_block().map_err(|e| (e, 0))?;
         unsafe {
             core::ptr::copy_nonoverlapping(b"/".as_ptr(), (app_fs::WORK_VA + PATH_OFF) as *mut u8, 1);
             core::ptr::copy_nonoverlapping(
@@ -465,17 +474,11 @@ impl Client {
         msg.payload[16..20].copy_from_slice(&1u32.to_le_bytes());
         msg.payload[24..28].copy_from_slice(&(packed.len() as u32).to_le_bytes());
         msg.payload[28..32].copy_from_slice(&expected_rev.to_le_bytes());
-        let mut send_err = syscall::handle_send(slot, &msg);
-        if send_err == Error::InvalidPid {
-            let _ = syscall::handle_drop(slot);
-            self.slot = None;
-            let (merr, fresh) = syscall::handle_mint(VFS_PID, HANDLE_RIGHT_SEND);
-            check(merr).map_err(|e| (e, 0))?;
-            self.slot = Some(fresh);
-            send_err = syscall::handle_send(fresh, &msg);
-        }
-        check(send_err).map_err(|e| (e, 0))?;
-        let reply = receive(VFS_PID, CMD_WS_ENV_COMMIT).map_err(|e| (e, 0))?;
+        let target_pid = self
+            .ep
+            .send_with_rebind(&mut self.reg_slot, &msg)
+            .map_err(|e| (err_code(e), 0))?;
+        let reply = receive(target_pid, CMD_WS_ENV_COMMIT).map_err(|e| (e, 0))?;
         match status(&reply) {
             0 => Ok((value64(&reply, 8) as u32, value64(&reply, 16) as u32)),
             err => Err((err, value64(&reply, 16) as u32)),
@@ -520,8 +523,8 @@ impl Client {
         if data.len() > app_fs::CAPACITY {
             return Err(ERR_NOSPC);
         }
-        let slot = self.bind()?;
-        // 路径按显式长度传递，VFS 根据真实发送者定位同一个工作块。
+        self.ensure_work_block()?;
+        // 路径按显式长度写入自身 2MiB 工作块租约（在线 `gpa == 0`），VFS 经 MM 按真实发送者归属解析。
         unsafe {
             core::ptr::copy_nonoverlapping(
                 path.as_ptr(),
@@ -539,17 +542,11 @@ impl Client {
         msg.payload[16..20].copy_from_slice(&(path.len() as u32).to_le_bytes());
         msg.payload[24..28].copy_from_slice(&len.to_le_bytes());
         msg.payload[28..32].copy_from_slice(&offset.to_le_bytes());
-        let mut send_err = syscall::handle_send(slot, &msg);
-        if send_err == Error::InvalidPid {
-            let _ = syscall::handle_drop(slot);
-            self.slot = None;
-            let (merr, fresh) = syscall::handle_mint(VFS_PID, HANDLE_RIGHT_SEND);
-            check(merr)?;
-            self.slot = Some(fresh);
-            send_err = syscall::handle_send(fresh, &msg);
-        }
-        check(send_err)?;
-        let reply = receive(VFS_PID, op)?;
+        let target_pid = self
+            .ep
+            .send_with_rebind(&mut self.reg_slot, &msg)
+            .map_err(err_code)?;
+        let reply = receive(target_pid, op)?;
         match status(&reply) {
             0 => Ok(reply),
             err => Err(err),
@@ -640,5 +637,12 @@ fn check(err: Error) -> Result<(), u32> {
         Error::CapDenied | Error::CapExpired => Err(ERR_CAP_DENIED),
         Error::InvalidArg => Err(ERR_INVALID_ARG),
         _ => Err(ERR_STORE),
+    }
+}
+
+fn err_code(err: Error) -> u32 {
+    match check(err) {
+        Ok(()) => 0,
+        Err(c) => c,
     }
 }

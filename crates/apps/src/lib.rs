@@ -1618,12 +1618,17 @@ Examples:
 
     /// `/bin/caps` 80 列分组帮助菜单。
     pub const CAPS_HELP: &str = "\
-caps - Capability inspection, /safe leases, templates & policy
+caps - Principal & scoped Grant Table, /safe leases, templates & policy
 
 Usage: caps [pid | <subcommand> [args...]]
 
-Inspect & /safe Leases:
-  [pid]                         Show capability set (default: shell)
+Principal, Scoped Grants & /safe Leases:
+  [pid]                         Show global capability set (default: shell)
+  grants [pid]                  Show 4-tuple Principal & scoped GrantTable
+  grant-path <p> <r|w|rw|s> [ms] [depth] [pid]  Grant path-prefix scope
+  revoke-path <p> [r|w|rw|s] [pid]              Revoke path-prefix scope
+  grant-svc <tag> <cap> [ms] [depth] [pid]      Grant service-tag scope
+  revoke-svc <tag> [cap] [pid]                  Revoke service-tag scope
   grant-safe [ms]               Grant timeboxed /safe lease (def 10000ms)
   revoke-safe                   Revoke shell's /safe lease immediately
   grant-pkg-safe <pkg> <ms>     Grant timeboxed /safe/<pkg> lease
@@ -1641,6 +1646,7 @@ Templates & System Policy:
 
 Isolation Self-Tests:
   check-handle                  Verify ABA handles & kernel cap boundary
+  check-grant                   Verify ADR-T4/T5 Grants & rollback immunity
   check-commit                  Verify PIE ASLR & no-overcommit ledger
   supervise-fault <svc>         Inject fault & verify supervision recovery
   system probe                  Run 6 adversarial SystemTicket checks
@@ -1650,8 +1656,8 @@ Isolation Self-Tests:
   probe-pkg-cache               Verify U=0 package catalog isolation
 
 Examples:
-  caps                          Inspect shell's current capabilities
-  caps grant-safe 5000          Allow /safe access for 5 seconds
+  caps grants                   Inspect Principal & active scoped Grants
+  caps grant-path /data/app rw  Grant /data/app RW prefix to shell
   caps template apply readonly  Drop write capability on shell
 ";
 
@@ -1690,7 +1696,7 @@ Usage: ps [subcommand]
 
 Subcommands:
   (none)                   List active processes in this workspace
-  ipc | -i                 Show IPC-Reg typed schemas & driver contracts
+  ipc | -i                 Show IPC-Reg tri-modal schemas & driver contracts
   stats | -s [pid]         Show S3 kernel syscall/IPC/page/cap/weight stats
   maps | -m [pid]          Show ADR-T7 PIE ASLR load base & stack commit
 
@@ -4024,12 +4030,15 @@ pub mod client {
     use core::cell::UnsafeCell;
     use shared::{Error, Message};
     use sos_services::bin_protocol::{APP_W_VA, EXEC_GO_MAGIC};
-    use sos_services::blk_protocol::BLK_PID;
+    use sos_services::blk_protocol::{BLK_PID, NAME_BLK};
     use sos_services::cap_protocol::CMD_CAP_QUERY;
     use sos_services::console::{putdec, putstr};
+    use sos_services::endpoint::{BlockLease, EndpointHandle};
+    use sos_services::net_protocol::NAME_NET;
     use sos_services::pm_protocol::PM_PID;
+    use sos_services::reg_protocol::NAME_PM;
     use sos_services::syscall;
-    use sos_services::vfs_protocol::{DATA_OFF, PATH_OFF, VFS_PID};
+    use sos_services::vfs_protocol::{DATA_OFF, NAME_VFS, PATH_OFF, VFS_PID};
     pub use super::cmd::vfs_err_name;
 
     /// W 块 VA 基址（pm 经 map_block 映射；GO 到达前不可访问）。
@@ -4065,48 +4074,59 @@ pub mod client {
     unsafe impl Sync for CapStore {}
     static CAP_BASE: CapStore = CapStore(UnsafeCell::new(0));
 
-    struct HandleCache(UnsafeCell<[usize; 3]>);
-    unsafe impl Sync for HandleCache {}
-    /// 缓存指向 `(PM_PID, VFS_PID, BLK_PID)` 的防 ABA 能力句柄槽（`usize::MAX` 表示尚未铸造）。
-    static SVC_HANDLES: HandleCache = HandleCache(UnsafeCell::new([usize::MAX; 3]));
+    struct RegSlotCell(UnsafeCell<Option<usize>>);
+    unsafe impl Sync for RegSlotCell {}
+    static REG_SLOT: RegSlotCell = RegSlotCell(UnsafeCell::new(None));
+
+    struct EndpointCache(UnsafeCell<[EndpointHandle; 4]>);
+    unsafe impl Sync for EndpointCache {}
+    /// ADR-T4：经 `service-ipc-reg` 按服务标签委托绑定的代际 `EndpointHandle` 缓存
+    /// `[0]=NAME_PM, [1]=NAME_VFS, [2]=NAME_BLK, [3]=NAME_NET`（监督重启后自动检测 `InvalidPid` 并重绑）。
+    static SVC_ENDPOINTS: EndpointCache = EndpointCache(UnsafeCell::new([
+        EndpointHandle::unbound(NAME_PM),
+        EndpointHandle::unbound(NAME_VFS),
+        EndpointHandle::unbound(NAME_BLK),
+        EndpointHandle::unbound(NAME_NET),
+    ]));
 
     fn init_service_handles() {
-        let targets = [PM_PID, VFS_PID, BLK_PID];
         unsafe {
-            let slots = &mut *SVC_HANDLES.0.get();
-            for (i, &pid) in targets.iter().enumerate() {
-                let (err, slot) = syscall::handle_mint(pid, shared::HANDLE_RIGHT_SEND);
-                slots[i] = if err == Error::Success {
-                    slot
-                } else {
-                    usize::MAX
-                };
+            let eps = &mut *SVC_ENDPOINTS.0.get();
+            for ep in eps.iter_mut() {
+                ep.reset();
             }
         }
     }
 
     #[inline]
-    pub fn send_to_service(idx: usize, fallback_pid: usize, msg: &Message) -> Error {
-        let slot = unsafe { (&*SVC_HANDLES.0.get())[idx] };
-        if slot != usize::MAX {
-            let err = syscall::handle_send(slot, msg);
-            if err != Error::InvalidPid {
-                return err;
-            }
-            let _ = syscall::handle_drop(slot);
-            let (merr, fresh) = syscall::handle_mint(fallback_pid, shared::HANDLE_RIGHT_SEND);
-            unsafe {
-                (&mut *SVC_HANDLES.0.get())[idx] =
-                    if merr == Error::Success { fresh } else { usize::MAX };
-            }
-            if merr == Error::Success {
-                let ferr = syscall::handle_send(fresh, msg);
-                if ferr != Error::InvalidPid {
-                    return ferr;
+    pub fn send_to_service_ep(idx: usize, fallback_pid: usize, msg: &Message) -> Result<usize, Error> {
+        let reg_slot = unsafe { &mut *REG_SLOT.0.get() };
+        let ep = unsafe { &mut (&mut *SVC_ENDPOINTS.0.get())[idx] };
+        match ep.send_with_rebind(reg_slot, msg) {
+            Ok(pid) => Ok(pid),
+            Err(Error::NotFound) if fallback_pid != 0 => {
+                let err = syscall::ipc_send(fallback_pid, msg);
+                if err == Error::Success {
+                    Ok(fallback_pid)
+                } else {
+                    Err(err)
                 }
             }
+            Err(e) => Err(e),
         }
-        syscall::ipc_send(fallback_pid, msg)
+    }
+
+    #[inline]
+    pub fn send_to_service(idx: usize, fallback_pid: usize, msg: &Message) -> Error {
+        match send_to_service_ep(idx, fallback_pid, msg) {
+            Ok(_) => Error::Success,
+            Err(e) => e,
+        }
+    }
+
+    #[inline]
+    pub fn send_to_net(msg: &Message) -> Result<usize, Error> {
+        send_to_service_ep(3, 0, msg)
     }
 
     #[inline]
@@ -4293,15 +4313,14 @@ pub mod client {
         let msg = send_msg_mut();
         *msg = Message::new();
         msg.payload[0] = sos_services::vfs_protocol::CMD_STAT;
-        msg.payload[4..12].copy_from_slice(&(w_hpa() as u64).to_le_bytes());
+        msg.payload[4..12].copy_from_slice(&BlockLease::WIRE_GPA_CALLER_LEASE.to_le_bytes());
         msg.payload[12..16].copy_from_slice(&(PATH_OFF as u32).to_le_bytes());
         msg.payload[16..20].copy_from_slice(&(path.len() as u32).to_le_bytes());
         msg.payload[20..24].copy_from_slice(&(DATA_OFF as u32).to_le_bytes());
-        let serr = send_to_service(1, VFS_PID, msg);
-        if serr != Error::Success {
+        let Ok(target_pid) = send_to_service_ep(1, VFS_PID, msg) else {
             return (0xFFFF_FFFF, 0, 0, 0);
-        }
-        let reply = wait_reply(VFS_PID, sos_services::vfs_protocol::CMD_STAT);
+        };
+        let reply = wait_reply(target_pid, sos_services::vfs_protocol::CMD_STAT);
         (
             vu32(&reply, 4),
             vu64(&reply, 8),
@@ -4315,20 +4334,22 @@ pub mod client {
         let msg = send_msg_mut();
         *msg = Message::new();
         msg.payload[0] = cmd;
-        msg.payload[4..12].copy_from_slice(&(w_hpa() as u64).to_le_bytes());
+        msg.payload[4..12].copy_from_slice(&BlockLease::WIRE_GPA_CALLER_LEASE.to_le_bytes());
         msg.payload[12..16].copy_from_slice(&(PATH_OFF as u32).to_le_bytes());
         msg.payload[16..20].copy_from_slice(&(path.len() as u32).to_le_bytes());
         msg.payload[20..24].copy_from_slice(&(DATA_OFF as u32).to_le_bytes());
         msg.payload[24..28].copy_from_slice(&len.to_le_bytes());
         msg.payload[28..32].copy_from_slice(&offset.to_le_bytes());
-        let serr = send_to_service(1, VFS_PID, msg);
-        if serr != Error::Success {
-            putstr("[sos-services] apps: vfs send failed err ");
-            putdec(serr as usize);
-            putstr("\n");
-            return (0xFFFF_FFFF, 0, 0);
-        }
-        let reply = wait_reply(VFS_PID, cmd);
+        let target_pid = match send_to_service_ep(1, VFS_PID, msg) {
+            Ok(pid) => pid,
+            Err(serr) => {
+                putstr("[sos-services] apps: vfs send failed err ");
+                putdec(serr as usize);
+                putstr("\n");
+                return (0xFFFF_FFFF, 0, 0);
+            }
+        };
+        let reply = wait_reply(target_pid, cmd);
         (vu32(&reply, 4), vu64(&reply, 8), vu64(&reply, 16))
     }
 

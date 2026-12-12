@@ -46,7 +46,7 @@ ScriptOS 的安全设计建立在**硬件强制隔离**、**内核防 ABA 轻量
 围绕“一切皆指令”的组合式理念，`service-ipc-reg`（PID 3）不仅维护服务名与依赖图，还索引全系统 **7 个在线核心服务**（`reg`、`stor`、`blk`、`vfs`、`mm`、`net`、`pm`）在启动期发布的**类型化指令契约（`OpcodeSpec`，8 字节/条）**：
 
 - 每条指令显式声明：`opcode`、4 字符助记符（如 `read`、`cmit`、`merg`、`al4k`、`shrk`、`metr`）、请求数据面类型（`u64` / `blk` 共享块 / `page` 页规格 / `cap` 租约规格）、**生命周期通道**（`arg_kind` 高 2 位零膨胀编码 `Stable` / `Experimental` / `Deprecated`）、返回类型（`st` / `u64` / `hash`）以及所需 PEP 权限门禁（`[SR]`、`[FR]`、`[FW]`）；`schema.rs` 同时以 `DriverContract` 静态声明用户态驱动接口契约（详见 [驱动接口契约与通道治理](driver-interface.md)）。
-- 用户与代理可随时通过 `ps ipc` 经能力句柄实时查询全系统 7 个在线服务的类型化指令签名表与驱动契约；`service-ipc-reg` 默认拒绝 `Experimental` 通道调用（返回 `CapDenied`，须经 `caps system set-experimental on` 显式开启），并对 `Deprecated` 调用输出结构化弃用告警。服务进程退出或崩溃时，其名下指令表随 provider 条目自动原子注销；在监督树重启后自动重新发布完整契约表。
+- 用户与代理可随时通过 `ps ipc` 查询全系统 7 个在线服务的类型化指令签名、K4 生命周期通道（`[stable]`/`[depr]`/`[exp]`）与 **ADR-T4 三态 IPC 模式**（`[invk]`/`[send]`/`[strm]`）及驱动契约；用户态客户端统一经 `service-ipc-reg::CMD_LOOKUP(LOOKUP_FLAG_GRANT_HANDLE)` 获取代际 `EndpointHandle` 并以零物理地址 `BlockLease (gpa == 0)` 发起数据面传输，由 `service-mm::CMD_MAP` 强制校验真实发送方所有权/租约绑定（外部 HPA 伪造一律 `CapDenied`）。同时，`service-pm` 按 **ADR-T5** 维护正交四元组 `Principal(uid, ws, pkg, pid)` 与 96 槽定长作用域化 `GrantTable`（`Any`、`PathPrefix`、`ServiceTag`、`deadline` 与 `max_depth` 单调收窄），配合 `service-vfs`/`service-net`/`service-store` 经 `CMD_CAP_QUERY_SCOPED(0xCC)` 精确执法且完全免疫 Lore 文件快照 `rollback`（可通过 `caps grants`、`caps grant-path/revoke-path`、`caps grant-svc/revoke-svc` 与 `caps check-grant` 实机验证）。
 
 ### 2.3 从 Shell 调用服务
 

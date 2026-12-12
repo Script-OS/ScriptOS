@@ -22,16 +22,17 @@ use sos_services::blk_protocol::BLK_PID;
 use sos_services::console::{klog, klog_dec, klog_hex, putdec, putstr};
 use sos_services::mm_protocol::{
     encode_mem_info_reply, MemInfo, ALLOC_PAGE_CONSUME_COMMIT, BLOCK_VA, CMD_ALLOC,
-    CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_MAP, CMD_MEM_INFO, CMD_MM_COMMIT, CMD_MM_SHRINK,
-    CMD_MM_STATS, CMD_RECLAIM, CMD_SHUTDOWN, COMMIT_OP_ADD, COMMIT_OP_QUERY, COMMIT_OP_SET,
-    COMMIT_OP_SUB, MAX_PROC_COMMIT_PAGES, PAGE_SIZE, PERM_RW,
+    CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_LEASE_BIND, CMD_MAP, CMD_MEM_INFO, CMD_MM_COMMIT,
+    CMD_MM_SHRINK, CMD_MM_STATS, CMD_RECLAIM, CMD_SHUTDOWN, COMMIT_OP_ADD, COMMIT_OP_QUERY,
+    COMMIT_OP_SET, COMMIT_OP_SUB, MAX_PROC_COMMIT_PAGES, MM_MAP_OWNER_VERIFIED_PROXY, PAGE_SIZE,
+    PERM_R, PERM_RW,
 };
 use sos_services::net_protocol::NET_PID;
 use sos_services::pm_protocol::{MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::store_protocol::{ASM_PID, ST_PID};
 use sos_services::syscall;
-use sos_services::vfs_protocol::{SCRATCH_VA, VFS_PID};
+use sos_services::vfs_protocol::VFS_PID;
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 #[export_name = "_start"]
@@ -74,16 +75,20 @@ const EMPTY_PAGE_ENTRY: u32 = pack_page(PAGE_FREE, 0);
 #[derive(Clone, Copy)]
 struct FrameMeta {
     block_owner: u8,
+    lease_holder: u8,
     used_pages: u16,
     block_va: usize,
+    lease_va: usize,
     pages: [u32; PAGES_PER_FRAME],
 }
 
 impl FrameMeta {
     const EMPTY: Self = Self {
         block_owner: BLOCK_FREE,
+        lease_holder: 0,
         used_pages: 0,
         block_va: 0,
+        lease_va: 0,
         pages: [EMPTY_PAGE_ENTRY; PAGES_PER_FRAME],
     };
 }
@@ -250,6 +255,7 @@ fn dispatch_cmd(sender: usize, msg: &Message) {
         CMD_MEM_INFO => handle_mem_info(sender),
         CMD_MM_SHRINK => handle_mm_shrink(sender, msg),
         CMD_MM_COMMIT => handle_mm_commit(sender, msg),
+        CMD_LEASE_BIND => handle_lease_bind(sender, msg),
         CMD_SHUTDOWN => {
             if sender != PM_PID {
                 reply(sender, CMD_SHUTDOWN, Error::CapDenied, 0, 0);
@@ -343,6 +349,8 @@ fn handle_alloc(sender: usize, msg: &Message) {
             let frame = &mut (&mut *POOL.0.get()).frames[f];
             frame.block_owner = sender as u8;
             frame.block_va = va;
+            frame.lease_holder = sender as u8;
+            frame.lease_va = va;
         }
         reply(sender, CMD_ALLOC, Error::Success, va, gpa);
     } else {
@@ -380,6 +388,8 @@ fn handle_free(sender: usize, msg: &Message) {
             let frame = &mut (&mut *POOL.0.get()).frames[f];
             frame.block_owner = BLOCK_FREE;
             frame.block_va = 0;
+            frame.lease_holder = 0;
+            frame.lease_va = 0;
         }
         reply(sender, CMD_FREE, Error::Success, 0, 0);
     } else {
@@ -387,50 +397,152 @@ fn handle_free(sender: usize, msg: &Message) {
     }
 }
 
-fn handle_map(sender: usize, msg: &Message) {
-    let gpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
-    let va = u64::from_le_bytes(msg.payload[12..20].try_into().unwrap()) as usize;
-    let perm = u64::from_le_bytes(msg.payload[20..28].try_into().unwrap()) as usize;
-    if gpa == 0 {
-        if sender != VFS_PID {
-            reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
-            return;
+/// ADR-T4：按请求服务优先级解析调用方持有的 2MiB 工作块租约：
+/// - `service-net` 优先匹配网络数据面 `0x4060_0000`（保证 `curl -o` 同时持有 VFS 与 NET 双块时互不干扰）；
+/// - `service-vfs` / `service-blk` / `service-assembler` / `service-store` 优先匹配 `WORK_VA` (`0x7000_0000`) 与 `SHELL_W_VA` (`0x4040_0000`)。
+fn resolve_caller_lease(sender_service: usize, owner: usize, active: usize) -> Option<usize> {
+    const SHELL_OR_APP_W_VA: usize = 0x4040_0000;
+    const NET_TOOL_W_VA: usize = 0x4060_0000;
+    let pref_vas = if sender_service == NET_PID {
+        [NET_TOOL_W_VA, SHELL_OR_APP_W_VA, shared::app_fs::WORK_VA]
+    } else {
+        [shared::app_fs::WORK_VA, SHELL_OR_APP_W_VA, NET_TOOL_W_VA]
+    };
+    let pool = unsafe { &*POOL.0.get() };
+    for va in pref_vas {
+        if let Some(f) = (0..active).find(|&f| {
+            let fr = &pool.frames[f];
+            fr.block_owner != BLOCK_FREE
+                && ((fr.block_owner as usize == owner && fr.block_va == va)
+                    || (fr.lease_holder as usize == owner && fr.lease_va == va))
+        }) {
+            return Some(frame_gpa(f));
         }
-        let owner = u32::from_le_bytes(msg.payload[28..32].try_into().unwrap()) as usize;
-        if va != SCRATCH_VA || perm != PERM_RW {
-            reply(sender, CMD_MAP, Error::InvalidArg, 0, 0);
-            return;
-        }
-        let Some(work) = app_work_block(owner) else {
-            reply(sender, CMD_MAP, Error::NotFound, 0, 0);
-            return;
-        };
-        let (err, slot) = syscall::handle_mint(owner, shared::HANDLE_RIGHT_SEND);
-        if err != Error::Success {
-            reply(sender, CMD_MAP, err, 0, 0);
-            return;
-        }
-        let _ = syscall::handle_drop(slot);
-        let err = syscall::map_block(sender, va, work, perm);
-        let mapped = if err == Error::Success { work } else { 0 };
-        reply(sender, CMD_MAP, err, 0, mapped);
+    }
+    (0..active)
+        .find(|&f| {
+            let fr = &pool.frames[f];
+            fr.block_owner != BLOCK_FREE
+                && (fr.block_owner as usize == owner || fr.lease_holder as usize == owner)
+        })
+        .map(frame_gpa)
+}
+
+fn handle_lease_bind(sender: usize, msg: &Message) {
+    if sender != PM_PID {
+        reply(sender, CMD_LEASE_BIND, Error::CapDenied, 0, 0);
         return;
     }
+    let tenant_pid = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap()) as usize;
+    let gpa = u64::from_le_bytes(msg.payload[8..16].try_into().unwrap()) as usize;
+    let tenant_va = u64::from_le_bytes(msg.payload[16..24].try_into().unwrap()) as usize;
+    let active = refresh_active_frames();
+    let valid_va = tenant_pid == 0
+        || ((0x4000_0000..0x8000_0000).contains(&tenant_va) && tenant_va % MEGAPAGE == 0);
+    if tenant_pid >= shared::MAX_PROCS || !valid_va {
+        reply(sender, CMD_LEASE_BIND, Error::InvalidArg, 0, 0);
+        return;
+    }
+    let Some(f) = frame_index(gpa).filter(|&i| i < active) else {
+        reply(sender, CMD_LEASE_BIND, Error::InvalidArg, 0, 0);
+        return;
+    };
+    unsafe {
+        let fr = &mut (&mut *POOL.0.get()).frames[f];
+        if fr.block_owner != PM_PID as u8 {
+            reply(sender, CMD_LEASE_BIND, Error::InvalidArg, 0, 0);
+            return;
+        }
+        fr.lease_holder = tenant_pid as u8;
+        fr.lease_va = if tenant_pid == 0 { 0 } else { tenant_va };
+    }
+    reply(sender, CMD_LEASE_BIND, Error::Success, tenant_pid, gpa);
+}
 
+fn handle_map(sender: usize, msg: &Message) {
     if !matches!(sender, VFS_PID | ST_PID | BLK_PID | ASM_PID | NET_PID) {
         reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
         return;
     }
-    let active = refresh_active_frames();
-    let valid_block = frame_index(gpa).is_some_and(|f| {
-        f < active && unsafe { (&*POOL.0.get()).frames[f].block_owner != BLOCK_FREE }
-    });
-    if !valid_block {
+    let gpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let va = u64::from_le_bytes(msg.payload[12..20].try_into().unwrap()) as usize;
+    let perm = u64::from_le_bytes(msg.payload[20..28].try_into().unwrap()) as usize;
+    let expected_owner = u32::from_le_bytes(msg.payload[28..32].try_into().unwrap());
+    if (perm != PERM_R && perm != PERM_RW)
+        || !(0x4000_0000..0x8000_0000).contains(&va)
+        || va % MEGAPAGE != 0
+    {
         reply(sender, CMD_MAP, Error::InvalidArg, 0, 0);
         return;
     }
-    let err = syscall::map_block(sender, va, gpa, perm);
-    reply(sender, CMD_MAP, err, 0, 0);
+    let active = refresh_active_frames();
+
+    // Fail-closed：严禁缺失归属主体的裸 HPA 映射请求。
+    if expected_owner == 0 {
+        reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
+        return;
+    }
+
+    // 仅允许 `service-store` 在响应已于边缘验权的 `VFS_PID` / `ASM_PID` 内部转发时使用已验权代理哨兵。
+    if expected_owner == MM_MAP_OWNER_VERIFIED_PROXY {
+        if sender != ST_PID || gpa == 0 {
+            reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
+            return;
+        }
+        let valid_block = frame_index(gpa).is_some_and(|f| {
+            f < active && unsafe { (&*POOL.0.get()).frames[f].block_owner != BLOCK_FREE }
+        });
+        if !valid_block {
+            reply(sender, CMD_MAP, Error::InvalidArg, 0, 0);
+            return;
+        }
+        let err = syscall::map_block(sender, va, gpa, perm);
+        let mapped = if err == Error::Success { gpa } else { 0 };
+        reply(sender, CMD_MAP, err, 0, mapped);
+        return;
+    }
+
+    let owner = expected_owner as usize;
+    if owner >= shared::MAX_PROCS {
+        reply(sender, CMD_MAP, Error::InvalidPid, 0, 0);
+        return;
+    }
+    let (lerr, slot) = syscall::handle_mint(owner, shared::HANDLE_RIGHT_SEND);
+    if lerr != Error::Success {
+        reply(sender, CMD_MAP, lerr, 0, 0);
+        return;
+    }
+    let _ = syscall::handle_drop(slot);
+
+    let target_gpa = if gpa == 0 {
+        let Some(found) = resolve_caller_lease(sender, owner, active) else {
+            reply(sender, CMD_MAP, Error::NotFound, 0, 0);
+            return;
+        };
+        found
+    } else {
+        let Some(f) = frame_index(gpa).filter(|&i| i < active) else {
+            reply(sender, CMD_MAP, Error::InvalidArg, 0, 0);
+            return;
+        };
+        let (b_owner, l_holder) = unsafe {
+            let fr = &(&*POOL.0.get()).frames[f];
+            (fr.block_owner, fr.lease_holder)
+        };
+        if b_owner == BLOCK_FREE {
+            reply(sender, CMD_MAP, Error::InvalidArg, 0, 0);
+            return;
+        }
+        if b_owner as usize != owner && l_holder as usize != owner {
+            reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
+            return;
+        }
+        gpa
+    };
+
+    let err = syscall::map_block(sender, va, target_gpa, perm);
+    let mapped = if err == Error::Success { target_gpa } else { 0 };
+    reply(sender, CMD_MAP, err, 0, mapped);
 }
 
 fn handle_alloc_page(sender: usize, msg: &Message) {
@@ -737,19 +849,27 @@ fn handle_reclaim(sender: usize, msg: &Message) {
                 if err == Error::Success || err == Error::InvalidPid {
                     fr.block_owner = BLOCK_FREE;
                     fr.block_va = 0;
+                    fr.lease_holder = 0;
+                    fr.lease_va = 0;
                     freed_blocks += 1;
                 }
-            } else if fr.used_pages > 0 {
-                for p in 0..PAGES_PER_FRAME {
-                    let entry = fr.pages[p];
-                    if page_owner(entry) == target {
-                        let va = page_va(entry);
-                        if va != 0 {
-                            let _ = syscall::unmap_page(pid, va);
+            } else {
+                if fr.lease_holder == target {
+                    fr.lease_holder = 0;
+                    fr.lease_va = 0;
+                }
+                if fr.used_pages > 0 {
+                    for p in 0..PAGES_PER_FRAME {
+                        let entry = fr.pages[p];
+                        if page_owner(entry) == target {
+                            let va = page_va(entry);
+                            if va != 0 {
+                                let _ = syscall::unmap_page(pid, va);
+                            }
+                            fr.pages[p] = EMPTY_PAGE_ENTRY;
+                            fr.used_pages = fr.used_pages.saturating_sub(1);
+                            freed_pages += 1;
                         }
-                        fr.pages[p] = EMPTY_PAGE_ENTRY;
-                        fr.used_pages = fr.used_pages.saturating_sub(1);
-                        freed_pages += 1;
                     }
                 }
             }

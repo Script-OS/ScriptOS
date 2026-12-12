@@ -1,7 +1,7 @@
 //! `schema` —— ScriptOS 类型化服务指令契约注册表（「一切皆指令」元数据层）。
 //!
 //! 为 `service-ipc-reg` 提供紧凑、无堆分配的指令签名描述（`OpcodeSpec`，8 字节/条），
-//! 显式记录每条服务指令的操作码、数据面参数类型、返回类型与所需的 Capability 门禁位。
+//! 显式记录每条服务指令的操作码、数据面参数类型、返回类型、生命周期通道、三态 IPC 模式与所需的 Capability 门禁位。
 
 use crate::blk_protocol::{self, BLK_PID, NAME_BLK};
 use crate::cap_protocol::{self, CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_STORE_READ};
@@ -29,6 +29,21 @@ pub enum InterfaceChannel {
     Deprecated = 2,
 }
 
+/// ADR-T4 三态 IPC 调用模型（压缩编码于 `OpcodeSpec.ret_kind` 高 2 位 `bits 6..=7`，保持 8 字节/条零膨胀）。
+pub const IPC_MODE_SHIFT: u8 = 6;
+pub const RET_KIND_MASK: u8 = 0x3F;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum IpcMode {
+    /// 同步请求-响应 RPC（默认控制面语义）。
+    Invoke = 0,
+    /// 单向异步投递 / 事件通知（无需阻塞等待业务返回）。
+    Send = 1,
+    /// 持续流式 / 受控块租约（`BlockLease`）大数据面传输。
+    Stream = 2,
+}
+
 /// 指令请求数据面类型标签。
 pub const ARG_NONE: u8 = 0;
 pub const ARG_SCALAR: u8 = 1;
@@ -48,7 +63,8 @@ pub const RET_HASH_REF: u8 = 2;
 pub const RET_SCHEMA_PAGE: u8 = 3;
 
 /// 单条服务指令的 8 字节紧凑类型化签名。
-/// `arg_kind` 低 6 位为数据面参数类型，高 2 位（`bits 6..=7`）编码 [`InterfaceChannel`]。
+/// - `arg_kind` 低 6 位为数据面参数类型，高 2 位（`bits 6..=7`）编码 [`InterfaceChannel`]；
+/// - `ret_kind` 低 6 位为返回类型，高 2 位（`bits 6..=7`）编码 [`IpcMode`]。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(C)]
 pub struct OpcodeSpec {
@@ -74,7 +90,7 @@ impl OpcodeSpec {
         Self {
             opcode,
             arg_kind: arg_kind & ARG_KIND_MASK,
-            ret_kind,
+            ret_kind: ret_kind & RET_KIND_MASK,
             cap_mask,
             mnem,
         }
@@ -86,9 +102,20 @@ impl OpcodeSpec {
         self
     }
 
+    /// 绑定 ADR-T4 三态 IPC 调用模式（`Invoke` / `Send` / `Stream`，不改变 8 字节线协议体积）。
+    pub const fn with_mode(mut self, mode: IpcMode) -> Self {
+        self.ret_kind = (self.ret_kind & RET_KIND_MASK) | ((mode as u8) << IPC_MODE_SHIFT);
+        self
+    }
+
     /// 提取去除通道高 2 位后的基础参数类型标签。
     pub const fn base_arg_kind(self) -> u8 {
         self.arg_kind & ARG_KIND_MASK
+    }
+
+    /// 提取去除三态模式高 2 位后的基础返回类型标签。
+    pub const fn base_ret_kind(self) -> u8 {
+        self.ret_kind & RET_KIND_MASK
     }
 
     /// 提取 K4 接口生命周期通道（未定义保留位 `3` 按 fail-closed 视为 `Experimental`）。
@@ -105,6 +132,23 @@ impl OpcodeSpec {
             InterfaceChannel::Stable => "stable",
             InterfaceChannel::Experimental => "exp",
             InterfaceChannel::Deprecated => "depr",
+        }
+    }
+
+    /// 提取 ADR-T4 三态 IPC 调用模式。
+    pub const fn ipc_mode(self) -> IpcMode {
+        match self.ret_kind >> IPC_MODE_SHIFT {
+            1 => IpcMode::Send,
+            2 => IpcMode::Stream,
+            _ => IpcMode::Invoke,
+        }
+    }
+
+    pub const fn ipc_mode_label(self) -> &'static str {
+        match self.ipc_mode() {
+            IpcMode::Invoke => "invk",
+            IpcMode::Send => "send",
+            IpcMode::Stream => "strm",
         }
     }
 
@@ -146,7 +190,7 @@ impl OpcodeSpec {
     }
 
     pub fn ret_label(&self) -> &'static str {
-        match self.ret_kind {
+        match self.base_ret_kind() {
             RET_STATUS => "st",
             RET_U64_PAIR => "u64",
             RET_HASH_REF => "hash",
@@ -157,7 +201,8 @@ impl OpcodeSpec {
 
     pub fn text_callable(&self) -> bool {
         matches!(self.base_arg_kind(), ARG_INLINE_U32 | ARG_INLINE_TAG)
-            && self.ret_kind == RET_U64_PAIR
+            && self.base_ret_kind() == RET_U64_PAIR
+            && self.ipc_mode() == IpcMode::Invoke
     }
 }
 
@@ -173,7 +218,7 @@ pub fn text_tag(word: &[u8]) -> Option<[u8; 4]> {
 
 /// 根据已发布的内联签名编码请求。无法文本调用的签名返回 NotFound。
 pub fn text_request(spec: &OpcodeSpec, args: &[u8], payload: &mut [u8; 32]) -> Result<(), Error> {
-    if spec.ret_kind != RET_U64_PAIR {
+    if spec.base_ret_kind() != RET_U64_PAIR || spec.ipc_mode() != IpcMode::Invoke {
         return Err(Error::NotFound);
     }
     let arg = match spec.base_arg_kind() {
@@ -349,8 +394,9 @@ pub fn decode_query_reply(payload: &[u8; 32]) -> Option<SchemaPage> {
 pub const REG_OPS: &[OpcodeSpec] = &[
     OpcodeSpec::new(reg_protocol::CMD_REGISTER, ARG_SCALAR, RET_STATUS, 0, *b"reg "),
     OpcodeSpec::new(reg_protocol::CMD_LOOKUP, ARG_INLINE_TAG, RET_U64_PAIR, 0, *b"look"),
-    OpcodeSpec::new(CMD_REG_OP, ARG_SCHEMA_OP, RET_STATUS, 0, *b"op  "),
-    OpcodeSpec::new(CMD_QUERY_SCHEMA, ARG_SCALAR, RET_SCHEMA_PAGE, 0, *b"qry "),
+    OpcodeSpec::new(CMD_REG_OP, ARG_SCHEMA_OP, RET_STATUS, 0, *b"op  ").with_mode(IpcMode::Send),
+    OpcodeSpec::new(CMD_QUERY_SCHEMA, ARG_SCALAR, RET_SCHEMA_PAGE, 0, *b"qry ")
+        .with_mode(IpcMode::Stream),
 ];
 
 pub const MM_OPS: &[OpcodeSpec] = &[
@@ -363,21 +409,25 @@ pub const MM_OPS: &[OpcodeSpec] = &[
 ];
 
 pub const STORE_OPS: &[OpcodeSpec] = &[
-    OpcodeSpec::new(store_protocol::CMD_COMMIT, ARG_BLOCK_REF, RET_HASH_REF, 0, *b"cmit"),
+    OpcodeSpec::new(store_protocol::CMD_COMMIT, ARG_BLOCK_REF, RET_HASH_REF, 0, *b"cmit")
+        .with_mode(IpcMode::Stream),
     OpcodeSpec::new(
         store_protocol::CMD_CHECKOUT,
         ARG_BLOCK_REF,
         RET_U64_PAIR,
         CAP_STORE_READ as u8,
         *b"cout",
-    ),
+    )
+    .with_mode(IpcMode::Stream),
     OpcodeSpec::new(store_protocol::CMD_BRANCH, ARG_SCALAR, RET_STATUS, 0, *b"brch"),
     OpcodeSpec::new(store_protocol::CMD_FS_ROOT, ARG_BLOCK_REF, RET_HASH_REF, 0, *b"frot"),
 ];
 
 pub const BLK_OPS: &[OpcodeSpec] = &[
-    OpcodeSpec::new(blk_protocol::CMD_READ, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"read"),
-    OpcodeSpec::new(blk_protocol::CMD_WRITE, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"writ"),
+    OpcodeSpec::new(blk_protocol::CMD_READ, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"read")
+        .with_mode(IpcMode::Stream),
+    OpcodeSpec::new(blk_protocol::CMD_WRITE, ARG_BLOCK_REF, RET_U64_PAIR, 0, *b"writ")
+        .with_mode(IpcMode::Stream),
     OpcodeSpec::new(blk_protocol::CMD_SIZE, ARG_INLINE_U32, RET_U64_PAIR, 0, *b"size"),
     OpcodeSpec::new(blk_protocol::CMD_SIZE, ARG_INLINE_U32, RET_U64_PAIR, 0, *b"sz0 ")
         .with_channel(InterfaceChannel::Deprecated),
@@ -386,14 +436,17 @@ pub const BLK_OPS: &[OpcodeSpec] = &[
 ];
 
 pub const NET_OPS: &[OpcodeSpec] = &[
-    OpcodeSpec::new(net_protocol::CMD_SEND, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"send"),
-    OpcodeSpec::new(net_protocol::CMD_RECV, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"recv"),
+    OpcodeSpec::new(net_protocol::CMD_SEND, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"send")
+        .with_mode(IpcMode::Send),
+    OpcodeSpec::new(net_protocol::CMD_RECV, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"recv")
+        .with_mode(IpcMode::Stream),
     OpcodeSpec::new(net_protocol::CMD_METRICS, ARG_NONE, RET_U64_PAIR, CAP_IPC_USE as u8, *b"metr"),
     OpcodeSpec::new(net_protocol::CMD_SWITCH, ARG_SCALAR, RET_STATUS, CAP_IPC_USE as u8, *b"swch"),
     OpcodeSpec::new(net_protocol::CMD_IFCONFIG, ARG_INLINE_U32, RET_U64_PAIR, CAP_IPC_USE as u8, *b"ifcf"),
     OpcodeSpec::new(net_protocol::CMD_PING, ARG_SCALAR, RET_U64_PAIR, CAP_IPC_USE as u8, *b"ping"),
     OpcodeSpec::new(net_protocol::CMD_DNS, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"dns "),
-    OpcodeSpec::new(net_protocol::CMD_HTTP, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"http"),
+    OpcodeSpec::new(net_protocol::CMD_HTTP, ARG_BLOCK_REF, RET_U64_PAIR, CAP_IPC_USE as u8, *b"http")
+        .with_mode(IpcMode::Stream),
 ];
 
 /// K4 用户态设备驱动静态接口契约描述（纯 `const`，零堆分配）。
@@ -443,14 +496,16 @@ pub const VFS_OPS: &[OpcodeSpec] = &[
         RET_U64_PAIR,
         CAP_FS_READ as u8,
         *b"read",
-    ),
+    )
+    .with_mode(IpcMode::Stream),
     OpcodeSpec::new(
         vfs_protocol::CMD_WRITE,
         ARG_BLOCK_REF,
         RET_U64_PAIR,
         CAP_FS_WRITE as u8,
         *b"writ",
-    ),
+    )
+    .with_mode(IpcMode::Stream),
     OpcodeSpec::new(
         vfs_protocol::CMD_COMMIT_OVERLAY,
         ARG_BLOCK_REF,
@@ -616,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn opcode_spec_channel_bit_packing_roundtrips_without_wire_growth() {
+    fn opcode_spec_channel_and_tri_modal_ipc_bit_packing_roundtrip_without_wire_growth() {
         assert_eq!(core::mem::size_of::<OpcodeSpec>(), 8);
         for arg_kind in [
             ARG_NONE,
@@ -628,27 +683,56 @@ mod tests {
             ARG_INLINE_U32,
             ARG_INLINE_TAG,
         ] {
-            for (ch, label) in [
+            for (ch, ch_label) in [
                 (InterfaceChannel::Stable, "stable"),
                 (InterfaceChannel::Experimental, "exp"),
                 (InterfaceChannel::Deprecated, "depr"),
             ] {
-                let spec = OpcodeSpec::new(3, arg_kind, RET_U64_PAIR, 0, *b"demo").with_channel(ch);
-                assert_eq!(spec.base_arg_kind(), arg_kind);
-                assert_eq!(spec.channel(), ch);
-                assert_eq!(spec.channel_label(), label);
-                let wire = OpcodeSpec::from_bytes(spec.to_bytes());
-                assert_eq!(wire, spec);
-                assert_eq!(wire.base_arg_kind(), arg_kind);
-                assert_eq!(wire.channel(), ch);
+                for (mode, mode_label) in [
+                    (IpcMode::Invoke, "invk"),
+                    (IpcMode::Send, "send"),
+                    (IpcMode::Stream, "strm"),
+                ] {
+                    let spec = OpcodeSpec::new(3, arg_kind, RET_U64_PAIR, 0, *b"demo")
+                        .with_channel(ch)
+                        .with_mode(mode);
+                    assert_eq!(spec.base_arg_kind(), arg_kind);
+                    assert_eq!(spec.base_ret_kind(), RET_U64_PAIR);
+                    assert_eq!(spec.ret_label(), "u64");
+                    assert_eq!(spec.channel(), ch);
+                    assert_eq!(spec.channel_label(), ch_label);
+                    assert_eq!(spec.ipc_mode(), mode);
+                    assert_eq!(spec.ipc_mode_label(), mode_label);
+                    let wire = OpcodeSpec::from_bytes(spec.to_bytes());
+                    assert_eq!(wire, spec);
+                    assert_eq!(wire.base_arg_kind(), arg_kind);
+                    assert_eq!(wire.base_ret_kind(), RET_U64_PAIR);
+                    assert_eq!(wire.channel(), ch);
+                    assert_eq!(wire.ipc_mode(), mode);
+                }
             }
         }
 
-        // Deprecated and Experimental inline-u32 specs remain text-callable and encode cleanly.
+        // Verify tri-modal tags across CORE_DEFAULTS: Invoke, Send, and Stream all present.
+        assert_eq!(
+            REG_OPS.iter().find(|s| s.mnem == *b"op  ").unwrap().ipc_mode(),
+            IpcMode::Send
+        );
+        assert_eq!(
+            VFS_OPS.iter().find(|s| s.mnem == *b"read").unwrap().ipc_mode(),
+            IpcMode::Stream
+        );
+        assert_eq!(
+            NET_OPS.iter().find(|s| s.mnem == *b"http").unwrap().ipc_mode(),
+            IpcMode::Stream
+        );
+
+        // Deprecated and Experimental inline-u32 Invoke specs remain text-callable and encode cleanly.
         let sz0 = BLK_OPS.iter().find(|s| s.mnem == *b"sz0 ").unwrap();
         let xdbg = BLK_OPS.iter().find(|s| s.mnem == *b"xdbg").unwrap();
         assert_eq!(sz0.channel(), InterfaceChannel::Deprecated);
         assert_eq!(xdbg.channel(), InterfaceChannel::Experimental);
+        assert_eq!(sz0.ipc_mode(), IpcMode::Invoke);
         assert!(sz0.text_callable());
         assert!(xdbg.text_callable());
         let mut payload = [0u8; 32];

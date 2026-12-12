@@ -29,9 +29,10 @@ use sos_services::blk_protocol::{
     DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_STORE,
 };
 use sos_services::bump::BumpAllocator;
-use sos_services::cap_protocol::{CAP_STORE_READ, CMD_CAP_QUERY};
+use sos_services::cap_protocol::{CAP_STORE_READ, CMD_CAP_QUERY_SCOPED};
 use sos_services::console::{klog, klog_dec, putdec, putstr};
-use sos_services::mm_protocol::{CMD_MAP, PERM_R, PERM_RW};
+use sos_services::grant::{decode_scoped_query_reply, encode_scoped_query_req, QueryScope};
+use sos_services::mm_protocol::{CMD_MAP, MM_MAP_OWNER_VERIFIED_PROXY, PERM_R, PERM_RW};
 use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, MM_PID, PM_PID};
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
@@ -283,8 +284,8 @@ fn handle_commit(repo: &mut StoreRepo, msg: &Message) {
         reply(command, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(command, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(command, code, 0, 0);
         return;
     }
     let content: &[u8] = unsafe { core::slice::from_raw_parts(SCRATCH_VA as *const u8, len) };
@@ -333,8 +334,8 @@ fn handle_checkout(repo: &StoreRepo, msg: &Message) {
 
     let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
     let caller_max = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
-    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
-        reply(CMD_CHECKOUT, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_CHECKOUT, code, 0, 0);
         return;
     }
     let mut rev_raw = [0u8; 32];
@@ -354,8 +355,8 @@ fn handle_checkout(repo: &StoreRepo, msg: &Message) {
         reply(CMD_CHECKOUT, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_CHECKOUT, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_CHECKOUT, code, 0, 0);
         return;
     }
     unsafe {
@@ -419,8 +420,8 @@ fn handle_fs_root(repo: &StoreRepo, msg: &Message) {
             reply(CMD_FS_ROOT, ERR_INVALID_ARG, 0, 0);
             return;
         }
-        if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-            reply(CMD_FS_ROOT, ERR_INVALID_ARG, 0, 0);
+        if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+            reply(CMD_FS_ROOT, code, 0, 0);
             return;
         }
         let mut raw_name = [0u8; 64];
@@ -461,8 +462,8 @@ fn handle_fs_root(repo: &StoreRepo, msg: &Message) {
             return;
         }
     };
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_FS_ROOT, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_FS_ROOT, code, 0, 0);
         return;
     }
     unsafe {
@@ -493,8 +494,8 @@ fn handle_history(repo: &StoreRepo, msg: &Message) {
         reply(CMD_HISTORY, ERR_INVALID_ARG, 0, 0);
         return;
     };
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_HISTORY, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_HISTORY, code, 0, 0);
         return;
     }
     // MM maps exactly one 2 MiB block. No history entry may cross its boundary.
@@ -530,8 +531,8 @@ fn handle_list_branches(repo: &StoreRepo, msg: &Message) {
         reply(CMD_LIST_BRANCHES, ERR_NO_SPACE, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_LIST_BRANCHES, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_LIST_BRANCHES, code, 0, 0);
         return;
     }
     unsafe {
@@ -587,8 +588,8 @@ fn handle_restore_trash(repo: &mut StoreRepo, msg: &Message) {
         reply(CMD_RESTORE_TRASH, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
-        reply(CMD_RESTORE_TRASH, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_RESTORE_TRASH, code, 0, 0);
         return;
     }
     let mut buf = [0u8; 256];
@@ -644,8 +645,8 @@ fn handle_init_template(repo: &mut StoreRepo, msg: &Message) {
         reply(CMD_INIT_TEMPLATE, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
-        reply(CMD_INIT_TEMPLATE, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_INIT_TEMPLATE, code, 0, 0);
         return;
     }
     let mut buf = [0u8; 256];
@@ -695,8 +696,8 @@ fn handle_create_branch_root(repo: &mut StoreRepo, msg: &Message) {
         reply(CMD_CREATE_BRANCH_ROOT, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_CREATE_BRANCH_ROOT, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_CREATE_BRANCH_ROOT, code, 0, 0);
         return;
     }
     let mut name_buf = [0u8; 24];
@@ -736,7 +737,7 @@ fn read_scratch_str(msg: &Message, hpa: usize, len: usize, max: usize) -> Option
     if len == 0 || len > max {
         return None;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
+    if mm_map(msg, hpa, SCRATCH_VA, PERM_R).is_err() {
         return None;
     }
     let mut buf = alloc::vec![0u8; len];
@@ -815,8 +816,8 @@ fn handle_list_sync_markers(repo: &StoreRepo, msg: &Message) {
         reply(CMD_LIST_SYNC_MARKERS, ERR_NO_SPACE, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_LIST_SYNC_MARKERS, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_LIST_SYNC_MARKERS, code, 0, 0);
         return;
     }
     unsafe {
@@ -858,8 +859,8 @@ fn handle_export_archive(repo: &mut StoreRepo, msg: &Message) {
         reply(CMD_EXPORT_ARCHIVE, ERR_NO_SPACE, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_EXPORT_ARCHIVE, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_EXPORT_ARCHIVE, code, 0, 0);
         return;
     }
     unsafe {
@@ -888,7 +889,7 @@ fn read_branch_and_payload(
     {
         return None;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
+    if mm_map(msg, hpa, SCRATCH_VA, PERM_R).is_err() {
         return None;
     }
     let mut name_buf = alloc::vec![0u8; branch_len];
@@ -940,8 +941,8 @@ fn handle_sync_export_delta(repo: &mut StoreRepo, msg: &Message) {
         reply(CMD_SYNC_EXPORT_DELTA, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
-        reply(CMD_SYNC_EXPORT_DELTA, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_SYNC_EXPORT_DELTA, code, 0, 0);
         return;
     }
     let mut raw = [0u8; 128];
@@ -979,8 +980,8 @@ fn handle_sync_export_delta(repo: &mut StoreRepo, msg: &Message) {
         reply(CMD_SYNC_EXPORT_DELTA, ERR_NO_SPACE, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_SYNC_EXPORT_DELTA, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_SYNC_EXPORT_DELTA, code, 0, 0);
         return;
     }
     unsafe {
@@ -1046,8 +1047,8 @@ fn handle_load_policy(repo: &StoreRepo, msg: &Message) {
         reply(CMD_LOAD_POLICY, ERR_NO_SPACE, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_LOAD_POLICY, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_LOAD_POLICY, code, 0, 0);
         return;
     }
     unsafe {
@@ -1076,8 +1077,8 @@ fn handle_save_policy(repo: &mut StoreRepo, msg: &Message) {
         reply(CMD_SAVE_POLICY, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
-        reply(CMD_SAVE_POLICY, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_SAVE_POLICY, code, 0, 0);
         return;
     }
     let mut raw = [0u8; 1024];
@@ -1130,8 +1131,8 @@ fn handle_sync_adv_build(repo: &mut StoreRepo, msg: &Message) {
         reply(CMD_SYNC_ADV_BUILD, ERR_NO_SPACE, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_SYNC_ADV_BUILD, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_SYNC_ADV_BUILD, code, 0, 0);
         return;
     }
     unsafe {
@@ -1157,8 +1158,8 @@ fn handle_sync_want_build(repo: &StoreRepo, msg: &Message) {
         reply(CMD_SYNC_WANT_BUILD, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
-        reply(CMD_SYNC_WANT_BUILD, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_SYNC_WANT_BUILD, code, 0, 0);
         return;
     }
     let mut adv_bytes = alloc::vec![0u8; adv_len];
@@ -1179,8 +1180,8 @@ fn handle_sync_want_build(repo: &StoreRepo, msg: &Message) {
         reply(CMD_SYNC_WANT_BUILD, ERR_NO_SPACE, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_SYNC_WANT_BUILD, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_SYNC_WANT_BUILD, code, 0, 0);
         return;
     }
     unsafe {
@@ -1214,8 +1215,8 @@ fn handle_sync_delta_from_want(repo: &mut StoreRepo, msg: &Message) {
         reply(CMD_SYNC_DELTA_FROM_WANT, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_R) {
-        reply(CMD_SYNC_DELTA_FROM_WANT, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_SYNC_DELTA_FROM_WANT, code, 0, 0);
         return;
     }
     let mut branch_buf = [0u8; 64];
@@ -1279,8 +1280,8 @@ fn handle_sync_delta_from_want(repo: &mut StoreRepo, msg: &Message) {
         reply(CMD_SYNC_DELTA_FROM_WANT, ERR_NO_SPACE, 0, 0);
         return;
     }
-    if !mm_map(hpa, SCRATCH_VA, PERM_RW) {
-        reply(CMD_SYNC_DELTA_FROM_WANT, ERR_INVALID_ARG, 0, 0);
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_SYNC_DELTA_FROM_WANT, code, 0, 0);
         return;
     }
     unsafe {
@@ -1350,28 +1351,51 @@ fn handle_volume_usage(repo: &mut StoreRepo, msg: &Message) {
 }
 
 fn pm_cap_query(requester: usize, cap: u32) -> u32 {
+    if requester == PM_PID {
+        return shared::Error::Success as u32;
+    }
     let mut req = Message::new();
-    req.payload[0] = CMD_CAP_QUERY;
-    req.payload[4..12].copy_from_slice(&(requester as u64).to_le_bytes());
-    req.payload[12..16].copy_from_slice(&cap.to_le_bytes());
+    encode_scoped_query_req(
+        &mut req.payload,
+        requester as u16,
+        cap,
+        &QueryScope::ServiceTag(NAME_STOR.to_le_bytes()),
+    );
     if syscall::ipc_send(PM_PID, &req) != Error::Success {
         return shared::Error::CapDenied as u32;
     }
-    let reply = wait_reply(PM_PID, CMD_CAP_QUERY);
-    u32::from_le_bytes(reply.payload[4..8].try_into().unwrap())
+    let reply = wait_reply(PM_PID, CMD_CAP_QUERY_SCOPED);
+    match decode_scoped_query_reply(&reply.payload) {
+        Ok(_) => shared::Error::Success as u32,
+        Err(err) => err as u32,
+    }
 }
 
-fn mm_map(hpa: usize, va: usize, perm: usize) -> bool {
+fn mm_map(msg: &Message, hpa: usize, va: usize, perm: usize) -> Result<(), u32> {
+    let sender = msg.sender as usize;
+    let expected_owner = if hpa != 0 && matches!(sender, VFS_PID | ASM_PID) {
+        MM_MAP_OWNER_VERIFIED_PROXY
+    } else {
+        sender as u32
+    };
     let mut req = Message::new();
     req.payload[0] = CMD_MAP;
     req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
     req.payload[12..20].copy_from_slice(&(va as u64).to_le_bytes());
     req.payload[20..28].copy_from_slice(&(perm as u64).to_le_bytes());
+    req.payload[28..32].copy_from_slice(&expected_owner.to_le_bytes());
     if syscall::ipc_send(MM_PID, &req) != Error::Success {
-        return false;
+        return Err(ERR_INVALID_ARG);
     }
     let reply = wait_reply(MM_PID, CMD_MAP);
-    u32::from_le_bytes(reply.payload[4..8].try_into().unwrap()) == 0
+    let code = u32::from_le_bytes(reply.payload[4..8].try_into().unwrap());
+    if code == 0 {
+        Ok(())
+    } else if code == Error::CapDenied as u32 || code == Error::CapExpired as u32 {
+        Err(ERR_CAP_DENIED)
+    } else {
+        Err(ERR_INVALID_ARG)
+    }
 }
 
 fn own_pid(msg: &Message) -> usize {

@@ -87,7 +87,8 @@ use sos_services::blk_protocol::{
     ERR_SUCCESS as BLK_OK,
 };
 use sos_services::bump::BumpAllocator;
-use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CAP_SAFE_ACCESS, CMD_CAP_QUERY};
+use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CAP_SAFE_ACCESS, CMD_CAP_QUERY_SCOPED};
+use sos_services::grant::{decode_scoped_query_reply, encode_scoped_query_req, QueryScope};
 use sos_services::clean;
 use sos_services::console::{
     audit_dec, audit_str, klog as putstr, klog_dec as putdec, klog_hex as puthex,
@@ -787,8 +788,8 @@ fn with_store_io<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
-/// MM map：把客户端区块 HPA 映射进自身根的 SCRATCH_VA（R|W）。
-fn mm_map_client(hpa: usize, owner: usize) -> Option<usize> {
+/// MM map：按真实发送方 `owner` 校验并把客户端区块（或 `hpa == 0` 的 `BlockLease`）映射进 SCRATCH_VA（R|W）。
+fn mm_map_client(hpa: usize, owner: usize) -> Result<usize, u32> {
     let msg = send_msg_mut();
     *msg = Message::new();
     msg.payload[0] = CMD_MAP;
@@ -801,7 +802,7 @@ fn mm_map_client(hpa: usize, owner: usize) -> Option<usize> {
         putstr("[sos-services] service-vfs: mm_map send failed err ");
         putdec(err as usize);
         putstr("\n");
-        return None;
+        return Err(ERR_INVALID_ARG);
     }
     let reply = wait_service_reply(MM_PID, CMD_MAP);
     let reply_err = payload_u32(&reply, 4);
@@ -811,9 +812,16 @@ fn mm_map_client(hpa: usize, owner: usize) -> Option<usize> {
         putstr(" -> err ");
         putdec(reply_err as usize);
         putstr("\n");
-        return None;
+        if reply_err == Error::CapDenied as u32 || reply_err == Error::CapExpired as u32 {
+            return Err(ERR_CAP_DENIED);
+        }
+        return Err(ERR_INVALID_ARG);
     }
-    Some(if hpa == 0 { payload_u64(&reply, 16) as usize } else { hpa })
+    Ok(if hpa == 0 {
+        payload_u64(&reply, 16) as usize
+    } else {
+        hpa
+    })
 }
 
 // ---- IPC 基础（recv/send/reply/payload volatile 纪律）----
@@ -971,14 +979,14 @@ fn reply_mtime(cmd: u8, code: u32, value0: u64, value1: u64, mtime: u64) {
     }
 }
 
-/// 向 PM query 请求者权限（D40③ 同款：策略在 PM，本服务只 query）。
-/// 返回权限状态和 PM 绑定的稳定包名 ID。
-fn pm_cap_query(requester: usize, cap: u32) -> (u32, u32) {
+/// ADR-T5：向 PM 查询请求者在指定路径前缀样本（`QueryScope`）上的作用域化 Grant 与四元组 `pkg_id`。
+fn pm_cap_query(requester: usize, cap: u32, scope: QueryScope) -> (u32, u32) {
+    if requester == PM_PID {
+        return (Error::Success as u32, 0);
+    }
     let msg = send_msg_mut();
     *msg = Message::new();
-    msg.payload[0] = CMD_CAP_QUERY;
-    msg.payload[4..12].copy_from_slice(&(requester as u64).to_le_bytes());
-    msg.payload[12..16].copy_from_slice(&cap.to_le_bytes());
+    encode_scoped_query_req(&mut msg.payload, requester as u16, cap, &scope);
     let err = syscall::ipc_send(PM_PID, msg);
     if err != Error::Success {
         putstr("[sos-services] service-vfs: cap query send failed err ");
@@ -990,11 +998,11 @@ fn pm_cap_query(requester: usize, cap: u32) -> (u32, u32) {
         let r = recv_reply();
         let sender = unsafe { core::ptr::read_volatile(&r.sender as *const u32) } as usize;
         let echo = unsafe { core::ptr::read_volatile(r.payload.as_ptr()) };
-        if sender == PM_PID && echo == CMD_CAP_QUERY {
-            return (
-                payload_u32(&r, 4),
-                payload_u32(&r, sos_services::cap_protocol::CAP_QUERY_PACKAGE_OFF),
-            );
+        if sender == PM_PID && echo == CMD_CAP_QUERY_SCOPED {
+            return match decode_scoped_query_reply(&r.payload) {
+                Ok(qr) => (Error::Success as u32, u32::from(qr.principal.pkg_id)),
+                Err(e) => (e as u32, 0),
+            };
         }
         // **架构裁决 2026-08-16**：pm 的 CMD_SHUTDOWN 不得丢弃（同
         // wait_store_reply 纪律）。
@@ -1631,7 +1639,7 @@ fn handle_mounts() {
     reply(CMD_MOUNTS, ERR_SUCCESS, fs::vfs::mounts::STATIC_MOUNTS.len() as u64, 0);
 }
 
-/// FS 命令公共前置：cap 拦截 → 客户端区块映射 → 路径读取 → 分发。
+/// FS 命令公共前置：载荷边界与工作块归属映射（ADR-T4）→ 路径前缀作用域化 Grant 校验（ADR-T5）→ UTF-8 校验 → 分发。
 fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
     let sender = msg.sender as usize;
     let read_for = msg.payload[sos_services::vfs_protocol::READ_FOR_PID_OFF] as usize;
@@ -1641,60 +1649,12 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         sender
     };
 
-    // ---- cap 拦截（D40③ 同款访问点；策略在 PM）----
-    let needed = match cmd {
-        CMD_LS
-        | CMD_STAT
-        | CMD_READ
-        | CMD_OVERLAY_STATUS
-        | CMD_LIST_BRANCHES
-        | CMD_GET_SYNC_CLASS
-        | CMD_LIST_SYNC_MARKERS
-        | CMD_SYNC_ADV_BUILD
-        | CMD_SYNC_WANT_BUILD
-        | CMD_SYNC_DELTA_FROM_WANT
-        | CMD_VOLUME_USAGE
-        | CMD_WS_ENV_LOAD => CAP_FS_READ,
-        _ => CAP_FS_WRITE,
-    };
-    let (cap_err, package_id) = pm_cap_query(requester, needed);
-    if cap_err != Error::Success as u32 {
-        let op = if needed == CAP_FS_READ {
-            "read"
-        } else {
-            "write"
-        };
-        putstr("[service-vfs] ");
-        putstr(op);
-        putstr(" CapDenied: pid ");
-        putdec(requester);
-        putstr(" lacks CAP_FS_");
-        putstr(if needed == CAP_FS_READ {
-            "READ"
-        } else {
-            "WRITE"
-        });
-        putstr("\n");
-        reply(cmd, ERR_CAP_DENIED, 0, 0);
-        return;
-    }
-    if matches!(
-        cmd,
-        CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA | CMD_SYNC_IMPORT_DELTA
-    ) && pm_cap_query(requester, CAP_FS_READ).0 != Error::Success as u32
-    {
-        reply(cmd, ERR_CAP_DENIED, 0, 0);
-        return;
-    }
-
-    // ---- 客户端区块映射 + 载荷解析 ----
+    // ---- 客户端区块边界与归属映射（ADR-T4）----
     let hpa = payload_u64(msg, 4) as usize;
     let path_off = payload_u32(msg, 12) as usize;
     let path_len = payload_u32(msg, 16) as usize;
     let data_off = payload_u32(msg, 20) as usize;
     let data_len = payload_u32(msg, 24) as usize;
-    // READ：len=0 表示整文件，不得被本守卫误杀（0 ≯ FS_CONTENT_MAX）。
-    // READ + len>0 且 len>FS_CONTENT_MAX → InvalidArg（与 WRITE 同守卫）。
     if (hpa == 0
         && !matches!(
             cmd,
@@ -1741,7 +1701,6 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
         reply(cmd, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    // FS-2/FS-3 + W2/W5/D2 + ADR-T1：读取 payload[28..32] 参数。
     let io_off = if matches!(
         cmd,
         CMD_READ
@@ -1755,21 +1714,89 @@ fn handle_fs(cmd: u8, msg: &Message, tmpfs: &ramfs::RamFs) {
     } else {
         0
     };
-    // SDK 请求不携带 HPA。MM 根据真实发送者和工作区 VA 找到其私有块。
     let (path_off, data_off) = if hpa == 0 {
         (sos_services::vfs_protocol::PATH_OFF, DATA_OFF)
     } else {
         (path_off, data_off)
     };
-    let Some(hpa) = mm_map_client(hpa, sender) else {
-        reply(cmd, ERR_INVALID_ARG, 0, 0);
-        return;
+    let hpa = match mm_map_client(hpa, sender) {
+        Ok(resolved) => resolved,
+        Err(map_err) => {
+            reply(cmd, map_err, 0, 0);
+            return;
+        }
     };
-    // SAFETY：请求处理期内写入（handle_fs 串行）。
-    unsafe { *CLIENT_HPA.0.get() = hpa };
 
     let mut path_buf = [0u8; 129];
     block_read(path_off, &mut path_buf[..path_len]);
+
+    // ---- 路径前缀作用域化 Grant 拦截（ADR-T5；整分支级管理命令要求根前缀 `/`）----
+    let needed = match cmd {
+        CMD_LS
+        | CMD_STAT
+        | CMD_READ
+        | CMD_OVERLAY_STATUS
+        | CMD_LIST_BRANCHES
+        | CMD_GET_SYNC_CLASS
+        | CMD_LIST_SYNC_MARKERS
+        | CMD_SYNC_ADV_BUILD
+        | CMD_SYNC_WANT_BUILD
+        | CMD_SYNC_DELTA_FROM_WANT
+        | CMD_VOLUME_USAGE
+        | CMD_WS_ENV_LOAD => CAP_FS_READ,
+        _ => CAP_FS_WRITE,
+    };
+    let is_path_scoped_cmd = matches!(
+        cmd,
+        CMD_LS
+            | CMD_STAT
+            | CMD_READ
+            | CMD_WRITE
+            | CMD_MKDIR
+            | CMD_RM
+            | CMD_SET_SYNC_CLASS
+            | CMD_GET_SYNC_CLASS
+    );
+    let cap_scope = if is_path_scoped_cmd {
+        QueryScope::path_from_raw(&path_buf[..path_len])
+    } else {
+        QueryScope::path_from_raw(b"/")
+    };
+    let (cap_err, package_id) = pm_cap_query(requester, needed, cap_scope);
+    if cap_err != Error::Success as u32 {
+        syscall::unmap_block(own_pid(), SCRATCH_VA);
+        let op = if needed == CAP_FS_READ {
+            "read"
+        } else {
+            "write"
+        };
+        putstr("[service-vfs] ");
+        putstr(op);
+        putstr(" CapDenied: pid ");
+        putdec(requester);
+        putstr(" lacks CAP_FS_");
+        putstr(if needed == CAP_FS_READ {
+            "READ"
+        } else {
+            "WRITE"
+        });
+        putstr("\n");
+        reply(cmd, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    if matches!(
+        cmd,
+        CMD_ARCHIVE_EXPORT | CMD_ARCHIVE_IMPORT | CMD_SYNC_EXPORT_DELTA | CMD_SYNC_IMPORT_DELTA
+    ) && pm_cap_query(requester, CAP_FS_READ, cap_scope).0 != Error::Success as u32
+    {
+        syscall::unmap_block(own_pid(), SCRATCH_VA);
+        reply(cmd, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+
+    // SAFETY：请求处理期内写入（handle_fs 串行）。
+    unsafe { *CLIENT_HPA.0.get() = hpa };
+
     let path = match core::str::from_utf8(&path_buf[..path_len]) {
         Ok(p) => p,
         Err(_) => {
@@ -1974,7 +2001,9 @@ fn dispatch(
         _ => {}
     }
     if matches!(space, Space::Safe | Space::PackageSafe { .. }) && requester != PM_PID {
-        if pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32 {
+        if pm_cap_query(requester, CAP_SAFE_ACCESS, QueryScope::path_from_raw(path.as_bytes())).0
+            != Error::Success as u32
+        {
             putstr("[sos-services] service-vfs: /safe CapDenied: pid ");
             putdec(requester);
             putstr(" lacks timeboxed CAP_SAFE_ACCESS\n");
@@ -2598,7 +2627,13 @@ fn dispatch_ro_branch_space(
                 return;
             }
             if (subpath == "/safe" || subpath.starts_with("/safe/")) && requester != PM_PID {
-                if pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32 {
+                if pm_cap_query(
+                    requester,
+                    CAP_SAFE_ACCESS,
+                    QueryScope::path_from_raw(subpath.as_bytes()),
+                )
+                .0 != Error::Success as u32
+                {
                     reply(cmd, ERR_CAP_DENIED, 0, 0);
                     return;
                 }
@@ -2869,10 +2904,26 @@ fn fs_handoff_file(requester: usize, data_off: usize, data_len: usize) {
         reply(CMD_HANDOFF_FILE, ERR_CAP_DENIED, 0, 0);
         return;
     }
-    if (is_path_under(src_path, "/safe") || is_path_under(dst_path, "/safe"))
-        && requester != PM_PID
-    {
-        if pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32 {
+    if requester != PM_PID {
+        if is_path_under(src_path, "/safe")
+            && pm_cap_query(
+                requester,
+                CAP_SAFE_ACCESS,
+                QueryScope::path_from_raw(src_path.as_bytes()),
+            )
+            .0 != Error::Success as u32
+        {
+            reply(CMD_HANDOFF_FILE, ERR_CAP_DENIED, 0, 0);
+            return;
+        }
+        if is_path_under(dst_path, "/safe")
+            && pm_cap_query(
+                requester,
+                CAP_SAFE_ACCESS,
+                QueryScope::path_from_raw(dst_path.as_bytes()),
+            )
+            .0 != Error::Success as u32
+        {
             reply(CMD_HANDOFF_FILE, ERR_CAP_DENIED, 0, 0);
             return;
         }
@@ -3109,7 +3160,12 @@ fn vfs_read_file_internal(
     }
     if matches!(space(path, None), Some(Space::Safe))
         && requester != PM_PID
-        && pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32
+        && pm_cap_query(
+            requester,
+            CAP_SAFE_ACCESS,
+            QueryScope::path_from_raw(path.as_bytes()),
+        )
+        .0 != Error::Success as u32
     {
         return Err(ERR_CAP_DENIED);
     }
@@ -3147,7 +3203,12 @@ fn vfs_write_file_internal(
         Some(Space::Trash { .. } | Space::Shadow { .. }) => return Err(ERR_ROFS),
         Some(Space::Safe)
             if requester != PM_PID
-                && pm_cap_query(requester, CAP_SAFE_ACCESS).0 != Error::Success as u32 =>
+                && pm_cap_query(
+                    requester,
+                    CAP_SAFE_ACCESS,
+                    QueryScope::path_from_raw(path.as_bytes()),
+                )
+                .0 != Error::Success as u32 =>
         {
             return Err(ERR_CAP_DENIED);
         }

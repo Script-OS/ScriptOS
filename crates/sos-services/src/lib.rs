@@ -27,6 +27,8 @@ pub mod cap_policy;
 pub mod chan_frame;
 pub mod cordis;
 pub mod elf;
+pub mod endpoint;
+pub mod grant;
 pub mod package_image;
 #[cfg(test)]
 #[path = "bin/vfs/spaces.rs"]
@@ -552,6 +554,14 @@ pub mod cap_protocol {
     pub const CMD_SYSTEM_TICKET: u8 = 0xCA;
     /// 只读查询当前 Workspace 的 SYSTEM 策略（max_safe_ttl_ms / user_caps）。
     pub const CMD_SYSTEM_POLICY: u8 = 0xCB;
+    /// ADR-T5：按正交四元组 `Principal` 与路径前缀 / 服务标签作用域查询有效授权（见 [`crate::grant`]）。
+    pub const CMD_CAP_QUERY_SCOPED: u8 = 0xCC;
+    /// ADR-T5：授予或按单调收窄（`GRANT_FLAG_DELEGATE`）转授作用域化 `ScopedGrant`。
+    pub const CMD_CAP_GRANT_SCOPED: u8 = 0xCD;
+    /// ADR-T5：按权限位与路径前缀 / 服务标签作用域撤销 `ScopedGrant`。
+    pub const CMD_CAP_REVOKE_SCOPED: u8 = 0xCE;
+    /// ADR-T5：查询目标进程正交四元组 `Principal` 与当前活跃 `ScopedGrant` 清单（供 `/bin/caps grants` 观测）。
+    pub const CMD_CAP_LIST_GRANTS: u8 = 0xCF;
 
     /// `CMD_CAP_TEMPLATE` 子操作码（编码于 `payload[1]` 高 3 位）。
     pub const TMPL_OP_GET: u32 = 1;
@@ -620,6 +630,12 @@ pub mod mm_protocol {
     /// 请求：`[0]=12, [1]=op (COMMIT_OP_*), [4..8]=target_pid u32 LE, [8..12]=pages u32 LE`；
     /// 回复：`[0]=12, [4..8]=err u32 LE, [8..16]=proc_reserved u64 LE, [16..24]= (committed_total | (capacity_total << 32)) u64 LE`。
     pub const CMD_MM_COMMIT: u8 = 12;
+    /// ADR-T4：将 `PM_PID` 代为分配的 2MiB 工作块绑定或解绑至实际租约持有进程（仅限 `PM_PID`）。
+    /// 请求：`[0]=13, [4..8]=tenant_pid u32 LE (0=解绑), [8..16]=block_gpa u64 LE, [16..24]=tenant_va u64 LE`。
+    pub const CMD_LEASE_BIND: u8 = 13;
+    /// ADR-T4：`CMD_MAP` `expected_owner`（`payload[28..32]`）受控内部已验权代理哨兵，
+    /// **仅允许** `ST_PID` 在响应已于边缘验权的 `VFS_PID` / `ASM_PID` 内部转发请求时使用（外部进程恒返 `CapDenied`）。
+    pub const MM_MAP_OWNER_VERIFIED_PROXY: u32 = 0xFFFF_FFFF;
     /// 将目标进程未物化承诺页设为指定值（仅限 `PM_PID` 进程准入期调用）。
     pub const COMMIT_OP_SET: u8 = 0;
     /// 为自身（或 `PM_PID` 代为）追加未物化匿名可写页承诺（超出工作区空闲物理页时立即返回 `Error::NoSpace`）。

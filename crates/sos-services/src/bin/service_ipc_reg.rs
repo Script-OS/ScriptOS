@@ -18,6 +18,7 @@ use sos_services::asm_protocol::{
 };
 use sos_services::console::{audit_bytes, audit_str, klog, klog_dec, putdec, putstr};
 use sos_services::cordis::{self, PkgDesc, EMPTY_ENTRY};
+use sos_services::endpoint::{encode_lookup_reply, LOOKUP_FLAG_GRANT_HANDLE};
 use sos_services::package_image::{boot_catalog, ActiveSelection};
 use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
@@ -258,9 +259,14 @@ fn handle_register(msg: &Message) {
         (req_owner, KIND_PROC, 0)
     };
     let regs = unsafe { &mut *REGS.0.get() };
-    let err = Entry::update_in_realm(regs, name, realm, owner, kind, |_| Ok(()))
-        .err()
-        .unwrap_or(Error::Success);
+    let err = Entry::update_in_realm(regs, name, realm, owner, kind, |e| {
+        if kind == KIND_PROC {
+            let _ = ensure_proc_handle(e)?;
+        }
+        Ok(())
+    })
+    .err()
+    .unwrap_or(Error::Success);
     reply(cmd, err, 0, 0);
 }
 
@@ -284,15 +290,26 @@ fn handle_reg_op(msg: &Message) {
     }
 }
 
+fn ensure_proc_handle(entry: &mut Entry) -> Result<usize, Error> {
+    if let Some(h) = entry.call_handle {
+        if syscall::handle_send(h, core::ptr::null()) != Error::InvalidPid {
+            return Ok(h);
+        }
+        let _ = syscall::handle_drop(h);
+        entry.call_handle = None;
+    }
+    let (err, slot) =
+        syscall::handle_mint(entry.owner as usize, HANDLE_RIGHT_SEND | HANDLE_RIGHT_GRANT);
+    if err != Error::Success {
+        return Err(err);
+    }
+    entry.call_handle = Some(slot);
+    Ok(slot)
+}
+
 fn publish_ops(entry: &mut Entry, version: u8, specs: &[OpcodeSpec]) -> Result<(), Error> {
     entry.set_ops(specs)?;
-    if entry.call_handle.is_none() && specs.iter().any(OpcodeSpec::text_callable) {
-        let (err, slot) = syscall::handle_mint(entry.owner as usize, HANDLE_RIGHT_SEND | HANDLE_RIGHT_GRANT);
-        if err != Error::Success {
-            return Err(err);
-        }
-        entry.call_handle = Some(slot);
-    }
+    let _ = ensure_proc_handle(entry)?;
     entry.schema_ver = version;
     Ok(())
 }
@@ -502,26 +519,63 @@ fn handle_bind_dep(msg: &Message) {
     reply(command, Error::NotFound, 0, 0);
 }
 
+fn reply_lookup(sender: usize, err: Error, owner: u32, kind: u32, delegated_slot: Option<usize>) {
+    let rep = unsafe { &mut *REPLY.0.get() };
+    *rep = Message::new();
+    encode_lookup_reply(&mut rep.payload, err, owner, kind, delegated_slot);
+    let _ = syscall::ipc_send(sender, rep);
+}
+
 fn handle_lookup(msg: &Message) {
+    let sender = msg.sender as usize;
+    let want_handle = (msg.payload[1] & LOOKUP_FLAG_GRANT_HANDLE) != 0;
     let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
     unsafe {
-        let regs = &*REGS.0.get();
+        let regs = &mut *REGS.0.get();
         // 系统进程服务优先，其次返回默认主 Realm (@1) 装配条目。
-        if let Some(e) = regs
+        if let Some(idx) = regs
             .iter()
-            .find(|e| e.used && e.name == name && e.kind == KIND_PROC)
+            .position(|e| e.used && e.name == name && e.kind == KIND_PROC)
         {
-            reply(CMD_LOOKUP, Error::Success, u64::from(e.owner), e.kind as usize);
+            let owner = regs[idx].owner;
+            let kind = regs[idx].kind;
+            if !want_handle {
+                reply_lookup(sender, Error::Success, owner, kind, None);
+                return;
+            }
+            let handle = match ensure_proc_handle(&mut regs[idx]) {
+                Ok(h) => h,
+                Err(err) => {
+                    reply_lookup(sender, err, 0, 0, None);
+                    return;
+                }
+            };
+            let (mut gerr, mut dst_slot) =
+                syscall::handle_grant(handle, sender, HANDLE_RIGHT_SEND);
+            if gerr == Error::InvalidPid {
+                for e in regs.iter_mut().filter(|e| e.call_handle == Some(handle)) {
+                    e.call_handle = None;
+                }
+                let _ = syscall::handle_drop(handle);
+                if let Ok(fresh) = ensure_proc_handle(&mut regs[idx]) {
+                    (gerr, dst_slot) = syscall::handle_grant(fresh, sender, HANDLE_RIGHT_SEND);
+                }
+            }
+            if gerr == Error::Success {
+                reply_lookup(sender, Error::Success, owner, kind, Some(dst_slot));
+            } else {
+                reply_lookup(sender, gerr, 0, 0, None);
+            }
             return;
         }
         if let Some(e) = regs.iter().find(|e| {
             e.used && e.name == name && e.kind == KIND_ASM_ENTRY && e.realm == REALM_DEFAULT
         }) {
-            reply(CMD_LOOKUP, Error::Success, u64::from(e.owner), e.kind as usize);
+            reply_lookup(sender, Error::Success, e.owner, e.kind, None);
             return;
         }
     }
-    reply(CMD_LOOKUP, Error::NotFound, 0, 0);
+    reply_lookup(sender, Error::NotFound, 0, 0, None);
 }
 
 fn reply(cmd: u8, err: Error, val: u64, kind: usize) {

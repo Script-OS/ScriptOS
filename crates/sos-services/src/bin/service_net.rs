@@ -28,7 +28,8 @@ use net::proto::{
 use net::simulated::SimulatedChannel;
 use net::virtio::VirtioChannel;
 use shared::{Error, Message};
-use sos_services::cap_protocol::{CAP_IPC_USE, CAP_QUERY_PACKAGE_OFF, CMD_CAP_QUERY};
+use sos_services::cap_protocol::{CAP_IPC_USE, CMD_CAP_QUERY_SCOPED};
+use sos_services::grant::{decode_scoped_query_reply, encode_scoped_query_req, QueryScope};
 use sos_services::console::{klog, klog_dec, putdec, puthex, puthex_bytes, putstr};
 use sos_services::mm_protocol::{CMD_MAP, PERM_RW};
 use sos_services::net_protocol::{
@@ -237,28 +238,30 @@ fn channel_name(ch: u32) -> &'static str {
     }
 }
 
-/// 向 `service-pm` 校验请求者是否持有有效的 `CAP_IPC_USE` 租约，并禁止受限包（`package_id != 0`）篡改网卡全局配置。
+/// ADR-T5：向 `service-pm` 校验请求者是否持有覆盖 `ServiceTag("net ")` 的 `CAP_IPC_USE` 作用域化 Grant，
+/// 并依据正交四元组 `Principal` 禁止包实例上下文（`pkg_id != 0`）篡改全局网卡配置。
 fn check_net_cap(sender: usize, forbid_package: bool) -> bool {
     if sender == PM_PID {
         return true;
     }
     let mut req = Message::new();
-    req.payload[0] = CMD_CAP_QUERY;
-    req.payload[4..12].copy_from_slice(&(sender as u64).to_le_bytes());
-    req.payload[12..16].copy_from_slice(&CAP_IPC_USE.to_le_bytes());
+    encode_scoped_query_req(
+        &mut req.payload,
+        sender as u16,
+        CAP_IPC_USE,
+        &QueryScope::ServiceTag(NAME_NET.to_le_bytes()),
+    );
     if syscall::ipc_send(PM_PID, &req) != Error::Success {
         return false;
     }
-    let rep = wait_peer_reply(PM_PID, CMD_CAP_QUERY);
-    let err = payload_u32(&rep, 4);
-    let package_id = payload_u32(&rep, CAP_QUERY_PACKAGE_OFF);
-    if err != Error::Success as u32 {
+    let rep = wait_peer_reply(PM_PID, CMD_CAP_QUERY_SCOPED);
+    let Ok(qr) = decode_scoped_query_reply(&rep.payload) else {
         klog("[service-net] CapDenied: pid ");
         klog_dec(sender);
         klog(" lacks CAP_IPC_USE\n");
         return false;
-    }
-    if forbid_package && package_id != 0 {
+    };
+    if forbid_package && qr.principal.is_package_context() {
         klog("[service-net] CapDenied: package pid ");
         klog_dec(sender);
         klog(" cannot mutate NIC configuration\n");
@@ -527,20 +530,26 @@ fn wait_exit_approval() -> ! {
     }
 }
 
-fn mm_map_client(gpa: usize) -> bool {
-    if gpa == 0 {
-        return false;
-    }
+/// ADR-T4：按真实发送者 `expected_owner` 映射客户端工作块；支持 `gpa == 0`（调用方 `BlockLease` 自动解析）。
+fn mm_map_client(gpa: usize, expected_owner: usize) -> Result<(), u32> {
     let mut req = Message::new();
     req.payload[0] = CMD_MAP;
     req.payload[4..12].copy_from_slice(&(gpa as u64).to_le_bytes());
     req.payload[12..20].copy_from_slice(&(NET_CLIENT_SCRATCH_VA as u64).to_le_bytes());
     req.payload[20..28].copy_from_slice(&(PERM_RW as u64).to_le_bytes());
+    req.payload[28..32].copy_from_slice(&(expected_owner as u32).to_le_bytes());
     if syscall::ipc_send(MM_PID, &req) != Error::Success {
-        return false;
+        return Err(ERR_INVALID_ARG);
     }
     let rep = wait_peer_reply(MM_PID, CMD_MAP);
-    payload_u32(&rep, 4) == 0
+    let code = payload_u32(&rep, 4);
+    if code == 0 {
+        Ok(())
+    } else if code == Error::CapDenied as u32 || code == Error::CapExpired as u32 {
+        Err(ERR_CAP_DENIED)
+    } else {
+        Err(ERR_INVALID_ARG)
+    }
 }
 
 fn handle_send(msg: &Message) {
@@ -562,16 +571,17 @@ fn handle_send(msg: &Message) {
         return;
     }
 
-    let base_va = if client_gpa == 0 {
-        NET_SCRATCH_VA
-    } else if mm_map_client(client_gpa) {
-        NET_CLIENT_SCRATCH_VA
+    let (base_va, unmap_after) = if sender == PM_PID && client_gpa == 0 {
+        (NET_SCRATCH_VA, false)
     } else {
-        reply_to(sender, CMD_SEND, ERR_INVALID_ARG, 0, 0);
-        return;
+        if let Err(err_code) = mm_map_client(client_gpa, sender) {
+            reply_to(sender, CMD_SEND, err_code, 0, 0);
+            return;
+        }
+        (NET_CLIENT_SCRATCH_VA, true)
     };
     copy_bytes(FRAME_TMP, base_va + offset, len);
-    if client_gpa != 0 {
+    if unmap_after {
         let _ = syscall::unmap_block(NET_PID, NET_CLIENT_SCRATCH_VA);
     }
 
@@ -617,16 +627,17 @@ fn handle_recv(msg: &Message) {
     };
     match r {
         Ok(len) => {
-            let base_va = if client_gpa == 0 {
-                NET_SCRATCH_VA
-            } else if mm_map_client(client_gpa) {
-                NET_CLIENT_SCRATCH_VA
+            let (base_va, unmap_after) = if sender == PM_PID && client_gpa == 0 {
+                (NET_SCRATCH_VA, false)
             } else {
-                reply_to(sender, CMD_RECV, ERR_INVALID_ARG, 0, 0);
-                return;
+                if let Err(err_code) = mm_map_client(client_gpa, sender) {
+                    reply_to(sender, CMD_RECV, err_code, 0, 0);
+                    return;
+                }
+                (NET_CLIENT_SCRATCH_VA, true)
             };
             copy_bytes(base_va + offset, FRAME_TMP, len);
-            if client_gpa != 0 {
+            if unmap_after {
                 let _ = syscall::unmap_block(NET_PID, NET_CLIENT_SCRATCH_VA);
             }
             reply_to(sender, CMD_RECV, ERR_SUCCESS, len as u64, 0);
@@ -776,15 +787,14 @@ fn handle_ifconfig(msg: &Message) {
             let snap = build_if_snapshot(active, now_ticks());
             let snap_size = core::mem::size_of::<NetIfSnapshot>();
             if data_len > 0 {
-                if client_gpa == 0
-                    || data_len < snap_size
+                if data_len < snap_size
                     || data_off.checked_add(snap_size).is_none_or(|end| end > 0x20_0000)
                 {
                     reply_to(sender, CMD_IFCONFIG, ERR_INVALID_ARG, 0, 0);
                     return;
                 }
-                if !mm_map_client(client_gpa) {
-                    reply_to(sender, CMD_IFCONFIG, ERR_INVALID_ARG, 0, 0);
+                if let Err(err_code) = mm_map_client(client_gpa, sender) {
+                    reply_to(sender, CMD_IFCONFIG, err_code, 0, 0);
                     return;
                 }
                 let raw = unsafe {
@@ -903,16 +913,15 @@ fn handle_dns(msg: &Message) {
     let override_srv = [msg.payload[20], msg.payload[21], msg.payload[22], msg.payload[23]];
     let timeout_ms = payload_u32(msg, 24);
 
-    if client_gpa == 0
-        || host_len == 0
+    if host_len == 0
         || host_len > DNS_NAME_MAX
         || host_off.checked_add(host_len).is_none_or(|end| end > 0x20_0000)
     {
         reply_to(sender, CMD_DNS, ERR_INVALID_ARG, 0, 0);
         return;
     }
-    if !mm_map_client(client_gpa) {
-        reply_to(sender, CMD_DNS, ERR_INVALID_ARG, 0, 0);
+    if let Err(err_code) = mm_map_client(client_gpa, sender) {
+        reply_to(sender, CMD_DNS, err_code, 0, 0);
         return;
     }
     let mut host_buf = [0u8; DNS_NAME_MAX];
@@ -974,8 +983,7 @@ fn handle_http(msg: &Message) {
     let port = u16::from_le_bytes([msg.payload[28], msg.payload[29]]);
     let timeout_div10 = u16::from_le_bytes([msg.payload[30], msg.payload[31]]);
 
-    if client_gpa == 0
-        || !(2..=512).contains(&req_len)
+    if !(2..=512).contains(&req_len)
         || resp_cap < 256
         || port == 0
         || req_off.checked_add(req_len).is_none_or(|end| end > 0x20_0000)
@@ -985,8 +993,8 @@ fn handle_http(msg: &Message) {
         return;
     }
 
-    if !mm_map_client(client_gpa) {
-        reply_to(sender, CMD_HTTP, ERR_INVALID_ARG, 0, 0);
+    if let Err(err_code) = mm_map_client(client_gpa, sender) {
+        reply_to(sender, CMD_HTTP, err_code, 0, 0);
         return;
     }
     let mut req_meta = [0u8; 512];
@@ -1035,8 +1043,8 @@ fn handle_http(msg: &Message) {
     ) {
         Ok(res) => {
             let total_out = res.header_len.saturating_add(res.body_len).min(cap);
-            if !mm_map_client(client_gpa) {
-                reply_to(sender, CMD_HTTP, ERR_INVALID_ARG, 0, 0);
+            if let Err(err_code) = mm_map_client(client_gpa, sender) {
+                reply_to(sender, CMD_HTTP, err_code, 0, 0);
                 return;
             }
             copy_bytes(NET_CLIENT_SCRATCH_VA + resp_off, HTTP_SCRATCH, total_out);

@@ -29,17 +29,17 @@
 
 ## ADR-T4：拒绝“万物皆文件”，转向代际端点句柄、三态 IPC 与受控零拷贝（源自 D80 / D82 / D83 / D87）
 
-- **核心决策**：
+- **核心决策（已落地）**：
   1. **拒绝伪文件资源接口**：设备、进程、网络协议栈、内存与工作区控制一律通过类型化服务协议与能力句柄暴露，不通过读写 `/dev/*` 或解析 `/proc/*` 文本伪装系统 API（Linux 兼容环境的 `/dev`、`/proc` 仅由沙盒内适配层局部合成）。
-  2. **代际 `EndpointHandle` 替代裸 PID 寻址**：逐步以微内核签发的每进程防 ABA 代际句柄（`SYSCALL_HANDLE_*`）替代硬编码服务 PID 直发；服务崩溃由监督树原地重启后，槽位代次递增使旧句柄立即精确返回失效，杜绝 PID 复用劫持。
-  3. **三态通信与受控零拷贝数据面**：服务接口按语义显式选用 `Invoke`（有界请求/回复）、`Send`（单向异步事件）或 `Stream`（带背压流式通道）；大数据零拷贝传输必须附带明确的缓冲区借用/移交/归还生命周期，不再长期依赖客户端自报裸物理地址（`HPA`）。
+  2. **代际 `EndpointHandle` 替代裸 PID 寻址**：`service-ipc-reg` 为全部 `KIND_PROC` 系统服务（含 `pm`、`mm`、`stor`、`blk`、`vfs`、`asm`、`net`）铸造并维护 `HANDLE_RIGHT_SEND | HANDLE_RIGHT_GRANT` 句柄，在 `CMD_LOOKUP`（置位 `LOOKUP_FLAG_GRANT_HANDLE`）时通过 `SYSCALL_HANDLE_GRANT` 向调用方委托单调收窄的 `HANDLE_RIGHT_SEND` 槽；用户态客户端（`app_vfs::Client`、`apps::client`、`net_ops`、`sys_ops`）统一经 `EndpointHandle` 通信，监督树原地重启递增 `generation` 后旧句柄立即返回 `Error::InvalidPid` 并透明重绑新代端点。
+  3. **三态通信与受控零拷贝数据面（`BlockLease`）**：`OpcodeSpec` 在不增加 8B 线协议体积的前提下编码 `IpcMode::{Invoke, Send, Stream}`（`ps ipc` 实时呈现 `[invk]`/`[send]`/`[strm]`）；客户端在线协议统一采用 `BlockLease::WIRE_GPA_CALLER_LEASE (0)` 表达自身 2 MiB 工作块租约，`service-pm` 经 `CMD_LEASE_BIND(13)` 登记租户绑定，全部 5 个数据面服务（`vfs`/`blk`/`net`/`assembler`/`store`）调用 `MM::CMD_MAP` 时强制校验真实 IPC `sender` 归属，任何外部物理地址（`HPA`）伪造均 fail-closed 返回 `Error::CapDenied`。
 
 ## ADR-T5：正交四元组身份、作用域化 `Grant` 与凭据脱离快照回滚（源自 D69 / D70 / D117 / D120）
 
-- **核心决策**：
-  1. **正交安全主体**：执行上下文的完整安全身份由 `(UserId, WorkspaceId, PackageInstanceId, ProcessId)` 正交组成；应用不能仅因“由当前用户敲命令启动”就自动获得该用户全部私密目录的读写权。
-  2. **从全局位掩码演进为作用域化 `Grant`**：将进程级粗粒度 `u32` 权限位渐进升级为绑定目标资源前缀/接口、权限子集、单调截止时间与委托深度的定长 `Grant` 条目，转授只能单调收窄。
-  3. **账户/策略与业务文件树回滚解耦**：用户身份、管理策略（`SystemPolicy`）与凭据保存在独立于普通 `/data` 分支树的受保护记录区——**执行工作区文件快照 `rollback` 时，绝不能导致已撤销的权限或已更换的凭据被“回滚复活”**。
+- **核心决策（已落地）**：
+  1. **正交安全主体**：执行上下文的完整安全身份由 `Principal = (UserId, WorkspaceId, PackageInstanceId, ProcessId)` 正交组成（`caps grants [pid]` 实时可查）；包上下文（`pkg_id != 0`）严格受清单上限与作用域约束，绝不自动获得用户的环境性全局读写权或全局网卡篡改权。
+  2. **定长零堆 `GrantTable` 与单调收窄委托**：`service-pm` 维护 96 槽定长 `GrantTable`，每条 `ScopedGrant` 绑定 `GrantScope::{Any, PathPrefix([u8; 20]), ServiceTag([u8; 4])}`、权限位、单调时钟 `deadline` 与委托深度 `max_depth (0..=4)`。子进程（含嵌套子 Shell）仅在父 `max_depth > 0` 时按 `depth - 1` 自动继承；显式转授（`GRANT_FLAG_DELEGATE`）强制校验 `rights ⊆ parent`、`scope ⊆ parent`（按路径段边界）、`deadline <= parent` 且 `depth < parent`；`service-vfs` 经 22B 无损前缀采样单消息 `CMD_CAP_QUERY_SCOPED(0xCC)` 实施路径前缀 PEP（自动拦截兄弟路径、`..` 穿越与窄前缀下的整分支快照），`service-net` 与 `service-store` 按 `ServiceTag` 实施跨服务隔离。
+  3. **账户/策略与业务文件树回滚解耦**：`SystemPolicy`（Lore `RecordKind::Policy = 6`）与运行期 `GrantTable` 完全独立于 `/data` 分支快照树——执行工作区文件快照 `rollback` 时仅回退业务文件与分支基线环境，已撤销的 `ScopedGrant` 与已更新的策略绝不会“回滚复活”（`caps check-grant` 实机验证）。
 
 ## ADR-T6：可重入多会话 Shell、解耦 Workspace 生命周期与独立整机 `shutdown`（源自 D49 / D99 / D105–D107）
 
