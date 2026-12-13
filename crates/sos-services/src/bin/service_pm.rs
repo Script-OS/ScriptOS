@@ -132,8 +132,8 @@ use sos_services::store_protocol::{
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
     CMD_COMMIT_OVERLAY, CMD_MKDIR, CMD_READ, CMD_RELEASE_PKG_TMP, CMD_SHUTDOWN as CMD_VFS_SHUTDOWN,
-    DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_NOENT, GO_MAGIC as VFS_GO_MAGIC, NAME_VFS, PATH_OFF,
-    READ_FOR_PID_OFF, VFS_PID,
+    DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_NOENT, FS_CONTENT_MAX, GO_MAGIC as VFS_GO_MAGIC,
+    NAME_VFS, PATH_OFF, READ_FOR_PID_OFF, VFS_PID,
 };
 
 /// 与 `sos-kernel/src/proc.rs::KCAP_MINT_GRANT` 严格一致的内核句柄铸造/转授委托位（仅授予 `IP_PID`）。
@@ -4614,12 +4614,13 @@ fn load_elf_image_for(
         ));
     }
     let stage = try_mm_alloc(APP_VA_PM)?;
-    let (err, len, _) = fs_req(APP_VA_PM, stage, CMD_READ, path, sender);
-    let len = len as usize;
-    if err != 0 || len > IMAGE_CAP {
-        let _ = mm_free(stage);
-        return Err(exec_read_error(err));
-    }
+    let len = match fs_read_exec_image(APP_VA_PM, stage, path, sender) {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = mm_free(stage);
+            return Err(err);
+        }
+    };
     let file = unsafe { core::slice::from_raw_parts((APP_VA_PM + DATA_OFF) as *const u8, len) };
     if detect_format(path, file) != BinaryFormat::Elf64 {
         let _ = mm_free(stage);
@@ -6156,16 +6157,17 @@ fn launch_path(
         reply_wasm(si, sender, cmd, result);
         return;
     }
-    let (err, len, _) = fs_req(va, stage, CMD_READ, path, sender);
-    let len = len as usize;
-    if err != 0 || len > IMAGE_CAP {
-        let _ = mm_free(stage);
-        launch_reply(sender, cmd, exec_read_error(err), 0);
-        return;
-    }
+    let len = match fs_read_exec_image(va, stage, path, sender) {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = mm_free(stage);
+            launch_reply(sender, cmd, err, 0);
+            return;
+        }
+    };
     let file = unsafe { core::slice::from_raw_parts((va + DATA_OFF) as *const u8, len) };
     let format = detect_format(path, file);
-    if format == BinaryFormat::Raw && cmd == CMD_EXEC && !file.is_empty() {
+    if format == BinaryFormat::Raw && cmd == CMD_EXEC && !file.is_empty() && len <= FS_CONTENT_MAX {
         if let Some(entry) = sealed_bin_app(path.as_bytes()) {
             materialize_flat(va, len);
             launch_flat(si, sender, entry.tag, stage, context);
@@ -6186,7 +6188,9 @@ fn launch_path(
             };
             launch_native(si, sender, cmd, tag, stage, file, context);
         }
-        BinaryFormat::ShellScript if cmd == CMD_EXEC && context.flags & stdout::CAPTURE == 0 => {
+        BinaryFormat::ShellScript
+            if cmd == CMD_EXEC && len <= FS_CONTENT_MAX && context.flags & stdout::CAPTURE == 0 =>
+        {
             let Some(offset) = script_depth.and_then(script_offset) else {
                 let _ = mm_free(stage);
                 launch_reply(sender, cmd, Error::NoSpace, 0);
@@ -6851,6 +6855,54 @@ fn fs_req(
         payload_u64(&reply, 8),
         payload_u64(&reply, 16),
     )
+}
+
+/// 按偏移流式分块从 VFS 读取可执行镜像至 2 MiB 暂存块 `[DATA_OFF .. DATA_OFF + total)`：
+/// - 小文件（`< FS_CONTENT_MAX`）单次 IPC 往返即达 EOF（零额外 `CMD_STAT` 开销）；
+/// - 多分块 ELF/WASM（`48,640 B ..= IMAGE_CAP = 256 KiB`）自动按 `io_off` 连续拼接，彻底解除 VFS 单块窗口对可执行镜像体积的绑定。
+fn fs_read_exec_image(
+    client_va: usize,
+    client_hpa: usize,
+    path: &str,
+    requester: usize,
+) -> Result<usize, Error> {
+    const _: () = assert!(DATA_OFF + IMAGE_CAP + FS_CONTENT_MAX <= MEGAPAGE);
+    unsafe {
+        for (i, b) in path.as_bytes().iter().enumerate() {
+            core::ptr::write_volatile((client_va + PATH_OFF + i) as *mut u8, *b);
+        }
+        core::ptr::write_volatile((client_va + PATH_OFF + path.len()) as *mut u8, 0);
+    }
+    let mut total = 0usize;
+    loop {
+        let req = unsafe { &mut *REPLY.0.get() };
+        *req = Message::new();
+        req.payload[0] = CMD_READ;
+        req.payload[READ_FOR_PID_OFF] = requester as u8;
+        req.payload[4..12].copy_from_slice(&(client_hpa as u64).to_le_bytes());
+        req.payload[12..16].copy_from_slice(&(PATH_OFF as u32).to_le_bytes());
+        req.payload[16..20].copy_from_slice(&(path.len() as u32).to_le_bytes());
+        req.payload[20..24].copy_from_slice(&((DATA_OFF + total) as u32).to_le_bytes());
+        req.payload[24..28].copy_from_slice(&(FS_CONTENT_MAX as u32).to_le_bytes());
+        req.payload[28..32].copy_from_slice(&(total as u32).to_le_bytes());
+        assert_ok(syscall::ipc_send(VFS_PID, req), "vfs chunked read send");
+        let reply = j_wait_msg(|m| m.sender as usize == VFS_PID && m.payload[0] == CMD_READ);
+        let err = payload_u32(&reply, 4);
+        if err != 0 {
+            return Err(exec_read_error(err));
+        }
+        let got = payload_u64(&reply, 8) as usize;
+        if got > FS_CONTENT_MAX {
+            return Err(Error::InvalidArg);
+        }
+        total = total.saturating_add(got);
+        if total > IMAGE_CAP {
+            return Err(Error::InvalidArg);
+        }
+        if got < FS_CONTENT_MAX {
+            return Ok(total);
+        }
+    }
 }
 
 fn exec_send_go(pid: usize, w_hpa: usize, flags: u32) -> Error {

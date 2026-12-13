@@ -295,7 +295,8 @@ fn bin_table_tags_are_unique() {
     assert_eq!(BIN_APPS[48].tag, TAG_DNS);
     assert_eq!(BIN_APPS[49].name, "curl");
     assert_eq!(BIN_APPS[49].tag, TAG_CURL);
-    assert_eq!(IMAGE_CAP, sos_services::vfs_protocol::FS_CONTENT_MAX);
+    assert_eq!(IMAGE_CAP, 256 * 1024);
+    assert!(IMAGE_CAP > sos_services::vfs_protocol::FS_CONTENT_MAX);
     let mut seen = [0u32; BIN_APPS.len()];
     for (i, a) in BIN_APPS.iter().enumerate() {
         assert_eq!(a.tag, tag_from_name(a.name));

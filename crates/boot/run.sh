@@ -180,13 +180,12 @@ check_max_size "${REL_DIR}/service-hello" 32768
 for svc in service-pm service-mm service-ipc-reg service-store service-assembler service-blk service-vfs service-net service-exec; do
     check_max_size "${REL_DIR}/${svc}" 524288
 done
-check_max_size "${REL_DIR}/shell" 98305
 for app in echo pwd sleep wc cat head tail grep sort uniq cut tr \
     clear touch mkdir blake3sum cp dd mv write test cmp rm ls find \
-    netstat snapshot rollback lore ps caps ws blktest run top dmesg \
+    netstat snapshot rollback lore ps caps ws blktest run shell top dmesg \
     df which free uptime uname more edit kill env ifconfig ping dns curl \
     shutdown lsdev; do
-    check_max_size "${REL_DIR}/${app}" 48641
+    check_max_size "${REL_DIR}/${app}" 262145
 done
 
 FAT_ROOT="target/fat-root"
@@ -290,17 +289,19 @@ def verify_commands(directory):
 verify_commands(Path(sys.argv[1]))
 PYPIE
 "$ROOT_DIR/target/release/pkgimg" --system-bin "$REL_DIR" "$SYSTEM_IMAGE"
+check_max_size "$SYSTEM_IMAGE" 1966081
 "$ROOT_DIR/target/release/pkgimg" --boot-bundle "${REL_DIR}/service-pm" "${REL_DIR}/service-mm" target/boot-services.bin
 "$ROOT_DIR/target/release/pkgimg" --system-services "$REL_DIR" target/system-services.bin
+check_max_size target/system-services.bin 6291457
 # 编译标准 RISC-V 64 位位置无关 ELF (ET_DYN PIE) 并连同 .wasm 模块放入 /mnt/disk，验证双轨透明执行与 4KiB W^X
 rustc --edition 2021 --target riscv64gc-unknown-none-elf \
     -C opt-level=s -C panic=abort -C relocation-model=pic \
     -C link-arg=-pie -C link-arg=--no-dynamic-linker \
     -o "$FAT_ROOT/pie_demo.elf" "${ROOT_DIR}/crates/apps/examples/pie_demo.rs"
-check_max_size "$FAT_ROOT/pie_demo.elf" 48641
+check_max_size "$FAT_ROOT/pie_demo.elf" 262145
 cp target/wasm-app.wasm "$FAT_ROOT/demo.wasm"
 cp "${ROOT_DIR}/target/wasm32v1-none/release/examples/wasi_demo.wasm" "$FAT_ROOT/wasi_demo.wasm"
-check_max_size "$FAT_ROOT/wasi_demo.wasm" 48641
+check_max_size "$FAT_ROOT/wasi_demo.wasm" 65537
 if [ "$MODE" = "test" ]; then
     (
         cd "$ROOT_DIR"
@@ -1042,6 +1043,7 @@ rm /tmp/bad-safe.cap
 rm /tmp/too-long.cap
 SOS
     cp "$REL_DIR/ps" "$FAT_ROOT/unsealed-ps.elf"
+    cp "$REL_DIR/shell" "$FAT_ROOT/unsealed-shell.elf"
     cat > "$FAT_ROOT/runtime-24a.sos" <<'SOS'
 caps probe-stack-grow
 caps probe-stack-grow
@@ -1475,6 +1477,7 @@ ps maps
 free -c
 /mnt/disk/pie_demo.elf aslr-1
 /mnt/disk/pie_demo.elf aslr-2
+/mnt/disk/unsealed-shell.elf --help | head -n 1 && echo multichunk-elf-ok
 ps
 free
 echo t6-t9-end
@@ -4065,6 +4068,7 @@ for bin_n in ("shell", "shutdown", "lsdev"):
     require(rf"^/bin/{bin_n}  \(system PIE\)$", f"which {bin_n}", st69, "ADR-T6&T9-Boot1")
 require(r"^shutdown - Orderly system service teardown and SBI SRST poweroff$", "shutdown --help", st69, "ADR-T6&T9-Boot1")
 require(r"^lsdev - Inspect FDT hardware topology, user-space drivers & PLIC IRQs$", "lsdev --help", st69, "ADR-T6&T9-Boot1")
+require(r"^multichunk-elf-ok$", "service-pm 按偏移流式分块装载 >48KiB 未封存 VFS PIE ELF (/mnt/disk/unsealed-shell.elf)", st69, "ADR-T6&T7-Boot1")
 require(r"^sub1-inherit=keep-me$", "子 Shell 继承父会话环境变量", st69, "ADR-T6&T9-Boot1")
 require(r"^/tmp$", "子 Shell 独立修改 cwd 至 /tmp", st69, "ADR-T6&T9-Boot1")
 require(r"^sub1-local=child-only$", "子 Shell 独立覆盖 Session Overlay", st69, "ADR-T6&T9-Boot1")

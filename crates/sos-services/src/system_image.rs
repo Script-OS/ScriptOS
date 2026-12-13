@@ -1,28 +1,18 @@
-//! 系统命令按 BIN_APPS 顺序存放。目录每项为小端 u32，表示文件末尾相对载荷起点的偏移。
+//! 系统命令按 `BIN_APPS` 顺序存放于共享只读镜像区（`0x8902_0000`）。
+//! 目录每项为小端 `u32`，表示对应命令末尾相对载荷起点的偏移；所有 52 个 `/bin` PIE
+//! 共享统一架构容量上限 `IMAGE_CAP`（256 KiB，与单次 VFS 数据面分块 `FS_CONTENT_MAX` 正交解耦）。
 
 use crate::bin_protocol::{BIN_APPS, IMAGE_CAP};
 
 pub const CACHE_VA: usize = 0x8902_0000;
 pub const CAPACITY: usize = crate::exec_protocol::EXEC_CACHE_HPA - CACHE_VA;
 pub const DIRECTORY_LEN: usize = BIN_APPS.len() * size_of::<u32>();
-/// `/bin/shell` 由 `service-pm` 直接从只读 `system_image` 按 4KiB W^X 装载，
-/// 不经 48 KiB VFS 缓冲中转，允许镜像体积最高 96 KiB。
-pub const SHELL_IMAGE_CAP: usize = 96 * 1024;
 
-const _: () = assert!(SHELL_IMAGE_CAP > IMAGE_CAP && SHELL_IMAGE_CAP < CAPACITY);
+const _: () = assert!(IMAGE_CAP < CAPACITY);
 const _: () = assert!(
     crate::shell_protocol::WORKSPACE_INIT_VA + 8 + 2 * crate::vfs_protocol::FS_CONTENT_MAX
         <= CACHE_VA
 );
-
-/// 返回 `/bin/<name>` 允许的最大镜像字节数（`"shell"` 为 96 KiB，其余普通命令仍为 48,640 B）。
-pub const fn app_image_cap(name: &str) -> usize {
-    if matches!(name.as_bytes(), b"shell") {
-        SHELL_IMAGE_CAP
-    } else {
-        IMAGE_CAP
-    }
-}
 
 #[derive(Clone, Copy)]
 pub struct Image<'a> {
@@ -42,10 +32,9 @@ impl<'a> Image<'a> {
         }
         let (directory, payload) = bytes.split_at_checked(DIRECTORY_LEN)?;
         let mut start = 0;
-        for (index, app) in BIN_APPS.iter().enumerate() {
+        for index in 0..BIN_APPS.len() {
             let end = end_offset(directory, index);
-            let cap = app_image_cap(app.name);
-            if !(1..=cap).contains(&end.checked_sub(start)?) {
+            if !(1..=IMAGE_CAP).contains(&end.checked_sub(start)?) {
                 return None;
             }
             start = end;
@@ -124,19 +113,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn enforces_single_file_limit() {
-        let mut bytes = one_byte_files();
-        let last = BIN_APPS.len() - 1;
-        assert_ne!(BIN_APPS[last].name, "shell");
-        for size in [IMAGE_CAP, IMAGE_CAP + 1] {
-            bytes[last * 4..DIRECTORY_LEN].copy_from_slice(&((last + size) as u32).to_le_bytes());
-            bytes.resize(DIRECTORY_LEN + last + size, 0);
-            assert_eq!(Image::parse(&bytes).is_some(), size == IMAGE_CAP);
-        }
-        assert!(Image::parse(&vec![0; CAPACITY + 1]).is_none());
-    }
-
     fn build_with_slot_size(target_index: usize, target_size: usize) -> Vec<u8> {
         let mut bytes = vec![0u8; DIRECTORY_LEN];
         let mut end = 0usize;
@@ -151,33 +127,22 @@ mod tests {
     }
 
     #[test]
-    fn shell_allows_up_to_shell_image_cap_while_other_bins_stay_capped() {
-        let shell_idx = BIN_APPS
-            .iter()
-            .position(|app| app.name == "shell")
-            .expect("shell slot must exist");
-        assert_eq!(app_image_cap("shell"), SHELL_IMAGE_CAP);
-        assert_eq!(app_image_cap("echo"), IMAGE_CAP);
-
-        for size in [IMAGE_CAP, IMAGE_CAP + 1, SHELL_IMAGE_CAP] {
-            let bytes = build_with_slot_size(shell_idx, size);
-            let image = Image::parse(&bytes).expect("shell size within 96 KiB should parse");
-            let found = image.find("shell").expect("find(shell) must succeed");
-            assert_eq!(found.len(), size);
-            assert_eq!(found, image.file(shell_idx).unwrap());
-            assert_eq!(image.find("does-not-exist"), None);
+    fn enforces_uniform_256k_per_app_cap_and_shared_slot_capacity() {
+        for name in ["echo", "caps", "shell"] {
+            let idx = BIN_APPS
+                .iter()
+                .position(|app| app.name == name)
+                .expect("slot must exist");
+            for size in [crate::vfs_protocol::FS_CONTENT_MAX + 4096, IMAGE_CAP] {
+                let bytes = build_with_slot_size(idx, size);
+                let image = Image::parse(&bytes).expect("any /bin app up to 256 KiB must parse");
+                let found = image.find(name).expect("find(app) must succeed");
+                assert_eq!(found.len(), size);
+                assert_eq!(found, image.file(idx).unwrap());
+            }
+            let oversize = build_with_slot_size(idx, IMAGE_CAP + 1);
+            assert!(Image::parse(&oversize).is_none());
         }
-
-        let shell_oversize = build_with_slot_size(shell_idx, SHELL_IMAGE_CAP + 1);
-        assert!(Image::parse(&shell_oversize).is_none());
-
-        let echo_idx = BIN_APPS
-            .iter()
-            .position(|app| app.name == "echo")
-            .expect("echo slot must exist");
-        let echo_at_cap = build_with_slot_size(echo_idx, IMAGE_CAP);
-        assert!(Image::parse(&echo_at_cap).is_some());
-        let echo_oversize = build_with_slot_size(echo_idx, IMAGE_CAP + 1);
-        assert!(Image::parse(&echo_oversize).is_none());
+        assert!(Image::parse(&vec![0; CAPACITY + 1]).is_none());
     }
 }

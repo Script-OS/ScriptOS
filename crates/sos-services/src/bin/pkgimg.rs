@@ -99,8 +99,8 @@ fn inspect(path: &str) -> Result<(), Box<dyn std::error::Error>> {
 
 fn build_system(dir: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = vec![0; system_image::DIRECTORY_LEN];
+    let cap = sos_services::bin_protocol::IMAGE_CAP;
     for (index, app) in BIN_APPS.iter().enumerate() {
-        let cap = system_image::app_image_cap(app.name);
         let path = dir.join(app.name);
         let start = bytes.len();
         fs::File::open(&path)
@@ -338,7 +338,7 @@ mod tests {
     use shared::{PAGE_PERM_R, PAGE_PERM_RX, USER_STACK_GUARD_VA};
     use sos_services::bin_protocol::IMAGE_CAP;
     use sos_services::service_image::ServiceImage;
-    use sos_services::system_image::{Image, SHELL_IMAGE_CAP};
+    use sos_services::system_image::Image;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -408,27 +408,19 @@ mod tests {
     }
 
     #[test]
-    fn build_system_accepts_large_shell_up_to_96k_and_caps_other_bins() {
-        let tmp = TempDir::new("shell_cap");
+    fn build_system_enforces_uniform_256k_image_cap_across_all_bins() {
+        let tmp = TempDir::new("uniform_bin_cap");
         seed_bins(&tmp.0);
 
-        let large_shell = vec![0x5Au8; IMAGE_CAP + 4096];
-        fs::write(tmp.0.join("shell"), &large_shell).unwrap();
-        let img_bytes = build_system(&tmp.0).expect("52 KiB shell must pack cleanly");
-        let parsed = Image::parse(&img_bytes).expect("packed system image must parse");
-        assert_eq!(parsed.find("shell"), Some(large_shell.as_slice()));
-
-        let max_shell = vec![0xA5u8; SHELL_IMAGE_CAP];
+        let multi_chunk_caps = vec![0x5Au8; sos_services::vfs_protocol::FS_CONTENT_MAX + 8192];
+        fs::write(tmp.0.join("caps"), &multi_chunk_caps).unwrap();
+        let max_shell = vec![0xA5u8; IMAGE_CAP];
         fs::write(tmp.0.join("shell"), &max_shell).unwrap();
-        let img_bytes = build_system(&tmp.0).expect("96 KiB shell must pack cleanly");
-        let parsed = Image::parse(&img_bytes).expect("packed 96 KiB shell image must parse");
-        assert_eq!(parsed.find("shell").unwrap().len(), SHELL_IMAGE_CAP);
+        let img_bytes = build_system(&tmp.0).expect("multi-chunk /bin apps up to 256 KiB must pack");
+        let parsed = Image::parse(&img_bytes).expect("packed system image must parse");
+        assert_eq!(parsed.find("caps"), Some(multi_chunk_caps.as_slice()));
+        assert_eq!(parsed.find("shell").unwrap().len(), IMAGE_CAP);
 
-        fs::write(tmp.0.join("shell"), vec![0x33u8; SHELL_IMAGE_CAP + 1]).unwrap();
-        let err = build_system(&tmp.0).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-
-        fs::write(tmp.0.join("shell"), &large_shell).unwrap();
         fs::write(tmp.0.join("echo"), vec![0x11u8; IMAGE_CAP + 1]).unwrap();
         let err = build_system(&tmp.0).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);

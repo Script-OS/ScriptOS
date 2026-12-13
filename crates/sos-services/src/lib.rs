@@ -1607,8 +1607,13 @@ pub mod bin_protocol {
     /// 区块：path @ PATH_OFF、内容 @ DATA_OFF——shell 同款布局；blk
     /// 缓冲 @ offset 0x10000；run 的 argv 转发区 @ SHELL_ARGV_OFF）。
     pub const APP_W_VA: usize = 0x4040_0000;
-    /// 镜像上限（= FS_CONTENT_MAX。BIN-LORE 取消槽头，不再减 8）。
-    pub const IMAGE_CAP: usize = super::vfs_protocol::FS_CONTENT_MAX;
+    /// 单个可执行命令镜像上限（256 KiB，与单次 VFS 数据面传输分块 `FS_CONTENT_MAX = 48,640 B` 彻底解耦，
+    /// 受限于 4 KiB W^X 进程装载页上限 `MAX_MAPPED_PAGES * PAGE_SIZE = 512 KiB` 与共享只读镜像区 `system_image::CAPACITY`）。
+    pub const IMAGE_CAP: usize = 256 * 1024;
+    const _: () = assert!(
+        IMAGE_CAP > super::vfs_protocol::FS_CONTENT_MAX
+            && IMAGE_CAP <= super::elf::MAX_MAPPED_PAGES * super::elf::PAGE_SIZE
+    );
 
     /// 平铺工具的 4 字节标签，供 PM 标记已启动的进程。
     pub const TAG_ECHO: u32 = 0x6F68_6365; // "echo"
@@ -3825,8 +3830,9 @@ mod bin_table_tests {
     }
 
     #[test]
-    fn bin_image_cap_is_fs_content_max() {
-        assert_eq!(IMAGE_CAP, FS_CONTENT_MAX);
+    fn bin_image_cap_decoupled_from_single_vfs_chunk() {
+        assert_eq!(IMAGE_CAP, 256 * 1024);
+        assert!(IMAGE_CAP > FS_CONTENT_MAX);
     }
 }
 
