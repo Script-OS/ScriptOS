@@ -1224,7 +1224,13 @@ fn replay_mirrored_actions_to_ip() {
         let mut req = Message::new();
         encode_action_mutation(&mut req.payload, CMD_ACTION_SET, &mutation);
         if syscall::ipc_send(IP_PID, &req) == Error::Success {
-            let _ = j_wait_msg(|m| m.sender as usize == IP_PID && m.payload[0] == CMD_ACTION_SET);
+            let rep =
+                j_wait_msg(|m| m.sender as usize == IP_PID && m.payload[0] == CMD_ACTION_SET);
+            if payload_u32(&rep, 4) != Error::Success as u32 {
+                unsafe {
+                    let _ = (&mut *MIRRORED_ACTIONS.0.get()).unbind(&entry.name);
+                }
+            }
         }
     }
 }
@@ -1711,7 +1717,9 @@ fn handle_shell_init(sender: usize) {
 /// ADR-T6 独立显式系统关机编排（`CMD_SYSTEM_SHUTDOWN`，仅限封存 `/bin/shutdown` 或活跃 `ShellSession`）：
 /// 先中止并回收全部用户进程与全部 Shell 会话 2MiB 工作块，再驱动系统服务有序级联下线。
 fn handle_system_shutdown(sender: usize) {
-    if !is_shutdown_command(sender) && !is_shell_session(sender) {
+    if (!is_shutdown_command(sender) && !is_shell_session(sender))
+        || !caller_in_top_level_session(sender)
+    {
         obs_cap_check(sender, true);
         let mut rep = Message::new();
         rep.payload[0] = CMD_SYSTEM_SHUTDOWN;
@@ -2641,6 +2649,14 @@ fn cap_query_scoped_impl(target: usize, cap: u32, scope: &QueryScope) -> (Error,
             }
         }
     }
+    if matches!(scope, QueryScope::ServiceTag(tag) if *tag == *b"asm ")
+        && (cap & CAP_FS_WRITE) != 0
+        && target >= SHELL_PID
+        && !caller_in_top_level_session(target)
+    {
+        // ADR-T5 × ADR-T6：嵌套子会话严禁篡改工作区全局包装配图（`pkg apply`）或全局 `/bin` 动作视图（`pkg action` 写操作）。
+        return (Error::CapDenied, 0, 0);
+    }
     let base = base_unscoped_caps_of(target);
     unsafe { (*GRANTS.0.get()).query(target as u16, base, cap, scope, now) }
 }
@@ -2849,11 +2865,26 @@ fn handle_ws_op(sender: usize, msg: &Message) {
         is_top_command(sender) && matches!(op, shared::WS_OP_FREEZE | shared::WS_OP_THAW);
     let dmesg_dump = is_dmesg_command(sender) && op == shared::WS_OP_KLOG_DUMP;
     let free_quota = is_free_command(sender) && op == shared::WS_OP_QUOTA;
-    let (err, data) = if !is_shell_session(sender)
+    let is_mutating_ws_op = matches!(
+        op,
+        shared::WS_OP_CREATE
+            | shared::WS_OP_DESTROY
+            | shared::WS_OP_RESTART
+            | shared::WS_OP_SWITCH
+            | shared::WS_OP_GROW
+            | shared::WS_OP_SHRINK
+            | shared::WS_OP_SET_NAME
+            | shared::WS_OP_FREEZE
+            | shared::WS_OP_THAW
+            | shared::WS_OP_DAEMON
+            | shared::WS_OP_SET_WEIGHT
+    );
+    let (err, data) = if (!is_shell_session(sender)
         && !is_ws_command(sender)
         && !top_freeze_thaw
         && !dmesg_dump
-        && !free_quota
+        && !free_quota)
+        || (is_mutating_ws_op && !caller_in_top_level_session(sender))
     {
         obs_cap_check(sender, true);
         (Error::CapDenied, 0)
@@ -4232,25 +4263,14 @@ fn handle_system_request(msg: &Message) {
 // `/bin` 命令执行（CMD_EXEC）、`ps`、`run <pkg>`（含 WASM 与常驻网络自检）
 // ---------------------------------------------------------------------------
 
-fn handle_create(sender: usize, req: &Message) {
-    let size = payload_u32(req, 4) as usize;
-    let hpa = payload_u64(req, 8) as usize;
-    let va = payload_u64(req, 16) as usize;
-    let (err, pid) = if !is_shell_session(sender) {
-        (Error::CapDenied, 0)
-    } else {
-        syscall::process_create(hpa, size, va)
-    };
-    if err == Error::Success {
-        cap_snapshot_record(pid);
-        obs_reset(pid);
-        let _ = syscall::watch(pid, WATCH_OP_REGISTER as usize);
-    }
+fn handle_create(sender: usize, _req: &Message) {
+    // ADR-T4 × ADR-T7：彻底封堵遗留裸物理地址 2MiB RWX `CMD_CREATE` 入口，所有用户与服务进程均须走 4KiB W^X PIE 装载轨。
+    obs_cap_check(sender, true);
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_CREATE;
-    reply.payload[4..8].copy_from_slice(&(err as u32).to_le_bytes());
-    reply.payload[8..16].copy_from_slice(&(pid as u64).to_le_bytes());
+    reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
+    reply.payload[8..16].copy_from_slice(&0u64.to_le_bytes());
     let _ = syscall::ipc_send(sender, reply);
 }
 
@@ -6009,6 +6029,38 @@ fn resolve_bin_action_package(
         .get(slot as usize)
         .filter(|p| p.visible_to(ws_id))
         .ok_or(Error::NotFound)?;
+    let mut pkg_path = [0u8; 64];
+    let mut ppos = 5usize;
+    pkg_path[..5].copy_from_slice(b"/pkg/");
+    if u32::from(realm) != sos_services::asm_protocol::REALM_DEFAULT {
+        pkg_path[ppos] = b'@';
+        ppos += 1;
+        if realm >= 10 {
+            pkg_path[ppos] = b'0' + (realm / 10);
+            ppos += 1;
+        }
+        pkg_path[ppos] = b'0' + (realm % 10);
+        ppos += 1;
+        pkg_path[ppos] = b'/';
+        ppos += 1;
+    }
+    if !package.is_official() {
+        let sb = package.source.as_bytes();
+        let sn = sb.len().min(pkg_path.len().saturating_sub(ppos + 1));
+        pkg_path[ppos..ppos + sn].copy_from_slice(&sb[..sn]);
+        ppos += sn;
+        pkg_path[ppos] = b'/';
+        ppos += 1;
+    }
+    let nb = package.name.as_bytes();
+    let nn = nb.len().min(pkg_path.len().saturating_sub(ppos));
+    pkg_path[ppos..ppos + nn].copy_from_slice(&nb[..nn]);
+    ppos += nn;
+    let (pkg_access, _, _) =
+        cap_query_scoped_impl(sender, CAP_FS_READ, &QueryScope::path_from_raw(&pkg_path[..ppos]));
+    if pkg_access != Error::Success {
+        return Err(pkg_access);
+    }
     let id = catalog
         .stable_name_id(package.source, package.name)
         .ok_or(Error::NotFound)?;

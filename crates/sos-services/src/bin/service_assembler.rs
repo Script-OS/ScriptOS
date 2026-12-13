@@ -136,7 +136,12 @@ fn authorize_user_session(
 ) -> Result<(), Error> {
     let rights = CAP_IPC_USE | if need_write { CAP_FS_WRITE } else { CAP_FS_READ };
     let mut req = Message::new();
-    encode_scoped_query_req(&mut req.payload, sender as u16, rights, &QueryScope::Any);
+    encode_scoped_query_req(
+        &mut req.payload,
+        sender as u16,
+        rights,
+        &QueryScope::ServiceTag(*b"asm "),
+    );
     let err = syscall::ipc_send(PM_PID, &req);
     if err != Error::Success {
         return Err(err);

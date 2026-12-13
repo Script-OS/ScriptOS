@@ -6397,6 +6397,48 @@ fn check_grant_and_lease() -> u32 {
         }
     }
 
+    // R1 probe: legacy raw-HPA 2MiB RWX `CMD_CREATE` backdoor on PM_PID must unconditionally return CapDenied.
+    {
+        let cmsg = client::send_msg_mut();
+        *cmsg = Message::new();
+        cmsg.payload[0] = sos_services::protocol::CMD_CREATE;
+        cmsg.payload[4..8].copy_from_slice(&(0x20_0000u32).to_le_bytes());
+        cmsg.payload[8..16].copy_from_slice(&(0x8520_0000u64).to_le_bytes());
+        cmsg.payload[16..24].copy_from_slice(&(0x4000_0000u64).to_le_bytes());
+        if client::send_to_service(0, PM_PID, cmsg) != Error::Success {
+            putstr("caps: check-grant CMD_CREATE probe send failed\n");
+            return 1;
+        }
+        let crep = client::wait_reply(PM_PID, sos_services::protocol::CMD_CREATE);
+        if client::vu32(&crep, 4) != Error::CapDenied as u32 {
+            putstr("caps: check-grant legacy CMD_CREATE raw-HPA backdoor not blocked\n");
+            return 1;
+        }
+    }
+
+    // R3 probe: reserved core system service tags (e.g. `NAME_VFS`) cannot be squatted/hijacked in IP_PID.
+    {
+        let rmsg = client::send_msg_mut();
+        *rmsg = Message::new();
+        rmsg.payload[0] = sos_services::reg_protocol::CMD_REGISTER;
+        rmsg.payload[4..8].copy_from_slice(&sos_services::vfs_protocol::NAME_VFS.to_le_bytes());
+        rmsg.payload[8..12].copy_from_slice(&u32::from(self_pid).to_le_bytes());
+        if sos_services::syscall::ipc_send(sos_services::pm_protocol::IP_PID, rmsg)
+            != Error::Success
+        {
+            putstr("caps: check-grant reserved-tag register probe send failed\n");
+            return 1;
+        }
+        let rrep = client::wait_reply(
+            sos_services::pm_protocol::IP_PID,
+            sos_services::reg_protocol::CMD_REGISTER,
+        );
+        if client::vu32(&rrep, 4) != Error::CapDenied as u32 {
+            putstr("caps: check-grant reserved system service tag hijack not blocked\n");
+            return 1;
+        }
+    }
+
     putstr("caps: grant-ipc verified (handle-delegate=ok, hpa-spoof=CapDenied, path-prefix=ok, narrow-delegate=ok, svc-tag=ok, rollback-immunity=ok)\n");
     0
 }

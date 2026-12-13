@@ -1457,6 +1457,8 @@ shell -c 'caps template apply readonly ; caps template apply standard || echo su
 shell -c 'caps template apply readonly ; caps grant-path /tmp rw || echo subshell-grant-blocked'
 shell -c 'caps system set-experimental on || echo subshell-sys-blocked ; caps grant-pkg-safe vault 2000 || echo subshell-pkgsafe-blocked'
 shell -c 'caps supervise-fault blk || echo subshell-fault-blocked ; ws blueprint clear || echo subshell-bp-blocked'
+shell -c 'ws create || echo subshell-ws-blocked ; shutdown || echo subshell-halt-blocked'
+shell -c 'pkg apply /mnt/disk/native.graph || echo subshell-pkg-blocked ; pkg action clear || echo subshell-act-blocked'
 write /tmp/subshell-parent-ok.txt ok && rm /tmp/subshell-parent-ok.txt && echo subshell-parent-intact
 caps check-handle
 lsdev
@@ -1602,16 +1604,47 @@ if ! command -v qemu-system-riscv64 >/dev/null 2>&1; then
     exit 1
 fi
 
+USE_NET_SOCKETPAIR=0
+SOCKPAIR_LAUNCHER=""
+if [ "$MODE" = "test" ] && [ -z "${NET_BACKEND:-}" ]; then
+    if ! python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); s.close()' 2>/dev/null; then
+        USE_NET_SOCKETPAIR=1
+        SOCKPAIR_LAUNCHER="$MEDIA_DIR/run_sockpair.py"
+        cat > "$SOCKPAIR_LAUNCHER" <<'PYSOCKPAIR'
+import os, socket, subprocess, sys
+peer_script = sys.argv[1]
+qemu_argv = sys.argv[2:]
+s_qemu, s_peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+os.set_inheritable(s_peer.fileno(), True)
+subprocess.Popen(
+    [sys.executable, peer_script, "0", str(s_peer.fileno())],
+    pass_fds=(s_peer.fileno(),),
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+s_peer.close()
+if s_qemu.fileno() != 9:
+    os.dup2(s_qemu.fileno(), 9)
+    s_qemu.close()
+os.set_inheritable(9, True)
+os.execvp(qemu_argv[0], qemu_argv)
+PYSOCKPAIR
+    fi
+fi
+
 run_qemu() {
     NET_MAC_VAL="${NET_MAC:-52:54:00:12:34:56}"
-    if [ -n "${NET_UDP_LOCAL:-}" ] && [ -n "${NET_UDP_REMOTE:-}" ]; then
+    if [ "$USE_NET_SOCKETPAIR" = "1" ]; then
+        NETDEV_ARG="socket,id=n1,fd=9"
+    elif [ -n "${NET_UDP_LOCAL:-}" ] && [ -n "${NET_UDP_REMOTE:-}" ]; then
         NETDEV_ARG="socket,id=n1,udp=127.0.0.1:${NET_UDP_REMOTE},localaddr=127.0.0.1:${NET_UDP_LOCAL}"
     elif [ "${NET_BACKEND:-}" = "user" ] || { [ "$MODE" = "interactive" ] && [ -z "${NET_BACKEND:-}" ]; }; then
         NETDEV_ARG="user,id=n1"
     else
         NETDEV_ARG="socket,id=n1,listen=127.0.0.1:${NET_PORT}"
     fi
-    exec qemu-system-riscv64 \
+    set -- qemu-system-riscv64 \
         -M virt \
         -cpu rv64 \
         -smp 4 \
@@ -1639,6 +1672,11 @@ run_qemu() {
         -device virtio-blk-device,drive=fat-b,bus=virtio-mmio-bus.5 \
         -drive "if=none,file=$MEDIA_DIR/lore-b.img,format=raw,cache=directsync,id=lore-b" \
         -device virtio-blk-device,drive=lore-b,bus=virtio-mmio-bus.6,write-cache=off
+    if [ "$USE_NET_SOCKETPAIR" = "1" ]; then
+        exec python3 "$SOCKPAIR_LAUNCHER" "$NET_PEER_SCRIPT" "$@"
+    else
+        exec "$@"
+    fi
 }
 
 if [ "$MODE" = "interactive" ]; then
@@ -2358,11 +2396,12 @@ inject_recovery() {
     send_cmd "shutdown" 0.1
 }
 
-start_net_peer() {
-    python3 - "$NET_PORT" <<'PYNETPEER' &
+NET_PEER_SCRIPT="$MEDIA_DIR/net_peer.py"
+cat > "$NET_PEER_SCRIPT" <<'PYNETPEER'
 import socket, struct, sys, time
 
 port = int(sys.argv[1])
+inherited_fd = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else -1
 PEER_MAC = bytes([0x52, 0x55, 0x0A, 0x00, 0x02, 0x02])
 PEER_IPS = {
     bytes([10, 0, 2, 2]),
@@ -2428,15 +2467,19 @@ def encode_name(name: str) -> bytes:
     return b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.split(".") if p) + b"\x00"
 
 sock = None
-deadline = time.time() + 30.0
-while time.time() < deadline:
-    try:
-        s = socket.create_connection(("127.0.0.1", port), timeout=1.0)
-        s.settimeout(None)
-        sock = s
-        break
-    except OSError:
-        time.sleep(0.05)
+if inherited_fd >= 0:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM, fileno=inherited_fd)
+    sock.settimeout(None)
+else:
+    deadline = time.time() + 30.0
+    while time.time() < deadline:
+        try:
+            s = socket.create_connection(("127.0.0.1", port), timeout=1.0)
+            s.settimeout(None)
+            sock = s
+            break
+        except OSError:
+            time.sleep(0.05)
 if sock is None:
     sys.exit(0)
 
@@ -2570,6 +2613,9 @@ except OSError:
 finally:
     sock.close()
 PYNETPEER
+
+start_net_peer() {
+    python3 "$NET_PEER_SCRIPT" "$NET_PORT" &
     NET_PEER_PID=$!
 }
 
@@ -2577,7 +2623,9 @@ test_boot() {
     : > "$LOG"
     run_qemu < "$INPUT_FIFO" > "$LOG" 2>&1 &
     QEMU_PID=$!
-    start_net_peer
+    if [ "$USE_NET_SOCKETPAIR" != "1" ]; then
+        start_net_peer
+    fi
     python3 - "$QEMU_PID" <<'PYTIME' &
 import os, signal, sys, time
 time.sleep(420)
@@ -4032,6 +4080,10 @@ for sub_guard, sub_desc in (
     ("subshell-fault-blocked", "H1 子 Shell 严禁注入监督故障"),
     ("subshell-grant-blocked", "H1 子 Shell 严禁越出自身剩余权限委托 Grant"),
     ("subshell-bp-blocked", "H1 子 Shell 严禁篡改工作区冷启动蓝图"),
+    ("subshell-ws-blocked", "R2 子 Shell 严禁创建/销毁/切换/扩缩容工作区"),
+    ("subshell-halt-blocked", "R2 子 Shell 严禁触发整机 SBI SRST 关机"),
+    ("subshell-pkg-blocked", "R2 子 Shell 严禁篡改工作区全局包装配图"),
+    ("subshell-act-blocked", "R2 子 Shell 严禁篡改工作区全局 /bin 动作视图"),
     ("subshell-parent-intact", "H1 子 Shell 降权与拦截后父登录会话写权限完好无损"),
 ):
     require(rf"^{sub_guard}$", sub_desc, st69, "ADR-T5&T6-Boot1")

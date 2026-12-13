@@ -64,11 +64,22 @@ cleanup() {
 trap cleanup 0
 trap 'exit 1' INT TERM HUP
 
+USE_SOCKETPAIR_LINK=0
+if ! python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0)); s.close()' 2>/dev/null; then
+    USE_SOCKETPAIR_LINK=1
+fi
+
 launch_vm() {
     media_dir="$1"
     local_port="$2"
     remote_port="$3"
     mac_addr="$4"
+    sock_fd="${5:-}"
+    if [ -n "$sock_fd" ]; then
+        NETDEV_SPEC="socket,id=n1,fd=${sock_fd}"
+    else
+        NETDEV_SPEC="socket,id=n1,udp=127.0.0.1:${remote_port},localaddr=127.0.0.1:${local_port}"
+    fi
     exec qemu-system-riscv64 \
         -M virt \
         -cpu rv64 \
@@ -87,7 +98,7 @@ launch_vm() {
         -device "loader,file=target/packages.bin,addr=0x89600000,force-raw=on" \
         -device "loader,file=${REL_DIR}/service-hello,addr=0x89800000" \
         -device "loader,file=target/system-services.bin,addr=0x89A00000,force-raw=on" \
-        -netdev "socket,id=n1,udp=127.0.0.1:${remote_port},localaddr=127.0.0.1:${local_port}" \
+        -netdev "$NETDEV_SPEC" \
         -device "virtio-net-device,netdev=n1,bus=virtio-mmio-bus.7,mac=${mac_addr}" \
         -drive "if=none,file=$media_dir/disk.img,format=raw,id=fat-a" \
         -device virtio-blk-device,drive=fat-a,bus=virtio-mmio-bus.3 \
@@ -100,18 +111,59 @@ launch_vm() {
 }
 
 echo "[2/3] 启动双 4 核 QEMU 实例 (UDP ${PORT_A} <-> ${PORT_B}) 并执行跨机 Lore CAS 增量同步..."
-launch_vm "$MEDIA_A" "$PORT_A" "$PORT_B" "52:54:00:12:34:56" < "$FIFO_A" > "$LOG_A" 2>&1 &
-QEMU_A=$!
-launch_vm "$MEDIA_B" "$PORT_B" "$PORT_A" "52:54:00:12:34:57" < "$FIFO_B" > "$LOG_B" 2>&1 &
-QEMU_B=$!
+if [ "$USE_SOCKETPAIR_LINK" != "1" ]; then
+    launch_vm "$MEDIA_A" "$PORT_A" "$PORT_B" "52:54:00:12:34:56" < "$FIFO_A" > "$LOG_A" 2>&1 &
+    QEMU_A=$!
+    launch_vm "$MEDIA_B" "$PORT_B" "$PORT_A" "52:54:00:12:34:57" < "$FIFO_B" > "$LOG_B" 2>&1 &
+    QEMU_B=$!
+fi
 
-python3 - "$FIFO_A" "$LOG_A" "$FIFO_B" "$LOG_B" <<'PY'
+python3 - "$FIFO_A" "$LOG_A" "$FIFO_B" "$LOG_B" "$USE_SOCKETPAIR_LINK" "$MEDIA_A" "$MEDIA_B" "$WORK_DIR" "$FW" "$REL_DIR" <<'PY'
 import os
 import re
+import socket
+import subprocess
 import sys
 import time
 
-fifo_a_path, log_a_path, fifo_b_path, log_b_path = sys.argv[1:5]
+fifo_a_path, log_a_path, fifo_b_path, log_b_path, use_pair, media_a, media_b, work_dir, fw, rel_dir = sys.argv[1:11]
+proc_a = None
+proc_b = None
+if use_pair == "1":
+    s_a, s_b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    def spawn_pair_vm(mdir, sock_obj, mac, fifo_p, log_p):
+        fd = sock_obj.fileno()
+        os.set_inheritable(fd, True)
+        fin = open(fifo_p, "r+b", buffering=0)
+        fout = open(log_p, "wb", buffering=0)
+        p = subprocess.Popen([
+            "qemu-system-riscv64", "-M", "virt", "-cpu", "rv64", "-smp", "4", "-m", "512M", "-nographic",
+            "-bios", fw, "-kernel", f"{rel_dir}/boot",
+            "-device", f"loader,file={rel_dir}/sos-kernel,addr=0x85000000",
+            "-device", "loader,file=target/boot-services.bin,addr=0x85201000,force-raw=on",
+            "-device", "loader,file=target/sos-kernel-b.bin,addr=0x87000000",
+            "-device", "loader,file=target/boot-services.bin,addr=0x87201000,force-raw=on",
+            "-device", f"loader,file={work_dir}/shared-cache.bin,addr=0x89000000",
+            "-device", "loader,file=target/system-commands.bin,addr=0x89020000,force-raw=on",
+            "-device", "loader,file=target/wasm-app.wasm,addr=0x89400000",
+            "-device", "loader,file=target/packages.bin,addr=0x89600000,force-raw=on",
+            "-device", f"loader,file={rel_dir}/service-hello,addr=0x89800000",
+            "-device", "loader,file=target/system-services.bin,addr=0x89A00000,force-raw=on",
+            "-netdev", f"socket,id=n1,fd={fd}",
+            "-device", f"virtio-net-device,netdev=n1,bus=virtio-mmio-bus.7,mac={mac}",
+            "-drive", f"if=none,file={mdir}/disk.img,format=raw,id=fat-a",
+            "-device", "virtio-blk-device,drive=fat-a,bus=virtio-mmio-bus.3",
+            "-drive", f"if=none,file={mdir}/lore-a.img,format=raw,cache=directsync,id=lore-a",
+            "-device", "virtio-blk-device,drive=lore-a,bus=virtio-mmio-bus.4,write-cache=off",
+            "-drive", f"if=none,file={mdir}/disk-b.img,format=raw,id=fat-b",
+            "-device", "virtio-blk-device,drive=fat-b,bus=virtio-mmio-bus.5",
+            "-drive", f"if=none,file={mdir}/lore-b.img,format=raw,cache=directsync,id=lore-b",
+            "-device", "virtio-blk-device,drive=lore-b,bus=virtio-mmio-bus.6,write-cache=off",
+        ], stdin=fin, stdout=fout, stderr=subprocess.STDOUT, pass_fds=(fd,))
+        sock_obj.close()
+        return p
+    proc_a = spawn_pair_vm(media_a, s_a, "52:54:00:12:34:56", fifo_a_path, log_a_path)
+    proc_b = spawn_pair_vm(media_b, s_b, "52:54:00:12:34:57", fifo_b_path, log_b_path)
 ANSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
 PROMPT_RE = re.compile(rb"\[ws0\] /[^>\r\n]*> ")
 
@@ -244,12 +296,15 @@ print(
     f"Round2(0-obj dedup delta={dlt2}B, new={new2}) -> "
     f"Round3(incr delta={dlt3}B, objs={obj3}, merged on VM-B) OK"
 )
+if proc_a is not None and proc_b is not None:
+    rc_a = proc_a.wait(timeout=30)
+    rc_b = proc_b.wait(timeout=30)
+    if rc_a != 0 or rc_b != 0:
+        raise SystemExit(f"QEMU exit codes non-zero: rc_a={rc_a}, rc_b={rc_b}")
 PY
 
-wait "$QEMU_A"
-QEMU_A=""
-wait "$QEMU_B"
-QEMU_B=""
+if [ -n "$QEMU_A" ]; then wait "$QEMU_A"; QEMU_A=""; fi
+if [ -n "$QEMU_B" ]; then wait "$QEMU_B"; QEMU_B=""; fi
 
 echo "[3/3] 校验双机日志零 PANIC 与完整 SBI SRST 有序关机..."
 for log_f in "$LOG_A" "$LOG_B"; do

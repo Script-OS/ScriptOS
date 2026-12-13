@@ -23,26 +23,29 @@ use sos_services::asm_protocol::{
     CMD_ACTIVE_PACKAGES, CMD_APPLY_GRAPH, CMD_BOOT_GRAPH, MAX_ENTRIES, MAX_KEYS, MAX_REALM,
     REALM_DEFAULT,
 };
-use sos_services::cap_protocol::CMD_CAP_QUERY_SCOPED;
+use sos_services::blk_protocol::{BLK_PID, NAME_BLK};
+use sos_services::cap_protocol::{CAP_IPC_USE, CMD_CAP_QUERY_SCOPED};
 use sos_services::console::{audit_bytes, audit_str, klog, klog_dec, putdec, putstr};
 use sos_services::cordis::{self, PkgDesc, EMPTY_ENTRY};
 use sos_services::endpoint::{encode_lookup_reply, LOOKUP_FLAG_GRANT_HANDLE};
 use sos_services::grant::{decode_scoped_query_reply, encode_scoped_query_req, QueryScope};
+use sos_services::net_protocol::{NAME_NET, NET_PID};
 use sos_services::package_image::{boot_catalog, ActiveSelection};
-use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, PM_PID};
+use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::{
     CMD_ACTION_QUERY, CMD_ACTION_SET, CMD_BIND_DEP, CMD_DEREG_ASM, CMD_DEREG_PROC, CMD_LOOKUP,
     CMD_QUERY_PKG_DEPS, CMD_QUERY_SCHEMA, CMD_REGISTER, CMD_REGISTER_ASM, CMD_REG_OP,
     CMD_SET_EXPERIMENTAL, CMD_SHUTDOWN, CMD_UNBIND_DEP, CMD_VALIDATE_GRAPH, DEP_MAX,
-    KIND_ASM_ENTRY, KIND_PROC, NAME_REG, ProviderEntry as Entry,
+    KIND_ASM_ENTRY, KIND_PROC, NAME_MM, NAME_PM, NAME_REG, ProviderEntry as Entry,
 };
 use sos_services::schema::{
     decode_reg_op, encode_call_reply, encode_query_reply, InterfaceChannel, OpcodeSpec, QUERY_CALL,
     REG_OPS, SCHEMA_VERSION,
 };
 use sos_services::shell_protocol::SHELL_PID;
-use sos_services::store_protocol::{ASM_PID, CMD_SAVE_PACKAGES, ST_PID};
+use sos_services::store_protocol::{ASM_PID, CMD_SAVE_PACKAGES, NAME_STOR, ST_PID};
+use sos_services::vfs_protocol::{NAME_VFS, VFS_PID};
 use sos_services::syscall;
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
@@ -144,6 +147,26 @@ impl Inbox {
         let rep = self.wait_peer(PM_PID, CMD_CAP_QUERY_SCOPED)?;
         decode_scoped_query_reply(&rep.payload).map(|_| ())
     }
+
+    fn authorize_dynamic_provider_reg(&mut self, caller: usize) -> Result<(), Error> {
+        let mut req = Message::new();
+        encode_scoped_query_req(
+            &mut req.payload,
+            caller as u16,
+            CAP_IPC_USE,
+            &QueryScope::ServiceTag(NAME_REG.to_le_bytes()),
+        );
+        let err = syscall::ipc_send(PM_PID, &req);
+        if err != Error::Success {
+            return Err(err);
+        }
+        let rep = self.wait_peer(PM_PID, CMD_CAP_QUERY_SCOPED)?;
+        let info = decode_scoped_query_reply(&rep.payload)?;
+        if info.principal.is_package_context() {
+            return Err(Error::CapDenied);
+        }
+        Ok(())
+    }
 }
 
 #[no_mangle]
@@ -207,12 +230,12 @@ fn dispatch(msg: &Message, inbox: &mut Inbox) {
                 Err(err) => reply_to(sender, cmd, err, 0, 0),
             }
         }
-        CMD_REGISTER | CMD_REGISTER_ASM => handle_register(msg),
+        CMD_REGISTER | CMD_REGISTER_ASM => handle_register(msg, inbox),
         CMD_LOOKUP => handle_lookup(msg),
         CMD_DEREG_ASM => handle_dereg_asm(msg),
         CMD_DEREG_PROC => handle_dereg_proc(msg),
         CMD_BIND_DEP | CMD_UNBIND_DEP => handle_bind_dep(msg),
-        CMD_REG_OP => handle_reg_op(msg),
+        CMD_REG_OP => handle_reg_op(msg, inbox),
         CMD_QUERY_SCHEMA => handle_query_schema(msg, inbox),
         CMD_SET_EXPERIMENTAL => handle_set_experimental(msg),
         CMD_ACTION_SET => handle_action_set(msg),
@@ -476,12 +499,39 @@ fn wait_exit_approval(inbox: &mut Inbox) -> ! {
     }
 }
 
-fn handle_register(msg: &Message) {
+fn reserved_system_owner(name: u32) -> Option<u32> {
+    const NAME_ASM: u32 = u32::from_le_bytes(*b"asm ");
+    match name {
+        NAME_PM => Some(PM_PID as u32),
+        NAME_MM => Some(MM_PID as u32),
+        NAME_REG => Some(IP_PID as u32),
+        NAME_STOR => Some(ST_PID as u32),
+        NAME_BLK => Some(BLK_PID as u32),
+        NAME_VFS => Some(VFS_PID as u32),
+        NAME_ASM => Some(ASM_PID as u32),
+        NAME_NET => Some(NET_PID as u32),
+        _ => None,
+    }
+}
+
+fn has_system_reg_headroom(regs: &[Entry; REG_CAP], name: u32) -> bool {
+    if regs.iter().any(|e| e.used && e.name == name && e.kind == KIND_PROC) {
+        return true;
+    }
+    let free = regs.iter().filter(|e| !e.used).count();
+    let sys_present = regs
+        .iter()
+        .filter(|e| e.used && e.kind == KIND_PROC && reserved_system_owner(e.name).is_some())
+        .count();
+    free + sys_present > 8
+}
+
+fn handle_register(msg: &Message, inbox: &mut Inbox) {
     let sender = msg.sender as usize;
     let name = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap());
     let cmd = msg.payload[0];
     let (owner, kind, realm) = if cmd == CMD_REGISTER_ASM {
-        if sender != ASM_PID {
+        if sender != ASM_PID || reserved_system_owner(name).is_some() {
             reply_to(sender, cmd, Error::CapDenied, 0, 0);
             return;
         }
@@ -494,13 +544,26 @@ fn handle_register(msg: &Message) {
         (msg.sender, KIND_ASM_ENTRY, realm)
     } else {
         let req_owner = u32::from_le_bytes(msg.payload[8..12].try_into().unwrap());
-        if req_owner == 0 || (req_owner != msg.sender && sender != PM_PID) {
+        if req_owner == 0
+            || (req_owner != msg.sender && sender != PM_PID)
+            || reserved_system_owner(name).is_some_and(|sys_pid| req_owner != sys_pid)
+        {
             reply_to(sender, cmd, Error::CapDenied, 0, 0);
             return;
+        }
+        if sender >= SHELL_PID {
+            if let Err(err) = inbox.authorize_dynamic_provider_reg(sender) {
+                reply_to(sender, cmd, err, 0, 0);
+                return;
+            }
         }
         (req_owner, KIND_PROC, 0)
     };
     let regs = unsafe { &mut *REGS.0.get() };
+    if kind == KIND_PROC && owner >= SHELL_PID as u32 && !has_system_reg_headroom(regs, name) {
+        reply_to(sender, cmd, Error::NoFreeSlot, 0, 0);
+        return;
+    }
     let err = Entry::update_in_realm(regs, name, realm, owner, kind, |e| {
         if kind == KIND_PROC {
             let _ = ensure_proc_handle(e)?;
@@ -512,7 +575,7 @@ fn handle_register(msg: &Message) {
     reply_to(sender, cmd, err, 0, 0);
 }
 
-fn handle_reg_op(msg: &Message) {
+fn handle_reg_op(msg: &Message, inbox: &mut Inbox) {
     let sender = msg.sender as usize;
     let Some((name, owner, version, want_reply, count, specs)) = decode_reg_op(&msg.payload) else {
         if msg.payload[3] != 0 {
@@ -520,14 +583,25 @@ fn handle_reg_op(msg: &Message) {
         }
         return;
     };
-    let regs = unsafe { &mut *REGS.0.get() };
-    let result = if owner == 0 || (owner != msg.sender && sender != PM_PID) {
+    let auth_res = if owner == 0
+        || (owner != msg.sender && sender != PM_PID)
+        || reserved_system_owner(name).is_some_and(|sys_pid| owner != sys_pid)
+    {
         Err(Error::CapDenied)
+    } else if sender >= SHELL_PID {
+        inbox.authorize_dynamic_provider_reg(sender)
     } else {
+        Ok(())
+    };
+    let regs = unsafe { &mut *REGS.0.get() };
+    let result = auth_res.and_then(|()| {
+        if owner >= SHELL_PID as u32 && !has_system_reg_headroom(regs, name) {
+            return Err(Error::NoFreeSlot);
+        }
         Entry::update(regs, name, owner, KIND_PROC, |entry| {
             publish_ops(entry, version, &specs[..count])
         })
-    };
+    });
     if want_reply {
         reply_to(
             sender,
