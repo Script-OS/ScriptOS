@@ -511,6 +511,11 @@ fn wait_exit_approval() -> ! {
         let sender = owned.sender as usize;
         let cmd = owned.payload[0];
         if sender == PM_PID && cmd == CMD_EXIT_REQUEST {
+            if state_read(STATE_VIRTIO_READY) != 0 {
+                virtio_drv().quiesce();
+                state_write(STATE_VIRTIO_READY, 0);
+                klog("[service-net] graceful poweroff: virtio-net DMA quiesced\n");
+            }
             syscall::process_exit();
         }
         match cmd {

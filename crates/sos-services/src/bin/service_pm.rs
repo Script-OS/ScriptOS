@@ -725,10 +725,18 @@ pub extern "C" fn rust_main() -> ! {
             continue;
         }
         if msg.payload[0..4] == MAGIC_INTERRUPT.to_le_bytes() {
-            // 仅信任微内核合成的前台 Ctrl-C 中断通知（sender == 0）。
+            // 仅信任微内核合成的前台 Ctrl-C 或跨工作区优雅下电唤醒通知（sender == 0）。
             if sender == 0 {
                 handle_interrupt();
             }
+            continue;
+        }
+        if unsafe { *SYSTEM_SHUTTING_DOWN.0.get() == 0 && *SHUTDOWN_STEP.0.get() == 0 }
+            && msg.payload[0] != CMD_SYSTEM_SHUTDOWN
+            && !unsafe { (&*SESSIONS.0.get())[0].active }
+            && ws_poweroff_pending()
+        {
+            begin_system_poweroff(false);
             continue;
         }
         // Ignore MM's CMD_SHUTDOWN ack; MM immediately follows with CMD_EXIT_REQUEST.
@@ -1167,6 +1175,13 @@ fn boot_services() {
     let (qerr, qbits) = syscall::workspace(shared::WS_OP_STATUS as usize, ws, 0);
     if qerr == Error::Success && (qbits & shared::WS_STATUS_FLAG_QUARANTINE) != 0 {
         quarantine_worker_loop(ws, shell_w);
+    }
+
+    if ws_poweroff_pending() {
+        let _ = syscall::unmap_block(NET_PID, NET_SCRATCH_VA);
+        let _ = mm_free(shell_w);
+        begin_system_poweroff(false);
+        return;
     }
 
     // 6. Boot top-level interactive /bin/shell (slot 0, initial PID 9).
@@ -1771,8 +1786,17 @@ fn handle_shell_init(sender: usize) {
     send_shell_init_reply(sender, Error::Success, w_hpa, 0);
 }
 
-/// ADR-T6 独立显式系统关机编排（`CMD_SYSTEM_SHUTDOWN`，仅限封存 `/bin/shutdown` 或活跃 `ShellSession`）：
-/// 先中止并回收全部用户进程与全部 Shell 会话 2MiB 工作块，再驱动系统服务有序级联下线。
+#[inline]
+fn ws_poweroff_pending() -> bool {
+    let (err, data) = syscall::workspace(shared::WS_OP_SELF as usize, 0, 0);
+    err == Error::Success && (data & shared::WS_SELF_FLAG_POWEROFF) != 0
+}
+
+
+
+/// ADR-T6 独立显式系统关机编排（`CMD_SYSTEM_SHUTDOWN`，仅限封存 `/bin/shutdown` 或顶层活跃 `ShellSession`）：
+/// 先通知 Hypervisor 启动全机多 Workspace 并发优雅排空，再中止并回收本工作区全部用户进程与会话块，
+/// 随后驱动常驻服务按 `net -> vfs -> asm -> store -> blk -> ipc-reg -> mm -> pm` 逆依赖顺序刷盘静默下线。
 fn handle_system_shutdown(sender: usize) {
     if (!is_shutdown_command(sender) && !is_shell_session(sender))
         || !caller_in_top_level_session(sender)
@@ -1784,10 +1808,21 @@ fn handle_system_shutdown(sender: usize) {
         let _ = syscall::ipc_send(sender, &rep);
         return;
     }
+    begin_system_poweroff(true);
+}
+
+fn begin_system_poweroff(initiate_global: bool) {
     if unsafe { *SYSTEM_SHUTTING_DOWN.0.get() != 0 || *SHUTDOWN_STEP.0.get() != 0 } {
         return;
     }
     unsafe { *SYSTEM_SHUTTING_DOWN.0.get() = 1 };
+    if initiate_global || !ws_poweroff_pending() {
+        let _ = syscall::workspace(
+            shared::WS_OP_DESTROY as usize,
+            shared::WS_DESTROY_POWEROFF_ALL,
+            0,
+        );
+    }
     audit_str("[service-pm] system shutdown requested — draining user sessions & cascading services\n");
 
     abort_pipe_staging();
@@ -2007,6 +2042,10 @@ fn session_has_fg_work(si: usize) -> bool {
 /// 定位最内层拥有非子 Shell 叶子前台任务的 `ShellSession`，按优先级中止其活跃并发管道、`fg` 作业或单前台子进程，
 /// 零泄漏回收全部页/块与能力，并以退出码 `130` 唤醒该层 `/bin/shell` 或 `/bin/run`（外层父 Shell 与后台 `&` 作业不受影响）。
 fn handle_interrupt() {
+    if ws_poweroff_pending() {
+        begin_system_poweroff(false);
+        return;
+    }
     let target_si = (0..MAX_SHELL_SESSIONS)
         .rev()
         .find(|&si| session_has_fg_work(si) && !session_waits_on_child_shell(si))
@@ -2300,11 +2339,19 @@ fn handle_death_record(msg: &Message) {
                 audit_str(") exited — respawning fresh login session\n");
             }
             release_process_resources(dying);
-            if unsafe { *SYSTEM_SHUTTING_DOWN.0.get() } == 0 && sess.w_hpa != 0 {
+            if unsafe { *SYSTEM_SHUTTING_DOWN.0.get() } == 0
+                && !ws_poweroff_pending()
+                && sess.w_hpa != 0
+            {
                 boot_top_shell(sess.w_hpa, false);
-            } else if sess.w_hpa != 0 {
-                let _ = syscall::unmap_block(NET_PID, NET_SCRATCH_VA);
-                let _ = mm_free(sess.w_hpa);
+            } else {
+                if sess.w_hpa != 0 {
+                    let _ = syscall::unmap_block(NET_PID, NET_SCRATCH_VA);
+                    let _ = mm_free(sess.w_hpa);
+                }
+                if ws_poweroff_pending() {
+                    begin_system_poweroff(false);
+                }
             }
             return;
         } else {
@@ -3001,6 +3048,7 @@ fn handle_ws_op(sender: usize, msg: &Message) {
                 let hi = payload_u64(msg, 20) as usize;
                 syscall::workspace3(op as usize, ws_id, lo, hi)
             }
+            shared::WS_OP_DESTROY if arg1 >= 8 => (Error::InvalidArg, 0),
             shared::WS_OP_LIST
             | shared::WS_OP_STATUS
             | shared::WS_OP_CREATE

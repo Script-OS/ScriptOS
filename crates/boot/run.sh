@@ -1445,9 +1445,10 @@ SOS
     cat > "$FAT_ROOT/t6-t9.sos" <<'SOS'
 echo t6-t9-begin
 free
-which shell shutdown lsdev
+which shell shutdown poweroff lsdev
 shell --help
 shutdown --help
+poweroff --help
 lsdev --help
 export T6_PARENT=keep-me
 shell -c 'echo sub1-inherit=$T6_PARENT ; export T6_PARENT=child-only ; cd /tmp ; pwd ; echo sub1-local=$T6_PARENT'
@@ -1461,7 +1462,7 @@ shell -c 'caps template apply readonly ; caps template apply standard || echo su
 shell -c 'caps template apply readonly ; caps grant-path /tmp rw || echo subshell-grant-blocked'
 shell -c 'caps system set-experimental on || echo subshell-sys-blocked ; caps grant-pkg-safe vault 2000 || echo subshell-pkgsafe-blocked'
 shell -c 'caps supervise-fault blk || echo subshell-fault-blocked ; ws blueprint clear || echo subshell-bp-blocked'
-shell -c 'ws create || echo subshell-ws-blocked ; shutdown || echo subshell-halt-blocked'
+shell -c 'ws create || echo subshell-ws-blocked ; shutdown || echo subshell-halt-blocked ; poweroff || echo subshell-poweroff-blocked'
 shell -c 'pkg apply /mnt/disk/native.graph || echo subshell-pkg-blocked ; pkg action clear || echo subshell-act-blocked'
 write /tmp/subshell-parent-ok.txt ok && rm /tmp/subshell-parent-ok.txt && echo subshell-parent-intact
 caps check-handle
@@ -1923,7 +1924,7 @@ for i in range(0, len(s), 5):
     sys.stdout.write(s[i:i+5])
     sys.stdout.flush()
     time.sleep(0.07)
-if cmd_line not in ("shutdown", "shutdown now"):
+if not cmd_line.startswith(("shutdown", "poweroff")):
     if switch_prompt:
         prompt = re.escape(switch_prompt) + rb"(?:\[\d+\] )?> "
     else:
@@ -2564,6 +2565,7 @@ inject_regression() {
     send_cmd "/mnt/disk/t2-t3-t8.sos" 0.3 "[ws0] / "
     send_cmd "ws switch 1" 0.2 "[ws1] /tmp "
     send_cmd "/mnt/disk/t8-ws1.sos" 0.2 "[ws1] /tmp "
+    send_cmd "echo ws1-poweroff-hist-saved" 0.1 "[ws1] /tmp "
     send_cmd "ws switch 0" 0.2 "[ws0] / "
     send_cmd "/mnt/disk/track12-boot1.sos" 0.5 "[ws0] / "
     send_cmd "/mnt/disk/e2-qbox-boot1.sos" 0.8 "[ws0] / "
@@ -2573,7 +2575,8 @@ inject_regression() {
     send_cmd "echo back-in-parent-shell-ok" 0.1 "[ws0] / "
     send_cmd "exit" 0.2 "[ws0] / "
     send_cmd "echo top-shell-respawned-ok" 0.1 "[ws0] / "
-    send_cmd "shutdown" 0.2
+    send_cmd "ws create" 0.3 "[ws0] / "
+    send_cmd "shutdown -P now" 0.2
 }
 
 inject_recovery() {
@@ -2582,7 +2585,13 @@ inject_recovery() {
     send_cmd "ws switch 1" 0.1 "[ws1] /tmp "
     send_cmd "/mnt/disk/read-b.sos" 0.1 "[ws1] /tmp "
     send_cmd "/mnt/disk/t8-ws1-reboot.sos" 0.1 "[ws1] /tmp "
+    send_cmd "echo pwr-ws1-rb-begin" 0.1 "[ws1] /tmp "
+    send_cmd "history" 0.1 "[ws1] /tmp "
+    send_cmd "echo pwr-ws1-rb-end" 0.1 "[ws1] /tmp "
     send_cmd "ws switch 0" 0.1 "[ws0] / "
+    send_cmd "echo ux2-reboot-begin" 0.1 "[ws0] / "
+    send_cmd "history" 0.1 "[ws0] / "
+    send_cmd "echo ux2-reboot-end" 0.1 "[ws0] / "
     send_cmd "cat /mnt/disk/slot.txt" 0.1 "[ws0] / "
     send_cmd "cat /data/reboot.txt" 0.1 "[ws0] / "
     send_cmd "/mnt/disk/trash-reboot.sos" 0.1 "[ws0] / "
@@ -2592,9 +2601,6 @@ inject_recovery() {
     send_cmd "caps template list" 0.1 "[ws0] / "
     send_cmd "call blk xdbg 1" 0.1 "[ws0] / "
     send_cmd "echo r2b1-reboot-end" 0.1 "[ws0] / "
-    send_cmd "echo ux2-reboot-begin" 0.1 "[ws0] / "
-    send_cmd "history" 0.1 "[ws0] / "
-    send_cmd "echo ux2-reboot-end" 0.1 "[ws0] / "
     send_cmd "/mnt/disk/expand-reboot.sos" 0.2 "[ws0] / "
     send_cmd "/mnt/disk/env-net-reboot.sos" 0.2 "[ws0] / "
     send_cmd "/mnt/disk/vfs-decouple.sos" 0.3 "[ws0] / "
@@ -2602,7 +2608,7 @@ inject_recovery() {
     send_cmd "/mnt/disk/e2-qbox-boot2.sos" 0.4 "[ws0] / "
     send_cmd "lsdev" 0.1 "[ws0] / "
     send_cmd "sleep 30 &" 0.1 "[ws0] / "
-    send_cmd "shutdown" 0.1
+    send_cmd "poweroff" 0.1
 }
 
 NET_PEER_SCRIPT="$MEDIA_DIR/net_peer.py"
@@ -4272,7 +4278,9 @@ print("[ADR-T1 & Net Boot1] 3-tier versioned env (/pkg/@env CAS + rollback) & Vi
 st69 = section_plain("t6-t9-begin", "t6-t9-end", "ADR-T6&T9-Boot1")
 for bin_n in ("shell", "shutdown", "lsdev"):
     require(rf"^/bin/{bin_n}  \(system PIE\)$", f"which {bin_n}", st69, "ADR-T6&T9-Boot1")
+require(r"^poweroff: shell builtin$", "which poweroff", st69, "ADR-T6&T9-Boot1")
 require(r"^shutdown - Orderly system service teardown and SBI SRST poweroff$", "shutdown --help", st69, "ADR-T6&T9-Boot1")
+require(r"^poweroff - Gracefully drain all workspaces, flush disks & power off OS$", "poweroff --help", st69, "ADR-T6&T9-Boot1")
 require(r"^lsdev - Inspect FDT hardware topology, user-space drivers & PLIC IRQs$", "lsdev --help", st69, "ADR-T6&T9-Boot1")
 require(r"^multichunk-elf-ok$", "service-pm 按偏移流式分块装载 >48KiB 未封存 VFS PIE ELF (/mnt/disk/unsealed-shell.elf)", st69, "ADR-T6&T7-Boot1")
 require(r"^sub1-inherit=keep-me$", "子 Shell 继承父会话环境变量", st69, "ADR-T6&T9-Boot1")
@@ -4292,6 +4300,7 @@ for sub_guard, sub_desc in (
     ("subshell-bp-blocked", "H1 子 Shell 严禁篡改工作区冷启动蓝图"),
     ("subshell-ws-blocked", "R2 子 Shell 严禁创建/销毁/切换/扩缩容工作区"),
     ("subshell-halt-blocked", "R2 子 Shell 严禁触发整机 SBI SRST 关机"),
+    ("subshell-poweroff-blocked", "R2 子 Shell 严禁触发内建 poweroff 整机关机"),
     ("subshell-pkg-blocked", "R2 子 Shell 严禁篡改工作区全局包装配图"),
     ("subshell-act-blocked", "R2 子 Shell 严禁篡改工作区全局 /bin 动作视图"),
     ("subshell-parent-intact", "H1 子 Shell 降权与拦截后父登录会话写权限完好无损"),
@@ -4478,6 +4487,7 @@ if len(e2q_free_b) != 6 or e2q_free_b[0] != e2q_free_b[-1] or int(e2q_free_b[3][
 print("[Phase3 E2 & E3-S4 Boot1] Tiered discardable 4KiB cache (hit/drop/ws-shrink refetch) & 9-trial native quarantine sandbox verified OK")
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
+assert_log "[hivebase] graceful poweroff: drained 3/3 interactive workspace(s)" "HiveBase 协同排空全部 3 个存活交互工作区 (ws0+ws1+ws2)"
 assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关机"
 
 for ws in a b; do
@@ -4518,6 +4528,7 @@ if grep -qE "PANIC|unwrap failed" "$LOG"; then
     grep -nE "PANIC|unwrap failed" "$LOG" >&2
     exit 1
 fi
+assert_log "[hivebase] graceful poweroff: drained 2/2 interactive workspace(s)" "Boot 2 poweroff 协同排空 ws0+ws1"
 assert_log "[hivebase] system shutdown (SBI SRST)" "重启后有序关机"
 for ws in a b; do
     case "$ws" in a) side=alpha ;; b) side=beta ;; esac
@@ -4635,10 +4646,19 @@ if not re.search(r"^\s*\d+\s+echo hist-persist-marker$", m_ux2_rb.group(1), re.M
     sys.exit(
         f"UX-2 冷重启验收失败: /mnt/disk/.history 中的 'echo hist-persist-marker' 未在冷重启后恢复\n{m_ux2_rb.group(1)}"
     )
+if not re.search(r"^\s*\d+\s+echo top-shell-respawned-ok$", m_ux2_rb.group(1), re.M):
+    sys.exit(
+        f"优雅 Poweroff 验收失败: ws0 关机前未自动将脏历史 'echo top-shell-respawned-ok' 刷写至 disk-a.img\n{m_ux2_rb.group(1)}"
+    )
+m_pwr_ws1 = re.search(r"^pwr-ws1-rb-begin\n(.*?)^pwr-ws1-rb-end\n", log, re.M | re.S)
+if not m_pwr_ws1 or not re.search(r"^\s*\d+\s+echo ws1-poweroff-hist-saved$", m_pwr_ws1.group(1), re.M):
+    sys.exit(
+        f"优雅 Poweroff 验收失败: 冻结后台 ws1 在全机下电时未被唤醒自动刷写脏历史 'echo ws1-poweroff-hist-saved' 至 disk-b.img\n{m_pwr_ws1.group(1) if m_pwr_ws1 else log[-1200:]}"
+    )
 print(
     f"[Round-2B-1/UX-2] S2 policy cold-reboot persistence OK "
     f"(max_safe_ttl_ms=25000, experimental=on, persist-t retained, blk.xdbg sectors={m_xdbg[1]}); "
-    f"/mnt/disk/.history cold-reboot persistence OK"
+    f"ws0 & frozen-ws1 graceful poweroff .history flush + VirtIO FLUSH/quiesce OK"
 )
 
 # Foundation 2 (Boot 2): Live On-Demand Lore Volume Growth (32 MiB -> 48 MiB) + Dual-Arena Rebalance Compaction

@@ -224,6 +224,21 @@ impl DynamicMountTable {
         Ok(())
     }
 
+    /// Unmount all active dynamic mounts and transition `/mnt/disk` to `Unmounted` during orderly shutdown.
+    pub fn unmount_all_for_shutdown(&mut self) -> usize {
+        let mut count = 0usize;
+        for slot in self.entries.iter_mut() {
+            if slot.take().is_some() {
+                count += 1;
+            }
+        }
+        if self.disk_state != DiskMountState::Unmounted {
+            self.disk_state = DiskMountState::Unmounted;
+            count += 1;
+        }
+        count
+    }
+
     /// Format live mount lines (`<mountpoint> <fstype> <ro|rw> <source>\n`) for `mount` and `df`.
     pub fn format_active_mounts(&self, has_fat_disk: bool) -> (String, usize) {
         let mut out = String::new();
@@ -697,5 +712,11 @@ mod tests {
         );
         dm.umount("/mnt/disk", false).unwrap();
         assert_eq!(dm.disk_state(), DiskMountState::Unmounted);
+
+        // Shutdown teardown unmounts all remaining dynamic mounts and `/mnt/disk` in one pass.
+        dm.set_disk_state(false, false).unwrap();
+        assert_eq!(dm.unmount_all_for_shutdown(), 2);
+        assert_eq!(dm.disk_state(), DiskMountState::Unmounted);
+        assert_eq!(dm.format_active_mounts(true).1, 0);
     }
 }

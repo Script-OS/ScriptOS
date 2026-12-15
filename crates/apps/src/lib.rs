@@ -878,6 +878,7 @@ pub mod cmd {
         Pkg,
         Mount,
         Umount,
+        Poweroff,
         History,
         Jobs,
         Fg,
@@ -901,6 +902,7 @@ pub mod cmd {
         (b"pkg", ShellCmd::Pkg),
         (b"mount", ShellCmd::Mount),
         (b"umount", ShellCmd::Umount),
+        (b"poweroff", ShellCmd::Poweroff),
         (b"history", ShellCmd::History),
         (b"jobs", ShellCmd::Jobs),
         (b"fg", ShellCmd::Fg),
@@ -1162,7 +1164,7 @@ Workspaces & Monitor:
   top [-b|-n|-d]      Live 80x24 workspace & process telemetry monitor
   ps [ipc|stats]      List processes, IPC schemas, or kernel telemetry
   kill <pid|%job>     Terminate a user process or background job
-  shutdown [now]      Drain sessions, stop services & power off ScriptOS
+  poweroff / shutdown Drain all workspaces, flush disks & power off ScriptOS
   lsdev [-v]          Inspect FDT hardware topology, user drivers & PLIC IRQs
   dmesg [-c]          Print or clear boot, kernel & service log
   df / free / uptime  Show space table, MM memory pools, or system uptime
@@ -1933,10 +1935,22 @@ Notes:
     pub const SHUTDOWN_HELP: &str = "\
 shutdown - Orderly system service teardown and SBI SRST poweroff
 
-Usage: shutdown [now | -h | --help]
+Usage: shutdown [-P | --poweroff] [now] | -h | --help
 
 Options:
-  (none) | now           Drain user sessions, stop services & power off
+  (none) | now           Drain all workspaces, flush disks & power off
+  -P | --poweroff        Explicitly request full system poweroff
+  -h | --help | help     Show this help message
+";
+
+    /// Shell `poweroff` 内建命令 80 列帮助菜单（全机多 Workspace 优雅刷盘下电）。
+    pub const POWEROFF_HELP: &str = "\
+poweroff - Gracefully drain all workspaces, flush disks & power off OS
+
+Usage: poweroff [now | -P | -h | --help]
+
+Options:
+  (none) | now | -P      Flush history, VFS & VirtIO across workspaces & halt
   -h | --help | help     Show this help message
 ";
 
@@ -2003,10 +2017,17 @@ Options:
         PowerOff,
     }
 
-    /// 解析 `/bin/shutdown` 参数切片（不含 `argv[0]`；注意 `-h` 固定为帮助而非 halt，避免误关机）。
+    /// 解析 `poweroff` / `/bin/shutdown` 参数切片（不含 `argv[0]`；`-h` 固定为帮助而非 halt，避免误关机）。
     pub fn parse_shutdown_args(args: &[&str]) -> Result<ShutdownCmd, ()> {
         match args {
-            [] | ["now"] => Ok(ShutdownCmd::PowerOff),
+            []
+            | ["now"]
+            | ["-P"]
+            | ["--poweroff"]
+            | ["-P", "now"]
+            | ["--poweroff", "now"]
+            | ["now", "-P"]
+            | ["now", "--poweroff"] => Ok(ShutdownCmd::PowerOff),
             ["-h"] | ["--help"] | ["help"] => Ok(ShutdownCmd::Help),
             _ => Err(()),
         }

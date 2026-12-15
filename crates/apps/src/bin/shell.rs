@@ -28,16 +28,17 @@ use apps::client;
 use apps::cmd::{
     classify, command_path, conditional_chain, encode_exec_argv, env_get, env_set,
     env_unset, expand_line, has_unclosed_quote, is_help_opt_bytes, join_tokens,
-    parse_fg_arg, parse_jobs_arg, parse_shell_args, parse_stage, path_next, plan_cd, resolve_path,
-    split_background, split_cmd, split_pipes, unquote_single, vfs_err_msg, CdErr, CdPlan,
-    CommandStage, FgCmd, ShellArgErr, ShellCliMode, ShellCmd, ABOUT_BODY, ABOUT_TAIL, ARGC_MAX,
-    ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES, MOUNT_HELP, NORMAL_BANNER,
-    PIPELINE_MAX, PIPE_BUF_OFF, PKG_HELP, SHELL_HELP, SHELL_PATH_MAX, UMOUNT_HELP,
+    parse_fg_arg, parse_jobs_arg, parse_shell_args, parse_shutdown_args, parse_stage, path_next,
+    plan_cd, resolve_path, split_background, split_cmd, split_pipes, unquote_single, vfs_err_msg,
+    CdErr, CdPlan, CommandStage, FgCmd, ShellArgErr, ShellCliMode, ShellCmd, ShutdownCmd,
+    ABOUT_BODY, ABOUT_TAIL, ARGC_MAX, ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES,
+    MOUNT_HELP, NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF, PKG_HELP, POWEROFF_HELP, SHELL_HELP,
+    SHELL_PATH_MAX, UMOUNT_HELP,
 };
 #[cfg(target_arch = "riscv64")]
 use apps::line_edit::{self, decode, Esc, Key, HIST_CAP};
 #[cfg(target_arch = "riscv64")]
-use shared::{Error, Message, WS_OP_FG_EPOCH, WS_OP_SELF};
+use shared::{Error, Message, WS_OP_FG_EPOCH, WS_OP_SELF, WS_SELF_FLAG_POWEROFF};
 #[cfg(target_arch = "riscv64")]
 use sos_services::asm_protocol::{
     QuarantineReport, CMD_PKG_APPLY, CMD_PKG_EXPORT, CMD_PKG_INSTALL, CMD_PKG_LIST,
@@ -58,8 +59,9 @@ use sos_services::package_image::{
 #[cfg(target_arch = "riscv64")]
 use sos_services::pm_protocol::{
     decode_job_info_reply, JobInfo, CMD_EXEC_BG, CMD_LIST_JOBS, CMD_PIPE_GO, CMD_PIPE_STAGE,
-    CMD_SHELL_INIT, CMD_WAIT_JOB, JOB_STATE_DONE, JOB_STATE_RUNNING, LIST_JOBS_OP_GET,
-    LIST_JOBS_OP_REAP, MAX_JOBS, PM_PID, SHELL_INIT_FLAG_FIRST_BOOT, SHELL_INIT_FLAG_TOP_LEVEL,
+    CMD_SHELL_INIT, CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB, JOB_STATE_DONE, JOB_STATE_RUNNING,
+    LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP, MAX_JOBS, PM_PID, SHELL_INIT_FLAG_FIRST_BOOT,
+    SHELL_INIT_FLAG_TOP_LEVEL,
 };
 #[cfg(target_arch = "riscv64")]
 use sos_services::schema::text_tag;
@@ -261,9 +263,17 @@ static HIST_COUNT: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
 static HIST_HEAD: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
 #[cfg(target_arch = "riscv64")]
 static HIST_DIRTY: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
+#[cfg(target_arch = "riscv64")]
+static SESSION_TOP_LEVEL: U32Cell = U32Cell(core::cell::UnsafeCell::new(0));
 
 #[cfg(target_arch = "riscv64")]
 const HIST_PATH: &[u8] = b"/mnt/disk/.history";
+
+#[cfg(target_arch = "riscv64")]
+#[inline]
+fn is_top_level_session() -> bool {
+    unsafe { core::ptr::read_volatile(SESSION_TOP_LEVEL.0.get()) != 0 }
+}
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
 sos_app::entry!(shell_main);
@@ -421,6 +431,7 @@ fn shell_main() -> u32 {
     unsafe {
         core::ptr::write_volatile((SELF_BASE + LAST_STATUS_OFF) as *mut u32, 0);
         core::ptr::write_volatile(SESSION_SHOULD_EXIT.0.get(), 0);
+        core::ptr::write_volatile(SESSION_TOP_LEVEL.0.get(), u32::from(is_top_level));
     }
     init_three_tier_env();
     init_session_cwd(is_top_level);
@@ -486,6 +497,10 @@ fn run_interactive_repl(is_top_level: bool, is_first_boot: bool) -> u32 {
     loop {
         if !foreground || idle_polls == 0 {
             let (err, state) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
+            if is_top_level && err == Error::Success && (state & WS_SELF_FLAG_POWEROFF) != 0 {
+                drain_session_for_poweroff();
+                return 0;
+            }
             let active = err == Error::Success && (state >> 8) & 1 != 0;
             if active && !foreground {
                 if !initialized {
@@ -528,9 +543,15 @@ fn run_interactive_repl(is_top_level: bool, is_first_boot: bool) -> u32 {
         if err == Error::NoData {
             idle_polls = (idle_polls + 1) % 64;
             syscall::yield_wait(50_000_000);
+            let (perr, pstate) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
+            if is_top_level && perr == Error::Success && (pstate & WS_SELF_FLAG_POWEROFF) != 0 {
+                drain_session_for_poweroff();
+                return 0;
+            }
             let ep = cur_fg_epoch();
             if ep != last_fg_epoch {
-                let (serr, state) = syscall::workspace(WS_OP_SELF as usize, 0, 0);
+                let serr = perr;
+                let state = pstate;
                 let active = serr == Error::Success && (state >> 8) & 1 != 0;
                 if active && foreground {
                     last_fg_epoch = ep;
@@ -1263,6 +1284,18 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
                     break;
                 }
             }
+            ShellCmd::Poweroff => {
+                let status = if input.is_some() {
+                    putstr("poweroff: unexpected standard input\n");
+                    2
+                } else {
+                    poweroff_cmd(arg, capture)
+                };
+                set_last_status(status);
+                if status != 0 {
+                    break;
+                }
+            }
             ShellCmd::Pkg => {
                 let status = if input.is_some() {
                     putstr("pkg: unexpected standard input\n");
@@ -1629,6 +1662,9 @@ fn exec_cmd(cmd: &[u8], arg: &[u8], input: Option<&[u8]>, capture: bool, depth: 
             set_last_status(status);
             return Launch::Process;
         }
+    }
+    if is_top_level_session() && input.is_none() && sealed.is_some_and(|app| app.name == "shutdown") {
+        hist_flush_if_dirty();
     }
     let mut stdin_len = 0;
     let mut flags = if capture { EXEC_FLAG_CAPTURE } else { 0 };
@@ -2997,6 +3033,80 @@ fn umount_cmd(arg: &[u8]) -> u32 {
     put_bytes(target);
     put_bytes(b" -> ok\n");
     0
+}
+
+#[cfg(target_arch = "riscv64")]
+fn drain_session_for_poweroff() {
+    hist_flush_if_dirty();
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_SYSTEM_SHUTDOWN;
+    if syscall::ipc_send(PM_PID, msg) == Error::Success {
+        let _ = client::wait_reply(PM_PID, CMD_SYSTEM_SHUTDOWN);
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn poweroff_cmd(arg: &[u8], capture: bool) -> u32 {
+    let mut toks = [""; ARGC_MAX];
+    let mut n = 0usize;
+    let mut rest = arg;
+    while n < toks.len() {
+        let (tok, next) = split_cmd(rest);
+        if tok.is_empty() {
+            break;
+        }
+        let Ok(s) = core::str::from_utf8(tok) else {
+            putstr("poweroff: usage: poweroff [now | -P | -h | --help]\n");
+            return 2;
+        };
+        toks[n] = s;
+        n += 1;
+        rest = next;
+    }
+    if !split_cmd(rest).0.is_empty() {
+        putstr("poweroff: usage: poweroff [now | -P | -h | --help]\n");
+        return 2;
+    }
+    match parse_shutdown_args(&toks[..n]) {
+        Ok(ShutdownCmd::Help) => {
+            let mut cap_len = 0usize;
+            let mut cap_trunc = false;
+            emit_shell_out(POWEROFF_HELP.as_bytes(), capture, &mut cap_len, &mut cap_trunc);
+            finish_shell_capture(capture, cap_len, cap_trunc);
+            0
+        }
+        Err(()) => {
+            putstr("poweroff: usage: poweroff [now | -P | -h | --help]\n");
+            2
+        }
+        Ok(ShutdownCmd::PowerOff) => {
+            if is_top_level_session() {
+                hist_flush_if_dirty();
+            }
+            let msg = client::send_msg_mut();
+            *msg = Message::new();
+            msg.payload[0] = CMD_SYSTEM_SHUTDOWN;
+            if syscall::ipc_send(PM_PID, msg) != Error::Success {
+                putstr("poweroff: pm send failed\n");
+                return 1;
+            }
+            let reply = client::wait_reply(PM_PID, CMD_SYSTEM_SHUTDOWN);
+            let err = syscall::err_of(client::vu32(&reply, 4) as usize);
+            if err != Error::Success {
+                putstr("poweroff: ");
+                putstr(if err == Error::CapDenied {
+                    "CapDenied"
+                } else {
+                    "Failed"
+                });
+                putstr("\n");
+                return 1;
+            }
+            0
+        }
+    }
 }
 
 #[cfg(target_arch = "riscv64")]

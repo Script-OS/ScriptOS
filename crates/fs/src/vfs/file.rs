@@ -323,6 +323,20 @@ impl FdTable {
             .map_or(0, |s| s.iter().filter(|x| x.is_some()).count())
     }
 
+    /// Gracefully sync and close all remaining open descriptors across all PIDs during VFS shutdown.
+    pub fn close_all(&mut self) -> usize {
+        let mut closed = 0;
+        for slots in self.procs.iter_mut() {
+            for slot in slots.iter_mut() {
+                if let Some(f) = slot.take() {
+                    let _ = f.sync();
+                    closed += 1;
+                }
+            }
+        }
+        closed
+    }
+
     /// Check whether any process holds an active `OpenFile` under `prefix` (for `umount` busy guard).
     pub fn has_open_under(&self, prefix: &str) -> bool {
         self.any_open_matching(prefix, |_| true)

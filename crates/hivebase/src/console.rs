@@ -33,6 +33,7 @@ pub struct UartPumpReport {
 pub enum HotkeyAction {
     Switch(usize),
     List,
+    Poweroff,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +70,7 @@ impl HotkeyFilter {
             match b {
                 b'0'..=b'7' => RxEvent::Action(HotkeyAction::Switch((b - b'0') as usize)),
                 b'l' | b'L' => RxEvent::Action(HotkeyAction::List),
+                b'P' => RxEvent::Action(HotkeyAction::Poweroff),
                 HOTKEY_PREFIX => RxEvent::Byte(HOTKEY_PREFIX),
                 other => RxEvent::Byte(other),
             }
@@ -307,8 +309,8 @@ fn pump_locked(
                     actions[count] = Some(act);
                     count += 1;
                 }
-                if matches!(act, HotkeyAction::Switch(_)) {
-                    // 切屏动作后的剩余硬件 FIFO 字节留给新前台工作区消费。
+                if matches!(act, HotkeyAction::Switch(_) | HotkeyAction::Poweroff) {
+                    // 切屏或硬件电源键动作后的剩余硬件 FIFO 字节停止继续投递。
                     break;
                 }
             }
@@ -329,6 +331,11 @@ fn execute_hotkey_actions(actions: &[Option<HotkeyAction>]) -> bool {
                 }
             }
             HotkeyAction::List => crate::workspace::hotkey_list(),
+            HotkeyAction::Poweroff => {
+                crate::workspace::hotkey_poweroff();
+                HOTKEY_SWITCHED.store(true, Ordering::Release);
+                switched = true;
+            }
         }
     }
     switched
@@ -359,7 +366,7 @@ pub fn getchar_fg(fg_ws: usize) -> usize {
         let (actions, count, _) = pump_locked(ring, fg_ws, raw_getchar);
         let has_switch = actions[..count]
             .iter()
-            .any(|a| matches!(a, Some(HotkeyAction::Switch(_))));
+            .any(|a| matches!(a, Some(HotkeyAction::Switch(_) | HotkeyAction::Poweroff)));
         if has_switch {
             return (usize::MAX, actions, count);
         }
@@ -410,6 +417,13 @@ pub fn take_intr(caller_ws: usize, is_fg: bool) -> bool {
 pub fn clear_intr(ws_id: usize) {
     if ws_id < WS_MAX {
         CTRL_C_PENDING[ws_id].store(false, Ordering::Release);
+    }
+}
+
+/// 由 Hypervisor 优雅下电协调器向目标工作区注入一次性前台唤醒中断标志（不污染 UART RX 环）。
+pub fn arm_ws_intr(ws_id: usize) {
+    if ws_id < WS_MAX {
+        CTRL_C_PENDING[ws_id].store(true, Ordering::Release);
     }
 }
 
@@ -602,6 +616,12 @@ mod tests {
         assert_eq!(hf.feed(b'l'), RxEvent::Action(HotkeyAction::List));
         assert_eq!(hf.feed(HOTKEY_PREFIX), RxEvent::Consumed);
         assert_eq!(hf.feed(b'L'), RxEvent::Action(HotkeyAction::List));
+
+        // Ctrl-] + uppercase 'P' -> Poweroff; lowercase 'p' passes through untouched.
+        assert_eq!(hf.feed(HOTKEY_PREFIX), RxEvent::Consumed);
+        assert_eq!(hf.feed(b'P'), RxEvent::Action(HotkeyAction::Poweroff));
+        assert_eq!(hf.feed(HOTKEY_PREFIX), RxEvent::Consumed);
+        assert_eq!(hf.feed(b'p'), RxEvent::Byte(b'p'));
 
         // Ctrl-] + Ctrl-] -> literal 0x1D.
         assert_eq!(hf.feed(HOTKEY_PREFIX), RxEvent::Consumed);

@@ -617,6 +617,7 @@ fn classify_builtins_vs_path() {
     assert_eq!(classify(b"about"), ShellCmd::About);
     assert_eq!(classify(b"feat"), ShellCmd::Feat);
     assert_eq!(classify(b"pkg"), ShellCmd::Pkg);
+    assert_eq!(classify(b"poweroff"), ShellCmd::Poweroff);
     // v1 不实现 demo：走 PATH（ENOENT → unknown command）。
     assert_eq!(classify(b"demo"), ShellCmd::Path);
     assert_eq!(classify(b"ls"), ShellCmd::Path);
@@ -2541,10 +2542,14 @@ fn adr_t1_and_net_tools_cli_parsers_and_help_widths() {
 fn adr_t6_shell_and_shutdown_cli_parsers_and_help_width() {
     use apps::cmd::{
         parse_shell_args, parse_shutdown_args, ShellArgErr, ShellCliMode, ShutdownCmd, HELP_LINES,
-        SHELL_HELP, SHUTDOWN_HELP,
+        POWEROFF_HELP, SHELL_HELP, SHUTDOWN_HELP,
     };
 
-    for (label, text) in [("SHELL_HELP", SHELL_HELP), ("SHUTDOWN_HELP", SHUTDOWN_HELP)] {
+    for (label, text) in [
+        ("SHELL_HELP", SHELL_HELP),
+        ("SHUTDOWN_HELP", SHUTDOWN_HELP),
+        ("POWEROFF_HELP", POWEROFF_HELP),
+    ] {
         for line in text.lines() {
             assert!(
                 line.len() <= 78,
@@ -2592,6 +2597,10 @@ fn adr_t6_shell_and_shutdown_cli_parsers_and_help_width() {
 
     assert_eq!(parse_shutdown_args(&[]), Ok(ShutdownCmd::PowerOff));
     assert_eq!(parse_shutdown_args(&["now"]), Ok(ShutdownCmd::PowerOff));
+    assert_eq!(parse_shutdown_args(&["-P"]), Ok(ShutdownCmd::PowerOff));
+    assert_eq!(parse_shutdown_args(&["--poweroff"]), Ok(ShutdownCmd::PowerOff));
+    assert_eq!(parse_shutdown_args(&["-P", "now"]), Ok(ShutdownCmd::PowerOff));
+    assert_eq!(parse_shutdown_args(&["--poweroff", "now"]), Ok(ShutdownCmd::PowerOff));
     assert_eq!(parse_shutdown_args(&["-h"]), Ok(ShutdownCmd::Help));
     assert_eq!(parse_shutdown_args(&["--help"]), Ok(ShutdownCmd::Help));
     assert_eq!(parse_shutdown_args(&["help"]), Ok(ShutdownCmd::Help));

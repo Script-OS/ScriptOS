@@ -5157,7 +5157,7 @@ pub fn shutdown() -> u32 {
             break;
         };
         let Ok(s) = core::str::from_utf8(raw) else {
-            putstr("shutdown: usage: shutdown [now | -h | --help]\n");
+            putstr("shutdown: usage: shutdown [-P | --poweroff] [now] | -h | --help\n");
             return 2;
         };
         argv[argc] = s;
@@ -5171,7 +5171,7 @@ pub fn shutdown() -> u32 {
         }
         Ok(ShutdownCmd::PowerOff) => {}
         Err(()) => {
-            putstr("shutdown: usage: shutdown [now | -h | --help]\n");
+            putstr("shutdown: usage: shutdown [-P | --poweroff] [now] | -h | --help\n");
             return 2;
         }
     }

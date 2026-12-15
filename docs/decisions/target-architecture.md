@@ -47,7 +47,7 @@
 - **核心决策（已落地）**：
   1. **多槽位可重入 `ShellSession`（无固定 `SHELL_PID` 特权锁死）**：`service-pm` 以定长多槽位会话表（`ShellSession[0..MAX_SHELL_SESSIONS]`，每会话拥有独立 2 MiB 工作块、独立前台子进程跟踪、独立后台作业归属与管道暂存）替代 `SHELL_PID == 9` 单例假设。任意 `/bin/shell` 实例启动时通过 `CMD_SHELL_INIT` 动态领用独立会话槽位，原生支持嵌套交互子 Shell（`shell`）、单行求值（`shell -c "<cmd>" [args...]`）、脚本子进程执行（`shell <script.sos> [args...]`）以及子 Shell 标准输出参与管道与重定向（如 `shell -c "..." | wc -l`），各层拥有隔离的 `cwd`、`Session Overlay` 环境变量与别名表，并准确向上层传递 `$?` 退出码。
   2. **Workspace 生命周期与顶层 Shell 解耦（崩溃/退出自动自愈重拉）**：Workspace 的权威宿主是 `hivebase` + `sos-kernel` + 核心常驻服务群，而非某一个 Shell 进程。顶层交互 Shell 执行 `exit`（或 `Ctrl-D` EOF）以及意外崩溃退出时，仅回收该会话关联的孤儿作业与临时块，并由 `service-pm` 自动拉起全新干净的顶层交互会话（不重跑 `init.sos`，不丢失 `/data`、`/tmp`、`/pkg/@env` 与后台常驻服务状态）。
-  3. **会话 `exit` 与整机 `shutdown` 严格分离**：`exit [code]` 永远只结束当前这一层 Shell 会话；整机有序落盘关机必须显式执行受内核映像标签校验的独立命令 `/bin/shutdown`（触发 `CMD_SYSTEM_SHUTDOWN` -> `net -> vfs -> asm -> store -> blk -> ipc-reg -> mm -> pm` 有序停机链 -> `SBI SRST`）。
+  3. **会话 `exit` 与整机优雅 `poweroff` / `shutdown` 严格分离**：`exit [code]` 永远只结束当前这一层 Shell 会话；整机有序落盘下电必须显式通过顶层会话内建 `poweroff`、封存命令 `/bin/shutdown [-P]` 或控制台硬件电源热键 `Ctrl-] P` 触发——先将当前工作区及所有被自动解冻唤醒的后台/冻结交互工作区（经 `WS_DESTROY_POWEROFF_ALL` + `WS_SELF_FLAG_POWEROFF` 协同）的脏 `.history` 落盘，再在各存活工作区并发执行 `CMD_SYSTEM_SHUTDOWN` 逆依赖停机链（`net` 静默 RX/TX DMA -> `vfs` 同步关闭全部 `FdTable` 并卸载挂载表 -> `asm` -> `store` -> `blk` 发送 `VIRTIO_BLK_T_FLUSH` 硬件刷盘并复位 DMA -> `ipc-reg` -> `mm` -> `pm`），待全部交互工作区汇合完成后再由 `hivebase` 停靠副核并向 M 态发出 `SBI SRST`。
 
 ## ADR-T7：4 KiB PIE 地址随机化与显式内存承诺（源自 D93–D95 / D115）
 

@@ -5,13 +5,14 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use shared::{
     Error, MAX_IRQS, WS_CREATE_COMPUTE, WS_CREATE_INTERACTIVE, WS_CREATE_QUARANTINE,
-    WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV, WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON,
-    WS_OP_DESTROY, WS_OP_DEV_INFO, WS_OP_FG_EPOCH, WS_OP_FREEZE, WS_OP_GET_NAME, WS_OP_GPA_TO_HPA,
-    WS_OP_GROW, WS_OP_IRQ_ACK, WS_OP_IRQ_CONSUME, WS_OP_KLOG_DUMP, WS_OP_KLOG_WRITE, WS_OP_LIST,
-    WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SCHED_INFO, WS_OP_SELF, WS_OP_SET_NAME, WS_OP_SET_WEIGHT,
-    WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_TAKE_INTR, WS_OP_THAW, WS_OP_VCON_DUMP,
-    WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND,
-    WS_STATUS_FLAG_INTERACTIVE, WS_STATUS_FLAG_QUARANTINE,
+    WS_DESTROY_POWEROFF_ALL, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV, WS_OP_CHAN_SEND, WS_OP_CREATE,
+    WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_DEV_INFO, WS_OP_FG_EPOCH, WS_OP_FREEZE, WS_OP_GET_NAME,
+    WS_OP_GPA_TO_HPA, WS_OP_GROW, WS_OP_IRQ_ACK, WS_OP_IRQ_CONSUME, WS_OP_KLOG_DUMP,
+    WS_OP_KLOG_WRITE, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SCHED_INFO, WS_OP_SELF,
+    WS_OP_SET_NAME, WS_OP_SET_WEIGHT, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_TAKE_INTR,
+    WS_OP_THAW, WS_OP_VCON_DUMP, WS_SELF_FLAG_FOREGROUND, WS_SELF_FLAG_POWEROFF, WS_STATE_FROZEN,
+    WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
+    WS_STATUS_FLAG_QUARANTINE,
 };
 
 use crate::context::{
@@ -107,6 +108,16 @@ static NAMES: NamesTable = NamesTable(UnsafeCell::new([[0u8; WS_NAME_MAX]; WS_MA
 
 static FOREGROUND: AtomicUsize = AtomicUsize::new(0);
 static FG_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// 全机多 Workspace 协同优雅下电状态机（0ms 软解冻唤醒刷盘 -> 150ms 阻塞前台作业抢占 -> 3s 硬兜底 @ 10MHz CLINT）。
+pub const POWEROFF_PREEMPT_TICKS: u64 = 1_500_000;
+pub const POWEROFF_TIMEOUT_TICKS: u64 = 30_000_000;
+static POWEROFF_DRAINING: AtomicBool = AtomicBool::new(false);
+static POWEROFF_PREEMPTED: AtomicBool = AtomicBool::new(false);
+static POWEROFF_TARGET_WS: AtomicUsize = AtomicUsize::new(0);
+static POWEROFF_DRAINED_WS: AtomicUsize = AtomicUsize::new(0);
+static POWEROFF_PREEMPT_AT_TICKS: AtomicU64 = AtomicU64::new(u64::MAX);
+static POWEROFF_DEADLINE_TICKS: AtomicU64 = AtomicU64::new(u64::MAX);
 
 static STOP_REQ: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
 static FG_RX_WAKE: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
@@ -828,6 +839,236 @@ pub fn hotkey_list() {
     crate::console::putstr("\r\n");
 }
 
+#[inline]
+pub fn poweroff_draining() -> bool {
+    POWEROFF_DRAINING.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn poweroff_counts() -> (usize, usize) {
+    (
+        POWEROFF_DRAINED_WS.load(Ordering::Acquire),
+        POWEROFF_TARGET_WS.load(Ordering::Acquire),
+    )
+}
+
+#[inline]
+pub fn poweroff_deadline() -> Option<u64> {
+    if poweroff_draining() {
+        let hard = POWEROFF_DEADLINE_TICKS.load(Ordering::Acquire);
+        if !POWEROFF_PREEMPTED.load(Ordering::Acquire) {
+            Some(hard.min(POWEROFF_PREEMPT_AT_TICKS.load(Ordering::Acquire)))
+        } else {
+            Some(hard)
+        }
+    } else {
+        None
+    }
+}
+
+#[inline]
+pub fn poweroff_deadline_expired(now_ticks: u64) -> bool {
+    poweroff_draining() && now_ticks >= POWEROFF_DEADLINE_TICKS.load(Ordering::Acquire)
+}
+
+/// 第二阶段（150ms 软宽限期满）：若仍有存活交互工作区被前台长耗时作业阻塞未自行退出，
+/// 向其注入 `CTRL_C_PENDING` + `HVIP_VSTIP` 触发 `service-pm` `MAGIC_INTERRUPT` 强制排空。
+pub fn maybe_preempt_poweroff_stragglers(now_ticks: u64) {
+    if !poweroff_draining()
+        || POWEROFF_PREEMPTED.load(Ordering::Acquire)
+        || now_ticks < POWEROFF_PREEMPT_AT_TICKS.load(Ordering::Acquire)
+    {
+        return;
+    }
+    if POWEROFF_PREEMPTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let running_harts = crate::mp::with_hs_lock(|| unsafe {
+        let mut running_mask = 0usize;
+        for id in 0..WS_MAX {
+            if !is_interactive(id) {
+                continue;
+            }
+            let Some(h) = handle_of_locked(id) else {
+                continue;
+            };
+            let Some(ctx) = crate::lifecycle::ctx_mut(h) else {
+                continue;
+            };
+            if !ctx.state.is_live() {
+                continue;
+            }
+            ctx.saved_hvip |= crate::HVIP_VSTIP_BIT;
+            crate::console::arm_ws_intr(id);
+            match ctx.state {
+                GuestState::Running { hart } => {
+                    FG_RX_WAKE[id].store(true, Ordering::Release);
+                    running_mask |= 1usize << (hart as usize);
+                }
+                GuestState::Ready => {
+                    ctx.timer_deadline = 0;
+                }
+                _ => {}
+            }
+        }
+        running_mask
+    });
+    #[cfg(target_arch = "riscv64")]
+    {
+        let self_hart = crate::context::this_hart();
+        let kick = running_harts & !(1usize << self_hart);
+        if kick != 0 {
+            crate::mp::kick_mask(kick);
+        }
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    let _ = running_harts;
+}
+
+#[inline]
+fn read_now_ticks() -> u64 {
+    #[cfg(target_arch = "riscv64")]
+    {
+        crate::csr::read_time() as u64
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    {
+        0
+    }
+}
+
+/// 启动全机多 Workspace 协同优雅下电（幂等）：
+/// - 立即停止无持久化存储的计算/检疫工作区；
+/// - 自动解冻（Thaw）全部存活交互工作区（`ws 0..7`），并向非发起方注入 `HVIP_VSTIP` 与 `CTRL_C_PENDING`，
+///   唤醒其顶层 Shell（刷写 `.history`）或 `service-pm`（中止前台作业并执行服务有序刷盘下线）；
+/// - 唤醒全部在线 SMP 副核并发排空。
+pub fn begin_graceful_poweroff(initiator: Option<usize>, now_ticks: u64) -> usize {
+    let (target_cnt, running_harts) = crate::mp::with_hs_lock(|| unsafe {
+        let mut running_mask = 0usize;
+        if !POWEROFF_DRAINING.load(Ordering::Acquire) {
+            let mut interactive_cnt = 0usize;
+            for id in 0..WS_MAX {
+                if !is_interactive(id) {
+                    continue;
+                }
+                if let Some(h) = handle_of_locked(id) {
+                    if crate::lifecycle::ctx(h).is_some_and(|c| c.state.is_live()) {
+                        interactive_cnt += 1;
+                    }
+                }
+            }
+            POWEROFF_TARGET_WS.store(interactive_cnt, Ordering::Release);
+            POWEROFF_DRAINED_WS.store(0, Ordering::Release);
+            POWEROFF_PREEMPTED.store(false, Ordering::Release);
+            POWEROFF_PREEMPT_AT_TICKS.store(
+                now_ticks.saturating_add(POWEROFF_PREEMPT_TICKS),
+                Ordering::Release,
+            );
+            POWEROFF_DEADLINE_TICKS.store(
+                now_ticks.saturating_add(POWEROFF_TIMEOUT_TICKS),
+                Ordering::Release,
+            );
+            POWEROFF_DRAINING.store(true, Ordering::Release);
+        }
+
+        for id in 0..WS_MAX {
+            let Some(h) = handle_of_locked(id) else {
+                continue;
+            };
+            let Some(ctx) = crate::lifecycle::ctx_mut(h) else {
+                continue;
+            };
+            if !ctx.state.is_live() {
+                continue;
+            }
+            if !is_interactive(id) {
+                STOP_REQ[id].store(true, Ordering::Release);
+                match ctx.state {
+                    GuestState::Running { hart } => {
+                        running_mask |= 1usize << (hart as usize);
+                    }
+                    _ => {
+                        ctx.state = GuestState::Done;
+                        ctx.timer_deadline = u64::MAX;
+                        ctx.saved_hvip = 0;
+                    }
+                }
+                continue;
+            }
+            thaw_ctx_locked(ctx, id, now_ticks);
+            if Some(id) != initiator {
+                ctx.saved_hvip |= crate::HVIP_VSTIP_BIT;
+                match ctx.state {
+                    GuestState::Running { hart } => {
+                        FG_RX_WAKE[id].store(true, Ordering::Release);
+                        running_mask |= 1usize << (hart as usize);
+                    }
+                    GuestState::Ready => {
+                        ctx.timer_deadline = 0;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (POWEROFF_TARGET_WS.load(Ordering::Acquire), running_mask)
+    });
+
+    #[cfg(target_arch = "riscv64")]
+    {
+        let self_hart = crate::context::this_hart();
+        let kick = running_harts & !(1usize << self_hart);
+        if kick != 0 {
+            crate::mp::kick_mask(kick);
+        }
+        crate::mp::kick_other_harts(self_hart);
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    let _ = running_harts;
+
+    target_cnt
+}
+
+/// HiveBase 全局硬件电源热键 `Ctrl-] P`：触发全机所有交互工作区优雅刷盘与有序级联关机。
+pub fn hotkey_poweroff() {
+    let cnt = begin_graceful_poweroff(None, read_now_ticks());
+    crate::console::putstr("\r\n[hotkey] Ctrl-] P -> graceful poweroff draining ");
+    crate::console::putdec(cnt);
+    crate::console::putstr(" interactive workspace(s)\r\n");
+}
+
+/// 单个 Guest 执行 `SBI SRST`（`TRAP_ROT_SRST`）完成自身用户态级联停机后，在 `HS_LOCK` 内标记该工作区已排空。
+pub(crate) unsafe fn on_guest_srst_locked(ws_id: usize, handle: usize) {
+    let was_live = if let Some(c) = crate::lifecycle::ctx_mut(handle) {
+        let live = c.state.is_live();
+        if live {
+            c.state = GuestState::Done;
+        }
+        c.timer_deadline = u64::MAX;
+        c.saved_hvip = 0;
+        live
+    } else {
+        false
+    };
+    if was_live && ws_id < WS_MAX && is_interactive(ws_id) && poweroff_draining() {
+        POWEROFF_DRAINED_WS.fetch_add(1, Ordering::AcqRel);
+    }
+    if !poweroff_draining() && foreground() == ws_id {
+        for alt in 0..WS_MAX {
+            if alt != ws_id && is_interactive(alt) {
+                if let Some(ah) = handle_of_locked(alt) {
+                    if let Some(ac) = crate::lifecycle::ctx_mut(ah) {
+                        if ac.state.is_live() {
+                            thaw_ctx_locked(ac, alt, read_now_ticks());
+                            set_foreground(alt);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// 可在任意宿主 hart 上本地直调的无阻塞 Workspace 操作（依赖调用方 hart 的 `CURRENT_GUESTS[tp]`）。
 pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(usize, usize)> {
     let Ok(op_u32) = u32::try_from(op) else {
@@ -1346,8 +1587,17 @@ fn ws_self() -> (usize, usize) {
     let Some(self_id) = current_ws_id() else {
         return (ERR_INVALID_ARG, 0);
     };
-    let fg = usize::from(foreground() == self_id);
-    (ERR_SUCCESS, self_id | (fg << 8))
+    let fg_bit = if foreground() == self_id {
+        WS_SELF_FLAG_FOREGROUND
+    } else {
+        0
+    };
+    let pwr_bit = if poweroff_draining() {
+        WS_SELF_FLAG_POWEROFF
+    } else {
+        0
+    };
+    (ERR_SUCCESS, self_id | fg_bit | pwr_bit)
 }
 
 fn ws_list() -> (usize, usize) {
@@ -1583,6 +1833,16 @@ fn ws_create_in_slot(
 }
 
 fn ws_destroy(id: usize) -> (usize, usize) {
+    if id == WS_DESTROY_POWEROFF_ALL {
+        let Some(caller_ws) = current_ws_id() else {
+            return (ERR_CAP_DENIED, 0);
+        };
+        if !is_interactive(caller_ws) || is_quarantine_ws(caller_ws) {
+            return (ERR_CAP_DENIED, 0);
+        }
+        let cnt = begin_graceful_poweroff(Some(caller_ws), read_now_ticks());
+        return (ERR_SUCCESS, cnt);
+    }
     match ws_destroy_impl(id) {
         Ok(()) => (ERR_SUCCESS, 0),
         Err(e) => (e, 0),
@@ -1969,6 +2229,12 @@ pub(crate) fn test_restore_state(
     interactive: [bool; WS_MAX],
     fg: usize,
 ) {
+    POWEROFF_DRAINING.store(false, Ordering::Release);
+    POWEROFF_PREEMPTED.store(false, Ordering::Release);
+    POWEROFF_TARGET_WS.store(0, Ordering::Release);
+    POWEROFF_DRAINED_WS.store(0, Ordering::Release);
+    POWEROFF_PREEMPT_AT_TICKS.store(u64::MAX, Ordering::Release);
+    POWEROFF_DEADLINE_TICKS.store(u64::MAX, Ordering::Release);
     unsafe {
         let ws = &mut *WS.0.get();
         for i in 0..WS_MAX {
@@ -2392,9 +2658,116 @@ mod tests {
                 );
             }
 
+            assert_eq!(
+                ws_dispatch_full(WS_OP_DESTROY as usize, WS_DESTROY_POWEROFF_ALL, 0, 0),
+                (ERR_CAP_DENIED, 0)
+            );
+
             release(2);
             assert!(!is_quarantine_ws(2));
             assert_eq!(quarantine_parent_of(2), None);
+
+            unsafe {
+                crate::context::CURRENT_GUESTS[0] = prev_cur;
+            }
+            crate::lifecycle::test_set_slot(0, prev_g0.0, prev_g0.1);
+            crate::lifecycle::test_set_slot(1, prev_g1.0, prev_g1.1);
+            crate::lifecycle::test_set_slot(2, prev_g2.0, prev_g2.1);
+            test_restore_state(snap.0, snap.1, snap.2, snap.3);
+        });
+    }
+
+    #[test]
+    fn graceful_poweroff_thaws_and_wakes_all_interactive_workspaces_and_fences_compute() {
+        with_test_lock(|| {
+            let snap = test_snapshot_state();
+            let prev_g0 = crate::lifecycle::test_get_slot(0);
+            let prev_g1 = crate::lifecycle::test_get_slot(1);
+            let prev_g2 = crate::lifecycle::test_get_slot(2);
+            let prev_cur = unsafe { crate::context::CURRENT_GUESTS[0] };
+
+            test_clear_all();
+            crate::console::clear_intr(0);
+            crate::console::clear_intr(1);
+            crate::console::clear_intr(2);
+
+            let mut ctx0 = GuestContext::new();
+            ctx0.handle = 0;
+            ctx0.state = GuestState::Ready;
+            crate::lifecycle::test_set_slot(0, true, ctx0);
+            register(0, 0);
+            mark_interactive(0);
+
+            let mut ctx1 = GuestContext::new();
+            ctx1.handle = 1;
+            ctx1.state = GuestState::Ready;
+            ctx1.frozen = true;
+            ctx1.timer_deadline = u64::MAX;
+            crate::lifecycle::test_set_slot(1, true, ctx1);
+            register(1, 1);
+            mark_interactive(1);
+
+            let mut ctx2 = GuestContext::new();
+            ctx2.handle = 2;
+            ctx2.state = GuestState::Ready;
+            crate::lifecycle::test_set_slot(2, true, ctx2);
+            register(2, 2);
+
+            let ptr0 = unsafe { crate::lifecycle::ctx_mut(0).unwrap() as *mut GuestContext as usize };
+            let ptr1 = unsafe { crate::lifecycle::ctx_mut(1).unwrap() as *mut GuestContext as usize };
+            let ptr2 = unsafe { crate::lifecycle::ctx_mut(2).unwrap() as *mut GuestContext as usize };
+
+            // Compute workspace (ws 2) cannot initiate whole-machine graceful poweroff.
+            unsafe {
+                crate::context::CURRENT_GUESTS[0] = ptr2;
+            }
+            assert_eq!(
+                ws_dispatch_full(WS_OP_DESTROY as usize, WS_DESTROY_POWEROFF_ALL, 0, 0),
+                (ERR_CAP_DENIED, 0)
+            );
+            assert!(!poweroff_draining());
+
+            // Interactive ws 0 initiates graceful poweroff: ws 2 (compute) closes immediately, ws 1 (frozen) thaws & wakes.
+            unsafe {
+                crate::context::CURRENT_GUESTS[0] = ptr0;
+            }
+            assert_eq!(
+                ws_dispatch_full(WS_OP_DESTROY as usize, WS_DESTROY_POWEROFF_ALL, 0, 0),
+                (ERR_SUCCESS, 2)
+            );
+            assert!(poweroff_draining());
+            assert_eq!(poweroff_counts(), (0, 2));
+            assert_eq!(
+                ws_dispatch_full(WS_OP_SELF as usize, 0, 0, 0),
+                (ERR_SUCCESS, 0 | WS_SELF_FLAG_FOREGROUND | WS_SELF_FLAG_POWEROFF)
+            );
+            unsafe {
+                crate::context::CURRENT_GUESTS[0] = ptr1;
+            }
+            assert_eq!(
+                ws_dispatch_full(WS_OP_SELF as usize, 0, 0, 0),
+                (ERR_SUCCESS, 1 | WS_SELF_FLAG_POWEROFF)
+            );
+            let c1 = crate::lifecycle::ctx(1).unwrap();
+            assert!(!c1.frozen);
+            assert_ne!(c1.saved_hvip & crate::HVIP_VSTIP_BIT, 0);
+            assert_eq!(c1.timer_deadline, 0);
+            // Phase 1 (0..150ms) gives thawed ws 1 a soft grace window to finish exiting `ws switch` & flush `.history`.
+            assert!(!crate::console::take_intr(1, false));
+            // Phase 2 (>= 150ms) arms CTRL_C_PENDING to preempt any blocking foreground child.
+            maybe_preempt_poweroff_stragglers(POWEROFF_PREEMPT_TICKS);
+            assert!(crate::console::take_intr(1, false));
+            let c2 = crate::lifecycle::ctx(2).unwrap();
+            assert_eq!(c2.state, GuestState::Done);
+
+            // Sequential SRST completion increments drained counter without premature termination of remaining ws.
+            unsafe {
+                on_guest_srst_locked(0, 0);
+                assert_eq!(poweroff_counts(), (1, 2));
+                assert!(crate::lifecycle::ctx(1).unwrap().state.is_live());
+                on_guest_srst_locked(1, 1);
+                assert_eq!(poweroff_counts(), (2, 2));
+            }
 
             unsafe {
                 crate::context::CURRENT_GUESTS[0] = prev_cur;

@@ -109,6 +109,17 @@ pub fn start_with_dtb(dtb: usize) -> ! {
     run_hart_scheduler(mp::init_hart_id(), true);
 
     mp::halt_secondaries();
+    for id in 0..workspace::WS_MAX {
+        fdt::quiesce_ws_devices(id);
+    }
+    if workspace::poweroff_draining() {
+        let (drained, target) = workspace::poweroff_counts();
+        putstr("[hivebase] graceful poweroff: drained ");
+        console::putdec(drained);
+        putstr("/");
+        console::putdec(target);
+        putstr(" interactive workspace(s)\n");
+    }
     putstr("[hivebase] system shutdown (SBI SRST)\n");
     let _ = sbi_rt::system_reset(sbi_rt::Shutdown, sbi_rt::NoReason);
     halt();
@@ -151,6 +162,15 @@ pub(crate) fn run_hart_scheduler(hart_id: usize, is_init_hart: bool) {
             }
             break;
         }
+        let loop_now = csr::read_time() as u64;
+        workspace::maybe_preempt_poweroff_stragglers(loop_now);
+        if workspace::poweroff_deadline_expired(loop_now)
+            && !SHUTDOWN_REQ.swap(true, Ordering::AcqRel)
+        {
+            klog::alert_str("[hivebase] graceful poweroff drain timeout — forcing remaining guests\n");
+            close_out_all();
+            mp::kick_other_harts(hart_id);
+        }
         if SHUTDOWN_REQ.load(Ordering::Acquire) {
             if is_init_hart {
                 break;
@@ -163,6 +183,9 @@ pub(crate) fn run_hart_scheduler(hart_id: usize, is_init_hart: bool) {
             continue;
         }
         if is_init_hart && !has_live_interactive_guest() {
+            SHUTDOWN_REQ.store(true, Ordering::Release);
+            close_out_all();
+            mp::kick_other_harts(hart_id);
             break;
         }
 
@@ -218,16 +241,30 @@ pub(crate) fn run_hart_scheduler(hart_id: usize, is_init_hart: bool) {
 
                 match code {
                     trap::TRAP_ROT_SRST => {
-                        SHUTDOWN_REQ.store(true, Ordering::Release);
-                        close_out_all();
+                        fdt::quiesce_ws_devices(ws_id);
+                        mp::with_hs_lock(|| unsafe {
+                            workspace::on_guest_srst_locked(ws_id, handle);
+                        });
                         sched::release_guest(ws_id, handle, hart_id, exec_ticks, false);
-                        mp::kick_other_harts(hart_id);
-                        if is_init_hart {
-                            break;
+                        if !has_live_interactive_guest() {
+                            SHUTDOWN_REQ.store(true, Ordering::Release);
+                            close_out_all();
+                            mp::kick_other_harts(hart_id);
+                            if is_init_hart {
+                                break;
+                            }
+                            mp::kick_hart(mp::init_hart_id());
                         }
                     }
                     trap::TRAP_ROT_SET_TIMER => {
-                        sched::release_guest(ws_id, handle, hart_id, exec_ticks, true);
+                        if workspace::poweroff_draining() && !workspace::is_interactive(ws_id) {
+                            mp::with_hs_lock(|| unsafe {
+                                workspace::on_guest_srst_locked(ws_id, handle);
+                            });
+                            sched::release_guest(ws_id, handle, hart_id, exec_ticks, false);
+                        } else {
+                            sched::release_guest(ws_id, handle, hart_id, exec_ticks, true);
+                        }
                     }
                     trap::TRAP_ROT_STIP => {
                         if is_init_hart {
@@ -237,18 +274,21 @@ pub(crate) fn run_hart_scheduler(hart_id: usize, is_init_hart: bool) {
                         if ws_id == fg || is_init_hart {
                             console::pump_uart_rx(fg);
                         }
+                        if workspace::poweroff_draining() && !workspace::is_interactive(ws_id) {
+                            mp::with_hs_lock(|| unsafe {
+                                workspace::on_guest_srst_locked(ws_id, handle);
+                            });
+                        }
                         sched::release_guest(ws_id, handle, hart_id, exec_ticks, false);
                         let after = csr::read_time() as u64;
                         sched::inject_expired_timers(after);
                     }
                     _ => {
-                        // 当前 Guest 已终止（Dead/Done）：摘除定时器并归还槽位；若无存活交互工作区则唤醒 init hart 关机。
-                        unsafe {
-                            if let Some(c) = lifecycle::ctx_mut(handle) {
-                                c.timer_deadline = u64::MAX;
-                                c.saved_hvip = 0;
-                            }
-                        }
+                        // 当前 Guest 已终止（Dead/Done）：静默外设、摘除定时器并归还槽位；若无存活交互工作区则唤醒 init hart 关机。
+                        fdt::quiesce_ws_devices(ws_id);
+                        mp::with_hs_lock(|| unsafe {
+                            workspace::on_guest_srst_locked(ws_id, handle);
+                        });
                         sched::release_guest(ws_id, handle, hart_id, exec_ticks, false);
                         if !has_live_interactive_guest() {
                             mp::kick_hart(mp::init_hart_id());
@@ -257,7 +297,12 @@ pub(crate) fn run_hart_scheduler(hart_id: usize, is_init_hart: bool) {
                 }
             }
             sched::ClaimResult::Sleep { next_deadline } => {
-                mp::hs_wfi_sleep(next_deadline);
+                let clamped = match (next_deadline, workspace::poweroff_deadline()) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (None, Some(b)) => Some(b),
+                    (other, None) => other,
+                };
+                mp::hs_wfi_sleep(clamped);
                 if is_init_hart {
                     let _ = plic::poll_and_dispatch(hart_id);
                 }

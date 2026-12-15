@@ -223,6 +223,13 @@ pub const WS_OP_DESTROY: u32 = 3;
 pub const WS_OP_RESTART: u32 = 4;
 pub const WS_OP_SWITCH: u32 = 5;
 pub const WS_OP_SELF: u32 = 6;
+/// `WS_OP_DESTROY(WS_DESTROY_POWEROFF_ALL, 0)` 哨兵：由持有 `KCAP_PROC` 的交互工作区 `service-pm`
+/// 发起全机多 Workspace 协同优雅下电（自动解冻并唤醒其余存活交互工作区并发排空刷盘，全部完成后再触发物理 `SBI SRST`）。
+pub const WS_DESTROY_POWEROFF_ALL: usize = 0x5057_4F46;
+/// `WS_OP_SELF` 返回值 bit 8：当前调用方工作区处于前台。
+pub const WS_SELF_FLAG_FOREGROUND: usize = 1 << 8;
+/// `WS_OP_SELF` 返回值 bit 9：Hypervisor 已进入全机优雅下电排空阶段（所有存活交互工作区应立即刷盘并级联停机）。
+pub const WS_SELF_FLAG_POWEROFF: usize = 1 << 9;
 pub const WS_OP_GROW: u32 = 7;
 pub const WS_OP_QUOTA: u32 = 8;
 pub const WS_OP_SHRINK: u32 = 9;
@@ -582,6 +589,9 @@ mod abi_tests {
         assert_eq!(WS_OP_DEV_INFO, 26);
         assert_eq!(WS_OP_IRQ_CONSUME, 27);
         assert_eq!(WS_OP_IRQ_ACK, 28);
+        assert_eq!(WS_DESTROY_POWEROFF_ALL, 0x5057_4F46);
+        assert_eq!(WS_SELF_FLAG_FOREGROUND, 1 << 8);
+        assert_eq!(WS_SELF_FLAG_POWEROFF, 1 << 9);
 
         let sum = dev_info::DevSummary {
             dev_count: 7,

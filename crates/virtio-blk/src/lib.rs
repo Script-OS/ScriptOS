@@ -52,6 +52,10 @@ pub const DMA_MIN_SIZE: usize = USED_OFF + 6 + QUEUE_CAP * 8;
 pub const VIRTIO_BLK_T_IN: u32 = 0;
 /// virtio-blk 请求 type：写设备（OUT）。驱动实现；盘 1 写闸在 service-blk。
 pub const VIRTIO_BLK_T_OUT: u32 = 1;
+/// virtio-blk 请求 type：刷写设备易失写缓存至持久介质（FLUSH，VirtIO 规范 §5.2.6，`sector = 0`）。
+pub const VIRTIO_BLK_T_FLUSH: u32 = 4;
+/// virtio-blk 特性位：`VIRTIO_BLK_F_FLUSH`（bit 9，设备支持显式缓存刷盘）。
+pub const VIRTIO_BLK_F_FLUSH: u32 = 1 << 9;
 
 /// 设备状态：成功。
 pub const VIRTIO_BLK_S_OK: u8 = 0;
@@ -118,6 +122,7 @@ pub struct VirtioBlk {
     /// config+0 的 u64 扇区数。未 init / 失败 = 0。
     pub capacity: u64,
     pub ready_ok: bool,
+    pub flush_supported: bool,
     /// 0=成功/未跑；1=扫描；2=version；3=队列；4=DRIVER_OK。
     pub init_stage: u32,
     used_seen: u16,
@@ -137,6 +142,7 @@ impl VirtioBlk {
             device_id: 0,
             capacity: 0,
             ready_ok: false,
+            flush_supported: false,
             init_stage: 0,
             used_seen: 0,
         }
@@ -160,9 +166,11 @@ impl VirtioBlk {
         mmio_write32(self.mmio, REG_STATUS, STATUS_ACKNOWLEDGE);
         mmio_write32(self.mmio, REG_STATUS, STATUS_ACKNOWLEDGE | STATUS_DRIVER);
         mmio_write32(self.mmio, REG_DEVICE_FEATURES_SEL, 0);
-        let _ = mmio_read32(self.mmio, REG_DEVICE_FEATURES);
+        let host_features = mmio_read32(self.mmio, REG_DEVICE_FEATURES);
+        let drv_features = host_features & VIRTIO_BLK_F_FLUSH;
+        self.flush_supported = (drv_features & VIRTIO_BLK_F_FLUSH) != 0;
         mmio_write32(self.mmio, REG_DRIVER_FEATURES_SEL, 0);
-        mmio_write32(self.mmio, REG_DRIVER_FEATURES, 0);
+        mmio_write32(self.mmio, REG_DRIVER_FEATURES, drv_features);
         mmio_write32(self.mmio, REG_GUEST_PAGE_SIZE, 4096);
         self.init_stage = 3;
         if !self.setup_queue() {
@@ -343,6 +351,84 @@ impl VirtioBlk {
         }
     }
 
+    /// 填 2 描述符 `VIRTIO_BLK_T_FLUSH` 请求链（16B 请求头 `sector = 0` -> 1B 状态字节）。
+    pub fn enqueue_flush(&mut self) {
+        let hdr = self.dma_va + REQ_HDR_OFF;
+        dma_write32(hdr, 0, VIRTIO_BLK_T_FLUSH);
+        dma_write32(hdr, 4, 0);
+        dma_write32(hdr, 8, 0);
+        dma_write32(hdr, 12, 0);
+        unsafe {
+            core::ptr::write_volatile((self.dma_va + STATUS_OFF) as *mut u8, 0xff);
+        }
+
+        let hdr_gpa = (self.dma_hpa + REQ_HDR_OFF) as u64;
+        let st_gpa = (self.dma_hpa + STATUS_OFF) as u64;
+        write_desc(self.dma_va, 0, hdr_gpa, 16, DESC_F_NEXT, 1);
+        write_desc(self.dma_va, 1, st_gpa, 1, DESC_F_WRITE, 0);
+
+        let avail_idx = dma_read16(self.dma_va, AVAIL_OFF + 2);
+        dma_write16(
+            self.dma_va,
+            AVAIL_OFF + 4 + (avail_idx as usize & (QUEUE_CAP - 1)) * 2,
+            0,
+        );
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+        dma_write16(self.dma_va, AVAIL_OFF + 2, avail_idx.wrapping_add(1));
+    }
+
+    /// 若设备已就绪且协商了 `VIRTIO_BLK_F_FLUSH`，经中断等待回调刷写设备写缓存。
+    pub fn flush_with_wait(
+        &mut self,
+        mut wait_step: impl FnMut(&mut Self) -> bool,
+    ) -> Result<bool, BlkError> {
+        if !self.ready_ok || self.mmio == 0 || !self.flush_supported {
+            return Ok(false);
+        }
+        self.enqueue_flush();
+        self.kick();
+        loop {
+            if let Some(st) = self.try_reap() {
+                return match st {
+                    VIRTIO_BLK_S_OK => Ok(true),
+                    _ => Err(BlkError::IoError),
+                };
+            }
+            if !wait_step(self) {
+                self.ready_ok = false;
+                return Err(BlkError::IoError);
+            }
+        }
+    }
+
+    /// 若设备已就绪且协商了 `VIRTIO_BLK_F_FLUSH`，同步轮询刷写设备写缓存。
+    pub fn flush(&mut self) -> Result<bool, BlkError> {
+        if !self.ready_ok || self.mmio == 0 || !self.flush_supported {
+            return Ok(false);
+        }
+        self.enqueue_flush();
+        self.kick();
+        match self.reap()? {
+            VIRTIO_BLK_S_OK => Ok(true),
+            _ => Err(BlkError::IoError),
+        }
+    }
+
+    /// 优雅下电静默复位：停止设备 DMA、确认挂起中断并解绑物理队列地址（必须在释放 `BLK_W_HPA` 前调用）。
+    pub fn quiesce(&mut self) {
+        if self.mmio != 0 {
+            #[cfg(target_arch = "riscv64")]
+            unsafe {
+                core::arch::asm!("fence iorw, iorw", options(nostack));
+            }
+            mmio_write32(self.mmio, REG_STATUS, 0);
+            let _ = self.ack_interrupt();
+            mmio_write32(self.mmio, REG_QUEUE_SEL, 0);
+            mmio_write32(self.mmio, REG_QUEUE_PFN, 0);
+        }
+        self.ready_ok = false;
+    }
+
     pub fn bounce_va(&self) -> usize {
         self.dma_va + DATA_BOUNCE_OFF
     }
@@ -501,5 +587,37 @@ mod tests {
         let err = d.transfer_with_wait(12, true, |_drv| false);
         assert_eq!(err, Err(BlkError::IoError));
         assert!(!d.ready_ok);
+    }
+
+    #[test]
+    fn flush_writes_two_desc_chain_and_quiesce_resets_mmio_and_queue_pfn() {
+        let (_buf, va) = fake_dma();
+        let mut mmio = std::vec![0u32; 4096 / 4];
+        mmio[REG_STATUS / 4] = STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK;
+        mmio[REG_QUEUE_PFN / 4] = 0x86010;
+        mmio[REG_INTERRUPT_STATUS / 4] = 0x1;
+        let mut d = VirtioBlk::new(mmio.as_mut_ptr() as usize, va, 0x8601_0000);
+        d.ready_ok = true;
+        d.flush_supported = true;
+        let flushed = d.flush_with_wait(|drv| {
+            assert_eq!(dma_read32(drv.dma_va, REQ_HDR_OFF), VIRTIO_BLK_T_FLUSH);
+            assert_eq!(dma_read32(drv.dma_va, REQ_HDR_OFF + 8), 0);
+            assert_eq!(dma_read32(drv.dma_va, DESC_OFF + 8), 16);
+            assert_eq!(dma_read16(drv.dma_va, DESC_OFF + 12), DESC_F_NEXT as u16);
+            assert_eq!(dma_read16(drv.dma_va, DESC_OFF + 14), 1);
+            assert_eq!(dma_read32(drv.dma_va, DESC_OFF + 16 + 8), 1);
+            assert_eq!(dma_read16(drv.dma_va, DESC_OFF + 16 + 12), DESC_F_WRITE as u16);
+            unsafe {
+                core::ptr::write_volatile((drv.dma_va + STATUS_OFF) as *mut u8, VIRTIO_BLK_S_OK);
+            }
+            dma_write16(drv.dma_va, USED_OFF + 2, 1);
+            true
+        });
+        assert_eq!(flushed, Ok(true));
+        d.quiesce();
+        assert!(!d.ready_ok);
+        assert_eq!(mmio[REG_STATUS / 4], 0);
+        assert_eq!(mmio[REG_QUEUE_PFN / 4], 0);
+        assert_eq!(mmio[REG_INTERRUPT_ACK / 4], 0x1);
     }
 }

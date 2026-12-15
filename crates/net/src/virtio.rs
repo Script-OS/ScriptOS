@@ -364,6 +364,25 @@ impl VirtioChannel {
         Ok(())
     }
 
+    /// 优雅下电静默复位：停止 VirtIO-net RX/TX DMA、确认挂起中断并解绑物理队列地址（必须在释放 `NET_DMA_HPA` 前调用）。
+    pub fn quiesce(&mut self) {
+        if self.mmio != 0 {
+            before_mmio_write();
+            mmio_write32(self.mmio, REG_STATUS, 0);
+            let st = mmio_read32(self.mmio, REG_INTERRUPT_STATUS);
+            if st != 0 {
+                mmio_write32(self.mmio, REG_INTERRUPT_ACK, st);
+            }
+            for q in [0u32, 1] {
+                mmio_write32(self.mmio, REG_QUEUE_SEL, q);
+                mmio_write32(self.mmio, REG_QUEUE_PFN, 0);
+            }
+        }
+        self.ready_ok = false;
+        self.pending_tx = None;
+        self.rx_published = [false; QUEUE_CAP];
+    }
+
     /// 单个队列设置（legacy：QueueSel → QueueNumMax 校验 → QueueNum →
     /// **QueueAlign（必须非零**——QEMU virtio_queue_update_rings 以 align
     /// 非零为环就绪条件，未写 align 则 avail/used 恒 NULL、TX pop 读垃圾
@@ -1105,5 +1124,23 @@ mod tests {
         // Timeout marks the outstanding TX descriptor uncertain so DMA ownership cannot alias.
         assert_eq!(ch.send_with_wait(b"timeout", |_drv| false), Err(ChannelError::DeviceError));
         assert_eq!(ch.tx_enqueue(b"blocked"), Err(ChannelError::DeviceError));
+    }
+
+    #[test]
+    fn quiesce_resets_mmio_status_unbinds_rx_tx_queues_and_clears_ready_state() {
+        let (_buf, va) = fake_dma();
+        let mut mmio = fake_mmio();
+        mmio[REG_STATUS / 4] = STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_DRIVER_OK;
+        mmio[REG_QUEUE_PFN / 4] = 0x85600;
+        mmio[REG_INTERRUPT_STATUS / 4] = 0x1;
+        let mut ch = VirtioChannel::new(mmio.as_mut_ptr() as usize, va, 0x8560_0000, fake_clock);
+        ch.ready_ok = true;
+        ch.refill_rx_all();
+        ch.quiesce();
+        assert!(!ch.ready_ok);
+        assert!(ch.rx_published.iter().all(|&p| !p));
+        assert_eq!(mmio[REG_STATUS / 4], 0);
+        assert_eq!(mmio[REG_QUEUE_PFN / 4], 0);
+        assert_eq!(mmio[REG_INTERRUPT_ACK / 4], 0x1);
     }
 }

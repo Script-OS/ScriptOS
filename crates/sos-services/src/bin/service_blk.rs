@@ -135,6 +135,60 @@ fn virtio_transfer(disk: u32, sector: u64, write: bool) -> Result<(), BlkError> 
     res
 }
 
+/// 优雅下电落盘与设备静默：在 VFS 与 Store 全部退出后，对所有已就绪的 VirtIO-blk 盘发送 `FLUSH` 并复位 DMA 环。
+fn virtio_flush_and_quiesce_all() {
+    if !has_virtio_blk() {
+        return;
+    }
+    let mut flushed_cnt = 0usize;
+    let mut quiesced_cnt = 0usize;
+    for disk in [DISK_VIRTIO, DISK_STORE] {
+        let irq = disk_irq(disk);
+        let drv = virtio_drv(disk);
+        if drv.ready_ok {
+            let ok = if irq == 0 {
+                drv.flush().unwrap_or(false)
+            } else {
+                let mut waits = 0usize;
+                let res = drv.flush_with_wait(|d| {
+                    if d.ack_interrupt() != 0 {
+                        let _ = syscall::irq_ack(irq);
+                        return true;
+                    }
+                    if waits >= 4 {
+                        return false;
+                    }
+                    waits += 1;
+                    let (err, _) = syscall::irq_wait(irq, 500_000);
+                    let st = d.ack_interrupt();
+                    if err == Error::Success || st != 0 {
+                        let _ = syscall::irq_ack(irq);
+                    }
+                    true
+                });
+                if drv.ack_interrupt() != 0 {
+                    let _ = syscall::irq_ack(irq);
+                }
+                res.unwrap_or(false)
+            };
+            if ok {
+                flushed_cnt += 1;
+            }
+        }
+        if drv.mmio != 0 {
+            drv.quiesce();
+            quiesced_cnt += 1;
+        }
+    }
+    if quiesced_cnt > 0 {
+        putstr("[service-blk] graceful poweroff: flushed=");
+        putdec(flushed_cnt);
+        putstr(" quiesced=");
+        putdec(quiesced_cnt);
+        putstr("\n");
+    }
+}
+
 #[inline]
 fn ram_blocks() -> usize {
     if has_virtio_blk() {
@@ -279,6 +333,7 @@ fn wait_exit_approval() -> ! {
         let sender = unsafe { core::ptr::read_volatile(&msg.sender as *const u32) };
         let cmd = unsafe { core::ptr::read_volatile(msg.payload.as_ptr()) };
         if sender as usize == PM_PID && cmd == CMD_EXIT_REQUEST {
+            virtio_flush_and_quiesce_all();
             if !quiet() {
                 putstr("[sos-services] service-blk: exit granted by service-pm — kernel exit (pm protocol final step)\n");
             }

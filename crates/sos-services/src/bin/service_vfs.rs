@@ -260,6 +260,13 @@ pub extern "C" fn rust_main() -> ! {
                     reply(CMD_SHUTDOWN, ERR_CAP_DENIED, 0, 0);
                     continue;
                 }
+                let closed = fds_mut().close_all();
+                let unmounted = dyn_mounts_mut().unmount_all_for_shutdown();
+                putstr("[service-vfs] graceful poweroff: closed_fds=");
+                putdec(closed);
+                putstr(" unmounted=");
+                putdec(unmounted);
+                putstr("\n");
                 shutdown_flow();
             }
             other => {
