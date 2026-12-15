@@ -318,6 +318,8 @@ if [ "$MODE" = "test" ]; then
     cp "$ROOT_DIR/target/wasm32v1-none/release/examples/hello.wasm" "$FAT_ROOT/sdk.wasm"
     cp "$REL_DIR/examples/status" "$FAT_ROOT/status.elf"
     cp "$ROOT_DIR/target/wasm32v1-none/release/examples/status.wasm" "$FAT_ROOT/status.wasm"
+    cp "$REL_DIR/examples/space_probe" "$FAT_ROOT/probe.elf"
+    cp "$ROOT_DIR/target/wasm32v1-none/release/examples/space_probe.wasm" "$FAT_ROOT/probe.wasm"
     cat > "$FAT_ROOT/status.sos" <<'SOS'
 export CASES=start
 /mnt/disk/status.elf fail > /tmp/status || export CASES=$CASES-elf-fail
@@ -1722,6 +1724,71 @@ lore oci cat /data/app.ocim /bin/sh
 lore checkout keep
 echo track12-b2-end
 SOS
+    cat > "$FAT_ROOT/e2-qbox-boot1.sos" <<'SOS'
+echo e2-qbox-b1-begin
+free
+free --drop-caches
+free -c
+lore checkout oci-e3
+lore oci cat /data/app.ocim /bin/merged-tool | wc -l
+lore oci cat /data/app.ocim /bin/merged-tool | wc -l
+free -c
+shell -c 'free --drop-caches || echo subshell-drop-denied'
+ws grow 0 2
+free --drop-caches
+lore oci cat /data/app.ocim /bin/merged-tool | wc -l
+free -c
+ws shrink 0 2
+lore oci cat /data/app.ocim /bin/merged-tool | wc -l
+free --drop-caches
+free -c
+lore checkout keep
+pkg install -q /mnt/disk/pie_demo.elf community/q-pie 1.0 - - fs_read
+pkg install --quarantine /mnt/disk/probe.wasm community/q-probe 1.0 - - fs_read,fs_write
+pkg install -q /mnt/disk/status.elf community/q-unverified 1.0 - - -
+pkg list
+echo "community/q-pie 1.0" > /tmp/q-try.graph
+pkg apply /tmp/q-try.graph || echo qbox-apply-blocked
+ws blueprint stage --graph /tmp/q-try.graph || echo qbox-bp-blocked
+pkg verify community/q-pie@1.0 ws-escape || echo qbox-ws-escape-caught
+pkg verify community/q-pie@1.0 chan-spoof || echo qbox-chan-spoof-caught
+pkg verify community/q-pie@1.0 guard-fault || echo qbox-fault-caught
+pkg verify --timeout-ms 300 community/q-pie@1.0 spin || echo qbox-timeout-caught
+pkg verify community/q-probe@1.0 /safe/secret.txt || echo qbox-wasm-safe-caught
+pkg verify community/q-probe@1.0 /bin/echo || echo qbox-wasm-bin-caught
+pkg verify community/q-unverified@1.0 fail || echo qbox-nonzero-caught
+pkg apply /tmp/q-try.graph || echo qbox-still-blocked
+pkg verify community/q-pie@1.0 clean-ok
+pkg verify community/q-probe@1.0 /tmp/community/q-probe/qbox-isolated.txt sandbox-only
+test -f /tmp/community/q-probe/qbox-isolated.txt && echo qbox-ramdisk-leaked || echo qbox-ramdisk-isolated
+pkg list
+pkg export /tmp/pre-qbox.graph
+echo "community/q-probe 1.0 @2" >> /tmp/q-try.graph
+pkg apply /tmp/q-try.graph
+/pkg/community/q-pie host-verified
+pkg apply /tmp/pre-qbox.graph
+rm /tmp/q-try.graph
+rm /tmp/pre-qbox.graph
+free
+echo e2-qbox-b1-end
+SOS
+    cat > "$FAT_ROOT/e2-qbox-boot2.sos" <<'SOS'
+echo e2-qbox-b2-begin
+pkg list
+echo "community/q-unverified 1.0" > /tmp/q-rb-bad.graph
+pkg apply /tmp/q-rb-bad.graph || echo qbox-rb-quarantine-still-blocked
+echo "community/q-pie 1.0" > /tmp/q-rb-ok.graph
+pkg apply /tmp/q-rb-ok.graph
+/pkg/community/q-pie reboot-verified
+pkg apply /mnt/disk/multi-realm.graph
+pkg uninstall community/q-pie@1.0
+pkg uninstall community/q-probe@1.0
+pkg uninstall community/q-unverified@1.0
+rm /tmp/q-rb-bad.graph
+rm /tmp/q-rb-ok.graph
+free -c
+echo e2-qbox-b2-end
+SOS
     awk 'BEGIN { for (i = 1; i <= 30; i++) printf "line %02d payload\n", i }' > "$FAT_ROOT/long30.txt"
 fi
 MEDIA_DIR=target
@@ -2499,6 +2566,7 @@ inject_regression() {
     send_cmd "/mnt/disk/t8-ws1.sos" 0.2 "[ws1] /tmp "
     send_cmd "ws switch 0" 0.2 "[ws0] / "
     send_cmd "/mnt/disk/track12-boot1.sos" 0.5 "[ws0] / "
+    send_cmd "/mnt/disk/e2-qbox-boot1.sos" 0.8 "[ws0] / "
     send_cmd "shell" 0.1 "[ws0] / "
     send_cmd "echo interactive-subshell-ok" 0.1 "[ws0] / "
     send_cmd "exit" 0.1 "[ws0] / "
@@ -2531,6 +2599,7 @@ inject_recovery() {
     send_cmd "/mnt/disk/env-net-reboot.sos" 0.2 "[ws0] / "
     send_cmd "/mnt/disk/vfs-decouple.sos" 0.3 "[ws0] / "
     send_cmd "/mnt/disk/track12-boot2.sos" 0.4 "[ws0] / "
+    send_cmd "/mnt/disk/e2-qbox-boot2.sos" 0.4 "[ws0] / "
     send_cmd "lsdev" 0.1 "[ws0] / "
     send_cmd "sleep 30 &" 0.1 "[ws0] / "
     send_cmd "shutdown" 0.1
@@ -4373,6 +4442,40 @@ for pat, desc in [
 ]:
     require(pat, desc, st12_b1, "Track12-Boot1")
 print("[Track1 & Track2 Boot1] WASI 40KiB FD streaming, dynamic mount/umount, online Lore CAS ELF/WASM packages & E3 oci-erofs->Lore CAS verified OK")
+
+se2q_b1 = section_plain("e2-qbox-b1-begin", "e2-qbox-b1-end", "E2-QBox-Boot1")
+for pat, desc in [
+    (r"^free: dropped \d+ discardable cache pages$", "顶层会话 free --drop-caches 清理可丢弃缓存页"),
+    (r"^tier   \(4K\)\s+1024 KiB\s+[1-9]\d* KiB\s+\d+ KiB\s+[1-9]\d*/256 slots \(pin=\d+p hit=[1-9]\d* miss=[1-9]\d* evict=\d+ reclaim=\d+f drop=\d+\)$", "E2 CAS/OCI 不可变 4KiB 可丢弃页缓存命中与统计闭环"),
+    (r"^tier   \(4K\)\s+1024 KiB\s+0 KiB\s+1024 KiB\s+0/256 slots \(pin=\d+p hit=[1-9]\d* miss=[1-9]\d* evict=[1-9]\d* reclaim=[1-9]\d*f drop=\d+\)$", "ws shrink 触发顶部扩展帧纯可丢弃页自动驱逐与整帧回收"),
+    (r"^free: drop-caches -> CapDenied\nsubshell-drop-denied$", "嵌套子会话调用 free --drop-caches 被零信任拦截"),
+    (r"^ws: shrunk id 0, size 32 MiB$", "ws shrink 0 2 自动无损驱逐顶部扩展帧内的可丢弃缓存页"),
+    (r"^pkg install community/q-pie@1\.0 -> ok \(slot 18 \[dyn,quarantine\]\)$", "pkg install -q 写入 [dyn,quarantine] 隔离态 ELF 包"),
+    (r"^pkg install community/q-probe@1\.0 -> ok \(slot 19 \[dyn,quarantine\]\)$", "pkg install --quarantine 写入 [dyn,quarantine] 隔离态 WASM 包"),
+    (r"^pkg install community/q-unverified@1\.0 -> ok \(slot 20 \[dyn,quarantine\]\)$", "pkg install -q 写入未验证对照包 slot 20"),
+    (r"^pkg: registration or access denied\nqbox-apply-blocked$", "未通过检疫沙盒试跑前硬阻断 pkg apply 激活"),
+    (r"^qbox-bp-blocked$", "未通过检疫沙盒试跑前硬阻断 ws blueprint stage 暂存"),
+    (r"^pkg verify community/q-pie@1\.0 -> REJECT\(cap_denied\) \(ws=qbox-\d+ destroyed=1 carrier=elf exit=0 sys=\d+ ipc=\d+ pf=\d+ cap=[1-9]\d*/[1-9]\d* time=\d+ms\)\nqbox-ws-escape-caught$", "HS 逃逸围栏精准捕获绕过 PM 的直接 WS_OP_LIST 超权枚举"),
+    (r"^pkg verify community/q-pie@1\.0 -> REJECT\(cap_denied\) \(ws=qbox-\d+ destroyed=1 carrier=elf exit=0 sys=\d+ ipc=\d+ pf=\d+ cap=[1-9]\d*/[1-9]\d* time=\d+ms\)\nqbox-chan-spoof-caught$", "128-bit BLAKE3 通道 MAC 精准捕获伪造 QBRP(PASS) 注入攻击"),
+    (r"^pkg verify community/q-pie@1\.0 -> REJECT\(fault\) \(ws=qbox-\d+ destroyed=1 carrier=elf ", "检疫沙盒捕获硬件 Guard Page 违例故障并安全销毁沙盒"),
+    (r"^pkg verify community/q-pie@1\.0 -> REJECT\(timeout\) \(ws=qbox-\d+ destroyed=1 carrier=elf exit=137 ", "检疫沙盒看门狗在 300ms 期限精准强杀死循环候选进程并回收 64MiB HPA"),
+    (r"^pkg verify community/q-probe@1\.0 -> REJECT\(cap_denied\) \(ws=qbox-\d+ destroyed=1 carrier=wasm .* cap=[1-9]\d*/[1-9]\d* time=\d+ms\)\nqbox-wasm-safe-caught$", "检疫沙盒阻断并审计 WASM 候选包越权读取 /safe"),
+    (r"^pkg verify community/q-probe@1\.0 -> REJECT\(cap_denied\) \(ws=qbox-\d+ destroyed=1 carrier=wasm .* cap=[1-9]\d*/[1-9]\d* time=\d+ms\)\nqbox-wasm-bin-caught$", "检疫沙盒 7 根围栏阻断并审计 WASM 候选包访问 /bin"),
+    (r"^pkg verify community/q-unverified@1\.0 -> REJECT\(exit_nonzero\) \(ws=qbox-\d+ destroyed=1 carrier=elf exit=37 ", "检疫沙盒拦截非零退出码候选包"),
+    (r"^qbox-still-blocked$", "7 次对抗试跑失败后候选包仍保持隔离不可激活态"),
+    (r"^pkg verify community/q-pie@1\.0 -> PASS \(ws=qbox-\d+ destroyed=1 carrier=elf exit=0 sys=\d+ ipc=\d+ pf=\d+ cap=0/0 time=\d+ms\) \[promoted -> verified\]$", "零违例 ELF 候选包通过沙盒试跑并原子晋升为 [dyn,verified]"),
+    (r"^pkg verify community/q-probe@1\.0 -> PASS \(ws=qbox-\d+ destroyed=1 carrier=wasm exit=0 sys=[1-9]\d* ipc=[1-9]\d* pf=\d+ cap=[1-9]\d*/0 time=\d+ms\) \[promoted -> verified\]$", "零违例 WASM 候选包在一次性 RAMDISK 内通过试跑并原子晋升为 [dyn,verified]"),
+    (r"^qbox-ramdisk-isolated$", "检疫沙盒一次性 RAMDISK 写入对宿主工作区 VFS 零污染"),
+    (r"^community/q-pie 1\.0 elf available \[dyn,verified\]$", "pkg list 显示晋升后的 [dyn,verified] ELF 包"),
+    (r"^community/q-probe 1\.0 wasm available \[dyn,verified\]$", "pkg list 显示晋升后的 [dyn,verified] WASM 包"),
+    (r"^community/q-unverified 1\.0 elf available \[dyn,quarantine\]$", "未通过检疫的对照包保持 [dyn,quarantine]"),
+    (r"^pie-elf: relocated ok base=0x4[0-9a-f]{7} arg=host-verified$", "晋升为 [dyn,verified] 后在宿主工作区成功激活并运行"),
+]:
+    require(pat, desc, se2q_b1, "E2-QBox-Boot1")
+e2q_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", se2q_b1, re.M)
+if len(e2q_free_b) != 6 or e2q_free_b[0] != e2q_free_b[-1] or int(e2q_free_b[3][1]) != int(e2q_free_b[0][1]) + 2:
+    sys.exit(f"E2 & E3-S4 验收失败: 9 次 64MiB 检疫沙盒创建销毁及分级缓存伸缩前后 2MiB 块池不一致: {e2q_free_b}\n{se2q_b1}")
+print("[Phase3 E2 & E3-S4 Boot1] Tiered discardable 4KiB cache (hit/drop/ws-shrink refetch) & 9-trial native quarantine sandbox verified OK")
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
 assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关机"
@@ -4637,6 +4740,25 @@ for pat, desc in [
     if not re.search(pat, t12_b2, re.M):
         sys.exit(f"Track1&2 冷重启验收失败 [{desc}]: 未匹配 {pat!r}\n--- track12-b2 ---\n{t12_b2}")
 print("[Track1 & Track2 Boot2] Cold-reboot persistence of online Lore CAS packages, safe uninstall & E3 OCI-EROFS CAS clusters verified OK")
+
+m_e2q_b2 = re.search(r"^e2-qbox-b2-begin\n(.*?)^e2-qbox-b2-end\n", log, re.M | re.S)
+if not m_e2q_b2:
+    sys.exit("Phase3 E2&E3-S4 冷重启验收失败: reboot.log 缺少 e2-qbox-b2-begin..e2-qbox-b2-end 区间")
+e2q_b2 = m_e2q_b2.group(1)
+for pat, desc in [
+    (r"^community/q-pie 1\.0 elf available \[dyn,verified\]$", "冷重启后 [dyn,verified] ELF 准入状态持久化保留"),
+    (r"^community/q-probe 1\.0 wasm available \[dyn,verified\]$", "冷重启后 [dyn,verified] WASM 准入状态持久化保留"),
+    (r"^community/q-unverified 1\.0 elf available \[dyn,quarantine\]$", "冷重启后 [dyn,quarantine] 隔离状态持久化保留"),
+    (r"^pkg: registration or access denied\nqbox-rb-quarantine-still-blocked$", "冷重启后未验证 [dyn,quarantine] 包仍被硬阻断激活"),
+    (r"^pie-elf: relocated ok base=0x4[0-9a-f]{7} arg=reboot-verified$", "冷重启后已验证 [dyn,verified] 包可直接激活执行"),
+    (r"^pkg uninstall community/q-pie@1\.0 -> ok \(slot 18 freed\)$", "在线卸载已验证包释放 slot 18"),
+    (r"^pkg uninstall community/q-probe@1\.0 -> ok \(slot 19 freed\)$", "在线卸载已验证包释放 slot 19"),
+    (r"^pkg uninstall community/q-unverified@1\.0 -> ok \(slot 20 freed\)$", "在线卸载检疫隔离包释放 slot 20"),
+    (r"^tier   \(4K\)\s+1024 KiB\s+\d+ KiB\s+\d+ KiB\s+\d+/256 slots \(pin=\d+p hit=\d+ miss=\d+ evict=\d+ reclaim=\d+f drop=\d+\)$", "冷重启后 free -c 分级内存统计完整可用"),
+]:
+    if not re.search(pat, e2q_b2, re.M):
+        sys.exit(f"Phase3 E2&E3-S4 冷重启验收失败 [{desc}]: 未匹配 {pat!r}\n--- e2-qbox-b2 ---\n{e2q_b2}")
+print("[Phase3 E2 & E3-S4 Boot2] Cold-reboot persistence of [dyn,verified]/[dyn,quarantine] admission flags & tiered cache telemetry verified OK")
 PYR2REBOOT
 python3 - "$FIRST_LOG" "$LOG" <<'PY'
 from pathlib import Path

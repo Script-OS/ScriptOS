@@ -30,6 +30,7 @@ pub mod cordis;
 pub mod elf;
 pub mod endpoint;
 pub mod grant;
+pub mod mm_tier;
 pub mod package_image;
 #[cfg(test)]
 #[path = "bin/vfs/spaces.rs"]
@@ -114,6 +115,10 @@ pub mod pm_protocol {
     pub const BLUEPRINT_OP_CLEAR: u8 = 2;
     /// `service-assembler` -> `service-pm` 镜像同步 `ActionMutation`（`ADR-T3` × `F5`：供 `service-ipc-reg` 监督重拉后确定性回放）。
     pub const CMD_MIRROR_ACTION: u8 = 0x21;
+    /// `service-assembler` -> `service-pm`：在独立硬件隔离的原生检疫沙盒 Workspace 中试跑待准入候选包并返回 S3 行为审计报告（`E3-S4`）。
+    pub const CMD_QUARANTINE_TRIAL: u8 = 0x22;
+    /// 顶层 `/bin/free --drop-caches` 或顶层 Shell -> `service-pm`：零信任鉴权后通知 `service-mm` 清空全工作区可丢弃缓存页（`E2`）。
+    pub const CMD_DROP_CACHES: u8 = 0x23;
     /// PM -> 受监督服务（`3..=8`）内部硬件护栏页故障触发指令（仅接受 `sender == PM_PID`）。
     pub const CMD_INJECT_FAULT: u8 = 0xFE;
 
@@ -641,6 +646,15 @@ pub mod mm_protocol {
     /// ADR-T4：将 `PM_PID` 代为分配的 2MiB 工作块绑定或解绑至实际租约持有进程（仅限 `PM_PID`）。
     /// 请求：`[0]=13, [4..8]=tenant_pid u32 LE (0=解绑), [8..16]=block_gpa u64 LE, [16..24]=tenant_va u64 LE`。
     pub const CMD_LEASE_BIND: u8 = 13;
+    /// Phase 3 `E2` 分级可丢弃 4KiB 缓存页目录与按需回收操作：
+    /// `payload[1] = CACHE_OP_STATS(0) | CACHE_OP_PUT(1) | CACHE_OP_GET(2) | CACHE_OP_DROP(3)`。
+    pub const CMD_MM_CACHE: u8 = 14;
+    pub const CACHE_OP_STATS: u8 = 0;
+    pub const CACHE_OP_PUT: u8 = 1;
+    pub const CACHE_OP_GET: u8 = 2;
+    pub const CACHE_OP_DROP: u8 = 3;
+    pub const CACHE_DROP_SELF: u8 = 0;
+    pub const CACHE_DROP_ALL: u8 = 1;
     /// ADR-T4：`CMD_MAP` `expected_owner`（`payload[28..32]`）受控内部已验权代理哨兵，
     /// **仅允许** `ST_PID` 在响应已于边缘验权的 `VFS_PID` / `ASM_PID` 内部转发请求时使用（外部进程恒返 `CapDenied`）。
     pub const MM_MAP_OWNER_VERIFIED_PROXY: u32 = 0xFFFF_FFFF;
@@ -716,6 +730,69 @@ pub mod mm_protocol {
             reserved_pages: u16::from_le_bytes([payload[2], payload[3]]),
             committed_pages: u16::from_le_bytes([payload[28], payload[29]]),
             capacity_pages: u16::from_le_bytes([payload[30], payload[31]]),
+        })
+    }
+
+    /// Phase 3 `E2` 分级物理页池（Pinned vs. Discardable）与无损驱逐遥测快照（32B 紧凑线编码）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct TieredCacheStats {
+        pub discardable_pages: u16,
+        pub pinned_pages: u16,
+        pub cache_slots_used: u16,
+        pub cache_slots_cap: u16,
+        pub active_frames: u16,
+        pub cache_hits: u32,
+        pub cache_misses: u32,
+        pub evicted_pages: u32,
+        pub reclaimed_frames: u32,
+        pub dropped_pages: u32,
+    }
+
+    pub fn encode_tier_stats_reply(
+        payload: &mut [u8; 32],
+        status: shared::Error,
+        stats: Option<&TieredCacheStats>,
+    ) {
+        *payload = [0u8; 32];
+        payload[0] = CMD_MM_CACHE;
+        payload[1] = status as u8;
+        if let Some(s) = stats {
+            payload[2..4].copy_from_slice(&s.discardable_pages.to_le_bytes());
+            payload[4..6].copy_from_slice(&s.pinned_pages.to_le_bytes());
+            payload[6..8].copy_from_slice(&s.cache_slots_used.to_le_bytes());
+            payload[8..10].copy_from_slice(&s.cache_slots_cap.to_le_bytes());
+            payload[10..12].copy_from_slice(&s.active_frames.to_le_bytes());
+            payload[12..16].copy_from_slice(&s.cache_hits.to_le_bytes());
+            payload[16..20].copy_from_slice(&s.cache_misses.to_le_bytes());
+            payload[20..24].copy_from_slice(&s.evicted_pages.to_le_bytes());
+            payload[24..28].copy_from_slice(&s.reclaimed_frames.to_le_bytes());
+            payload[28..32].copy_from_slice(&s.dropped_pages.to_le_bytes());
+        }
+    }
+
+    pub fn decode_tier_stats_reply(payload: &[u8; 32]) -> Result<TieredCacheStats, shared::Error> {
+        if payload[0] != CMD_MM_CACHE {
+            return Err(shared::Error::InvalidArg);
+        }
+        let code = payload[1] as usize;
+        if code > shared::Error::BrokenPipe as usize {
+            return Err(shared::Error::InvalidArg);
+        }
+        let status = shared::error_from_code(code);
+        if status != shared::Error::Success {
+            return Err(status);
+        }
+        Ok(TieredCacheStats {
+            discardable_pages: u16::from_le_bytes([payload[2], payload[3]]),
+            pinned_pages: u16::from_le_bytes([payload[4], payload[5]]),
+            cache_slots_used: u16::from_le_bytes([payload[6], payload[7]]),
+            cache_slots_cap: u16::from_le_bytes([payload[8], payload[9]]),
+            active_frames: u16::from_le_bytes([payload[10], payload[11]]),
+            cache_hits: u32::from_le_bytes([payload[12], payload[13], payload[14], payload[15]]),
+            cache_misses: u32::from_le_bytes([payload[16], payload[17], payload[18], payload[19]]),
+            evicted_pages: u32::from_le_bytes([payload[20], payload[21], payload[22], payload[23]]),
+            reclaimed_frames: u32::from_le_bytes([payload[24], payload[25], payload[26], payload[27]]),
+            dropped_pages: u32::from_le_bytes([payload[28], payload[29], payload[30], payload[31]]),
         })
     }
 
@@ -1148,6 +1225,8 @@ pub mod store_protocol {
     pub const CMD_DYN_PKG_REMOVE: u8 = 41;
     /// 纯 32B 内联 IPC 查询在线动态包表（零 2 MiB 块映射，供 `PM_PID | IP_PID | VFS_PID | ASM_PID` 调用；`payload[1]=0xFF` 查活跃位图，否则查 `(slot_offset, part)` 24B 切片）。
     pub const CMD_DYN_PKG_QUERY: u8 = 42;
+    /// 原子晋升或修改动态包准入标志位并持久化（仅限 `ASM_PID`；`payload[1]=slot_offset`, `payload[2]=flags`）。
+    pub const CMD_DYN_PKG_SET_FLAGS: u8 = 43;
 
     /// `CMD_GC_COMPACT` 紧凑 24B 统计载荷（打包于 32B IPC 消息 `[8..32]`）。
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1376,6 +1455,8 @@ pub mod asm_protocol {
     pub const CMD_PKG_INSTALL: u8 = 0xB4;
     /// Shell → ASM：卸载未处于活动装配态的在线 `Lore CAS` 动态包（`DATA_OFF` = `[source/]name[@version]`）。
     pub const CMD_PKG_UNINSTALL: u8 = 0xB5;
+    /// Shell → ASM（E3-S4）：在一次性硬件隔离检疫沙盒 Workspace 中试跑动态包，生成 S3 行为审计报告并在零违例通过时原子晋升为 `[dyn,verified]`。
+    pub const CMD_PKG_VERIFY: u8 = 0xB6;
     /// 包描述符魔数。
     pub const PKG_MAGIC: u32 = 0xF1A0_5001;
     /// 代码内容对象魔数（内容 revision 指向的 store 对象首 4 字节）。
@@ -1412,6 +1493,119 @@ pub mod asm_protocol {
     pub const KEY_CLI: u32 = 0x2069_6C63; // "cli "
     pub const KEY_BADK: u32 = 0x7064_6162; // "badp"（L-Raise 失败包条目）
     pub const KEY_MISS: u32 = 0x7373_696D; // "miss"
+
+    /// `QuarantineReport` 线格式魔数与固定长度（32B）。
+    pub const QBOX_REPORT_MAGIC: [u8; 4] = *b"QBRP";
+    pub const QBOX_REPORT_WIRE_LEN: usize = 32;
+
+    /// 原生检疫沙盒裁决码。
+    pub const QBOX_VERDICT_PASS: u8 = 0;
+    pub const QBOX_VERDICT_EXIT_NONZERO: u8 = 1;
+    pub const QBOX_VERDICT_FAULT: u8 = 2;
+    pub const QBOX_VERDICT_TIMEOUT: u8 = 3;
+    pub const QBOX_VERDICT_CAP_DENIED: u8 = 4;
+    pub const QBOX_VERDICT_LOAD_ERR: u8 = 5;
+
+    /// E3-S4 原生检疫沙盒试跑审计与法医遥测报告（32B 小端编码）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct QuarantineReport {
+        pub verdict: u8,
+        pub carrier: u8,
+        pub sandbox_ws: u8,
+        /// bit 0 = `WS_OP_DESTROY` 已确认回收 64 MiB HPA；bit 1 = 已由 `[dyn,quarantine]` 原子晋升为 `[dyn,verified]`。
+        pub status_bits: u8,
+        pub exit_code: u32,
+        pub cap_checks: u16,
+        pub cap_denials: u16,
+        pub page_faults: u16,
+        pub fault_cause: u16,
+        pub syscalls: u32,
+        pub ipc_sent: u32,
+        pub elapsed_ms: u32,
+    }
+
+    impl QuarantineReport {
+        pub const FLAG_DESTROYED: u8 = 1 << 0;
+        pub const FLAG_PROMOTED: u8 = 1 << 1;
+
+        #[inline]
+        pub const fn is_pass(&self) -> bool {
+            self.verdict == QBOX_VERDICT_PASS
+        }
+
+        #[inline]
+        pub const fn destroyed(&self) -> bool {
+            (self.status_bits & Self::FLAG_DESTROYED) != 0
+        }
+
+        #[inline]
+        pub const fn promoted(&self) -> bool {
+            (self.status_bits & Self::FLAG_PROMOTED) != 0
+        }
+
+        pub const fn verdict_str(&self) -> &'static str {
+            match self.verdict {
+                QBOX_VERDICT_PASS => "PASS",
+                QBOX_VERDICT_EXIT_NONZERO => "exit_nonzero",
+                QBOX_VERDICT_FAULT => "fault",
+                QBOX_VERDICT_TIMEOUT => "timeout",
+                QBOX_VERDICT_CAP_DENIED => "cap_denied",
+                _ => "load_error",
+            }
+        }
+
+        pub fn encode(&self) -> [u8; QBOX_REPORT_WIRE_LEN] {
+            let mut out = [0u8; QBOX_REPORT_WIRE_LEN];
+            out[0..4].copy_from_slice(&QBOX_REPORT_MAGIC);
+            out[4] = self.verdict;
+            out[5] = self.carrier;
+            out[6] = self.sandbox_ws;
+            out[7] = self.status_bits;
+            out[8..12].copy_from_slice(&self.exit_code.to_le_bytes());
+            out[12..14].copy_from_slice(&self.cap_checks.to_le_bytes());
+            out[14..16].copy_from_slice(&self.cap_denials.to_le_bytes());
+            out[16..18].copy_from_slice(&self.page_faults.to_le_bytes());
+            out[18..20].copy_from_slice(&self.fault_cause.to_le_bytes());
+            out[20..24].copy_from_slice(&self.syscalls.to_le_bytes());
+            out[24..28].copy_from_slice(&self.ipc_sent.to_le_bytes());
+            out[28..32].copy_from_slice(&self.elapsed_ms.to_le_bytes());
+            out
+        }
+
+        pub fn decode(raw: &[u8]) -> Option<Self> {
+            if raw.len() < QBOX_REPORT_WIRE_LEN || raw[0..4] != QBOX_REPORT_MAGIC {
+                return None;
+            }
+            Some(Self {
+                verdict: raw[4],
+                carrier: raw[5],
+                sandbox_ws: raw[6],
+                status_bits: raw[7],
+                exit_code: u32::from_le_bytes(raw[8..12].try_into().ok()?),
+                cap_checks: u16::from_le_bytes(raw[12..14].try_into().ok()?),
+                cap_denials: u16::from_le_bytes(raw[14..16].try_into().ok()?),
+                page_faults: u16::from_le_bytes(raw[16..18].try_into().ok()?),
+                fault_cause: u16::from_le_bytes(raw[18..20].try_into().ok()?),
+                syscalls: u32::from_le_bytes(raw[20..24].try_into().ok()?),
+                ipc_sent: u32::from_le_bytes(raw[24..28].try_into().ok()?),
+                elapsed_ms: u32::from_le_bytes(raw[28..32].try_into().ok()?),
+            })
+        }
+    }
+
+    /// 计算检疫沙盒通道帧的 64-bit 域分离 BLAKE3 MAC，防止沙盒内非特权候选进程直接调用
+    /// `WS_OP_CHAN_SEND` 伪造 `QBOX_LAUNCH` / `QBOX_RES` 报告。
+    pub fn compute_qbox_mac(trial_key: &[u8; 16], tag: &[u8], payload: &[u8]) -> [u8; 8] {
+        let mut h = blake3::Hasher::new();
+        h.update(b"SOS-QBOX-CHAN-MAC-V1\0");
+        h.update(trial_key);
+        h.update(tag);
+        h.update(payload);
+        let full = h.finalize();
+        let mut out = [0u8; 8];
+        out.copy_from_slice(&full.as_bytes()[..8]);
+        out
+    }
 }
 
 /// service-exec WASM 双轨执行器协议常量。

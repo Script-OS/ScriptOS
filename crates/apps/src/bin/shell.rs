@@ -40,7 +40,8 @@ use apps::line_edit::{self, decode, Esc, Key, HIST_CAP};
 use shared::{Error, Message, WS_OP_FG_EPOCH, WS_OP_SELF};
 #[cfg(target_arch = "riscv64")]
 use sos_services::asm_protocol::{
-    CMD_PKG_APPLY, CMD_PKG_EXPORT, CMD_PKG_INSTALL, CMD_PKG_LIST, CMD_PKG_UNINSTALL, MAX_KEYS,
+    QuarantineReport, CMD_PKG_APPLY, CMD_PKG_EXPORT, CMD_PKG_INSTALL, CMD_PKG_LIST,
+    CMD_PKG_UNINSTALL, CMD_PKG_VERIFY, MAX_KEYS, QBOX_REPORT_WIRE_LEN,
 };
 #[cfg(target_arch = "riscv64")]
 use sos_services::bin_protocol::{sealed_bin_app, CMD_EXEC};
@@ -2492,11 +2493,17 @@ fn parse_pkg_tenants_attr(spec: &str) -> Option<u32> {
 #[cfg(target_arch = "riscv64")]
 #[inline(never)]
 fn pkg_install_cmd(operands: &[u8]) -> u32 {
-    let (bin_tok, r1) = split_cmd(operands);
+    let (first_tok, r0) = split_cmd(operands);
+    let (quarantine, bin_tok, r1) = if matches!(first_tok, b"-q" | b"--quarantine") {
+        let (b, next) = split_cmd(r0);
+        (true, b, next)
+    } else {
+        (false, first_tok, r0)
+    };
     let (spec_tok, r2) = split_cmd(r1);
     let (ver_tok, r3) = split_cmd(r2);
     if bin_tok.is_empty() || spec_tok.is_empty() || ver_tok.is_empty() {
-        put_bytes(b"pkg: usage: pkg install <bin-path> <[source/]name> <version> [provides|-] [deps|-] [caps|-]\n");
+        put_bytes(b"pkg: usage: pkg install [-q|--quarantine] <bin-path> <[source/]name> <version> [provides|-] [deps|-] [caps|-]\n");
         return 2;
     }
     let (prov_tok, r4) = split_cmd(r3);
@@ -2564,6 +2571,9 @@ fn pkg_install_cmd(operands: &[u8]) -> u32 {
         put_bytes(b"pkg: invalid package specification\n");
         return 1;
     };
+    if quarantine {
+        hdr.flags = sos_services::package_image::DYN_PKG_FLAG_QUARANTINED;
+    }
     hdr.path_len = path_n as u16;
     let mut hdr_wire = [0u8; DYN_PKG_INSTALL_HDR_LEN];
     hdr.encode(&mut hdr_wire);
@@ -2610,8 +2620,161 @@ fn pkg_install_cmd(operands: &[u8]) -> u32 {
     put_bytes(ver_tok);
     put_bytes(b" -> ok (slot ");
     putdec(slot);
-    put_bytes(b" [dyn])\n");
+    put_bytes(if quarantine {
+        b" [dyn,quarantine])\n"
+    } else {
+        b" [dyn])\n"
+    });
     0
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn pkg_verify_cmd(operands: &[u8]) -> u32 {
+    let (first_tok, mut rest) = split_cmd(operands);
+    if first_tok.is_empty() {
+        put_bytes(b"pkg: usage: pkg verify [--timeout-ms <ms>] <[source/]name[@version]> [args...]\n");
+        return 2;
+    }
+    let mut timeout_ms: u32 = 1500;
+    let spec_tok = if matches!(first_tok, b"-t" | b"--timeout-ms") {
+        let (ms_tok, after_ms) = split_cmd(rest);
+        let Some(ms) = core::str::from_utf8(ms_tok)
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|&v| (100..=15_000).contains(&v))
+        else {
+            put_bytes(b"pkg: invalid --timeout-ms (expected 100..15000)\n");
+            return 2;
+        };
+        timeout_ms = ms;
+        let (sp, after_sp) = split_cmd(after_ms);
+        rest = after_sp;
+        sp
+    } else {
+        first_tok
+    };
+    if spec_tok.is_empty() || spec_tok.len() > 96 {
+        put_bytes(b"pkg: usage: pkg verify [--timeout-ms <ms>] <[source/]name[@version]> [args...]\n");
+        return 2;
+    }
+
+    let mut args_wire = [0u8; 256];
+    let mut args_len = 0usize;
+    let mut arg_count = 0u8;
+    while !rest.is_empty() {
+        let (tok, next) = split_cmd(rest);
+        rest = next;
+        if tok.is_empty() {
+            break;
+        }
+        if arg_count >= 8 || args_len + tok.len() + 1 > args_wire.len() || tok.contains(&0) {
+            put_bytes(b"pkg: trial arguments exceed 8 args / 256B limit\n");
+            return 2;
+        }
+        args_wire[args_len..args_len + tok.len()].copy_from_slice(tok);
+        args_wire[args_len + tok.len()] = 0;
+        args_len += tok.len() + 1;
+        arg_count += 1;
+    }
+
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            spec_tok.as_ptr(),
+            (SELF_BASE + DATA_OFF) as *mut u8,
+            spec_tok.len(),
+        );
+        if args_len > 0 {
+            core::ptr::copy_nonoverlapping(
+                args_wire.as_ptr(),
+                (SELF_BASE + DATA_OFF + spec_tok.len()) as *mut u8,
+                args_len,
+            );
+        }
+    }
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_PKG_VERIFY;
+    msg.payload[4..12].copy_from_slice(&(client::w_hpa() as u64).to_le_bytes());
+    msg.payload[12..16].copy_from_slice(&(spec_tok.len() as u32).to_le_bytes());
+    msg.payload[16..20].copy_from_slice(&(args_len as u32).to_le_bytes());
+    msg.payload[20..24].copy_from_slice(&timeout_ms.to_le_bytes());
+    msg.payload[24] = arg_count;
+    let send = syscall::ipc_send(ASM_PID, msg);
+    let status = if send == Error::Success {
+        let reply = client::wait_reply(ASM_PID, CMD_PKG_VERIFY);
+        client::vu32(&reply, 4)
+    } else {
+        send as u32
+    };
+    if status != 0 {
+        put_bytes(b"pkg: verify failed (");
+        put_bytes(match shared::error_from_code(status as usize) {
+            Error::NotFound => b"dynamic package not found",
+            Error::CapDenied => b"permission denied or static package",
+            Error::NoSpace | Error::NoFreeSlot => b"no free quarantine workspace or HPA",
+            Error::InvalidArg => b"ambiguous version or invalid spec",
+            _ => b"quarantine trial I/O failed",
+        });
+        put_bytes(b")\n");
+        return 1;
+    }
+
+    let mut rep_raw = [0u8; QBOX_REPORT_WIRE_LEN];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            (SELF_BASE + DATA_OFF) as *const u8,
+            rep_raw.as_mut_ptr(),
+            QBOX_REPORT_WIRE_LEN,
+        );
+    }
+    let Some(report) = QuarantineReport::decode(&rep_raw) else {
+        put_bytes(b"pkg: verify failed (malformed quarantine report)\n");
+        return 1;
+    };
+    put_bytes(b"pkg verify ");
+    put_bytes(spec_tok);
+    if report.is_pass() {
+        put_bytes(b" -> PASS (");
+    } else {
+        put_bytes(b" -> REJECT(");
+        put_bytes(report.verdict_str().as_bytes());
+        put_bytes(b") (");
+    }
+    put_bytes(b"ws=qbox-");
+    putdec(report.sandbox_ws as usize);
+    put_bytes(b" destroyed=");
+    putdec(usize::from(report.destroyed()));
+    put_bytes(b" carrier=");
+    put_bytes(match report.carrier {
+        1 => b"elf",
+        2 => b"wasm",
+        _ => b"?",
+    });
+    put_bytes(b" exit=");
+    putdec(report.exit_code as usize);
+    put_bytes(b" sys=");
+    putdec(report.syscalls as usize);
+    put_bytes(b" ipc=");
+    putdec(report.ipc_sent as usize);
+    put_bytes(b" pf=");
+    putdec(report.page_faults as usize);
+    put_bytes(b" cap=");
+    putdec(report.cap_checks as usize);
+    put_bytes(b"/");
+    putdec(report.cap_denials as usize);
+    put_bytes(b" time=");
+    putdec(report.elapsed_ms as usize);
+    put_bytes(b"ms)");
+    if report.promoted() {
+        put_bytes(b" [promoted -> verified]");
+    }
+    put_bytes(b"\n");
+    if report.is_pass() && report.destroyed() {
+        0
+    } else {
+        1
+    }
 }
 
 #[cfg(target_arch = "riscv64")]
@@ -2849,6 +3012,9 @@ fn pkg_cmd(arg: &[u8], capture: bool) -> u32 {
     }
     if op == b"install" {
         return pkg_install_cmd(operands);
+    }
+    if op == b"verify" {
+        return pkg_verify_cmd(operands);
     }
     if op == b"uninstall" {
         return pkg_uninstall_cmd(operands);

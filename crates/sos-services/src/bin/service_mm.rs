@@ -1,14 +1,12 @@
-//! `service-mm` —— 统一 4 KiB 页帧与 2 MiB 连续块分配服务（4 KiB W^X PIE，固定根服务 PID 2）。
+//! `service-mm` —— 统一 4 KiB 页帧、分级可丢弃缓存（E2）与 2 MiB 连续块分配服务（4 KiB W^X PIE，固定根服务 PID 2）。
 //!
-//! 职责（机制在微内核、分配策略在用户态服务）：
+//! 职责（机制在微内核、分配与驱逐策略在用户态服务）：
 //! - 统一管理 Workspace 内 `0x8520_0000..0x8900_0000` 物理窗口（最多 31 × 2 MiB 帧 = 15,872 × 4 KiB 页）；
 //! - 启动时从 `BOOT_BUNDLE_GPA` (`0x8520_1000`) 读取 `total_boot_pages`，将帧 0 内 `idle`/`service-pm`/`service-mm`
 //!   引导页标记为 `PAGE_BOOT` 永久钉住，其余页按需作为 4 KiB 页池分配；
-//! - 动态感知交互式工作区在线扩容（`WS_OP_QUOTA`：32 MiB 基础 15 帧，在线 `ws grow` 最高扩展至 64 MiB / 31 帧），
-//!   并通过 `CMD_MM_SHRINK` 在 `ws shrink` 前严格校验尾部待回收帧零活跃分配；
-//! - 任一空闲 2 MiB 帧均可按需作为 2 MiB 大页数据块（`CMD_ALLOC`）或 512 × 4 KiB 细粒度页帧（`CMD_ALLOC_PAGE`），
-//!   当某页帧内 4 KiB 页全部释放（`used_pages == 0`）时立即自动恢复为可分配 2 MiB 帧，零永久碎片；
-//! - `CMD_RECLAIM`：进程退出或受监督服务崩溃重启时按 owner 批量解映射并回收名下全部 2 MiB 块与 4 KiB 页。
+//! - Phase 3 `E2` 分级可丢弃内存管理：物理页严格划分为 Pinned（计入 `ADR-T7` 承诺账本）与 Discardable（只读干净缓存页，
+//!   零承诺占用），在 `CMD_ALLOC_PAGE`、`CMD_ALLOC`（2 MiB 整帧凝聚）与 `CMD_MM_SHRINK`（`ws shrink`）压力下自动无损驱逐；
+//! - `CMD_RECLAIM`：进程退出或受监督服务崩溃重启时按 owner 批量解映射并回收名下全部 2 MiB 块、Pinned 页与 Discardable 缓存槽。
 
 #![no_std]
 #![no_main]
@@ -21,11 +19,17 @@ use shared::{Error, Message, PAGE_PERM_R};
 use sos_services::blk_protocol::BLK_PID;
 use sos_services::console::{klog, klog_dec, klog_hex, putdec, putstr};
 use sos_services::mm_protocol::{
-    encode_mem_info_reply, MemInfo, ALLOC_PAGE_CONSUME_COMMIT, BLOCK_VA, CMD_ALLOC,
-    CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_LEASE_BIND, CMD_MAP, CMD_MEM_INFO, CMD_MM_COMMIT,
-    CMD_MM_SHRINK, CMD_MM_STATS, CMD_RECLAIM, CMD_SHUTDOWN, COMMIT_OP_ADD, COMMIT_OP_QUERY,
-    COMMIT_OP_SET, COMMIT_OP_SUB, MAX_PROC_COMMIT_PAGES, MM_MAP_OWNER_VERIFIED_PROXY, PAGE_SIZE,
-    PERM_R, PERM_RW,
+    encode_mem_info_reply, encode_tier_stats_reply, ALLOC_PAGE_CONSUME_COMMIT, BLOCK_VA,
+    CACHE_DROP_ALL, CACHE_DROP_SELF, CACHE_OP_DROP, CACHE_OP_GET, CACHE_OP_PUT, CACHE_OP_STATS,
+    CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_LEASE_BIND, CMD_MAP, CMD_MEM_INFO,
+    CMD_MM_CACHE, CMD_MM_COMMIT, CMD_MM_SHRINK, CMD_MM_STATS, CMD_RECLAIM, CMD_SHUTDOWN,
+    COMMIT_OP_ADD, COMMIT_OP_QUERY, COMMIT_OP_SET, COMMIT_OP_SUB, MAX_PROC_COMMIT_PAGES,
+    MM_MAP_OWNER_VERIFIED_PROXY, PAGE_SIZE, PERM_R, PERM_RW,
+};
+use sos_services::mm_tier::{
+    frame_gpa, frame_index, is_page_discardable, page_owner, pinned_page_va, TieredFramePool,
+    BLOCK_FREE, EMPTY_PAGE_ENTRY, MAX_FRAMES, MEGAPAGE, PAGES_PER_FRAME, PAGE_BOOT, PAGE_FREE,
+    POOL_BASE_GPA,
 };
 use sos_services::net_protocol::NET_PID;
 use sos_services::pm_protocol::{MM_PID, PM_PID};
@@ -40,138 +44,23 @@ pub extern "C" fn __service_entry() -> ! {
     rust_main()
 }
 
-/// 统一物理池起点（内核独占 `0x8500_0000..0x8520_0000`；帧 0..31 覆盖 `0x8520_0000..0x8900_0000`）。
-const POOL_BASE_GPA: usize = 0x8520_0000;
-const MEGAPAGE: usize = 0x20_0000;
-const PAGES_PER_FRAME: usize = MEGAPAGE / PAGE_SIZE; // 512
-const BASE_FRAMES: usize = 15; // 32 MiB 基础配额减 2 MiB 内核帧 = 15 帧
-const MAX_FRAMES: usize = 31; // 64 MiB 扩容上限减 2 MiB 内核帧 = 31 帧
-
-const BLOCK_FREE: u8 = 0xFF;
-const PAGE_BOOT: u8 = 0xFE;
-const PAGE_FREE: u8 = 0xFF;
-
-/// MM 内部清零 2 MiB 大页与 4 KiB 单页的专用瞬时映射窗口（互不重叠）。
+/// MM 内部清零 2 MiB 大页、4 KiB 单页以及拷贝客户端 DMA 块缓存页的专用瞬时映射窗口（互不重叠）。
 const MM_CLEAR_BLOCK_VA: usize = 0x6000_0000;
 const MM_SCRATCH_PAGE_VA: usize = 0x6200_0000;
+const MM_CLIENT_BLOCK_VA: usize = 0x6400_0000;
 
-#[inline]
-const fn pack_page(owner: u8, va_pfn: u32) -> u32 {
-    (owner as u32) | ((va_pfn & 0x00FF_FFFF) << 8)
-}
-
-#[inline]
-const fn page_owner(entry: u32) -> u8 {
-    (entry & 0xFF) as u8
-}
-
-#[inline]
-const fn page_va(entry: u32) -> usize {
-    ((entry >> 8) as usize) << 12
-}
-
-const EMPTY_PAGE_ENTRY: u32 = pack_page(PAGE_FREE, 0);
-
-#[derive(Clone, Copy)]
-struct FrameMeta {
-    block_owner: u8,
-    lease_holder: u8,
-    used_pages: u16,
-    block_va: usize,
-    lease_va: usize,
-    pages: [u32; PAGES_PER_FRAME],
-}
-
-impl FrameMeta {
-    const EMPTY: Self = Self {
-        block_owner: BLOCK_FREE,
-        lease_holder: 0,
-        used_pages: 0,
-        block_va: 0,
-        lease_va: 0,
-        pages: [EMPTY_PAGE_ENTRY; PAGES_PER_FRAME],
-    };
-}
-
-struct FramePool {
-    active_frames: usize,
-    boot_pages: usize,
-    /// ADR-T7 每进程已承诺但尚未物化的匿名可写 4KiB 页配额（如 K2 64KiB 弹性栈懒加载余量或运行堆预留），
-    /// 严格满足 `occupied_pages + sum(committed_reserve) <= active_frames * PAGES_PER_FRAME`（零无担保 Overcommit）。
-    committed_reserve: [u16; shared::MAX_PROCS],
-    frames: [FrameMeta; MAX_FRAMES],
-}
-
-impl FramePool {
-    const fn new() -> Self {
-        Self {
-            active_frames: BASE_FRAMES,
-            boot_pages: 0,
-            committed_reserve: [0; shared::MAX_PROCS],
-            frames: [FrameMeta::EMPTY; MAX_FRAMES],
-        }
-    }
-
-    #[inline]
-    fn capacity_pages(&self, active: usize) -> usize {
-        active * PAGES_PER_FRAME
-    }
-
-    fn occupied_pages(&self, active: usize) -> usize {
-        let mut used = 0usize;
-        for f in 0..active {
-            let fr = &self.frames[f];
-            if fr.block_owner != BLOCK_FREE {
-                used += PAGES_PER_FRAME;
-            } else {
-                used += fr.used_pages as usize;
-            }
-        }
-        used
-    }
-
-    fn reserved_pages(&self) -> usize {
-        let mut total = 0usize;
-        for pid in 1..shared::MAX_PROCS {
-            total += self.committed_reserve[pid] as usize;
-        }
-        total
-    }
-
-    #[inline]
-    fn committed_pages(&self, active: usize) -> usize {
-        self.occupied_pages(active).saturating_add(self.reserved_pages())
-    }
-
-    #[inline]
-    fn avail_commit_pages(&self, active: usize) -> usize {
-        self.capacity_pages(active)
-            .saturating_sub(self.committed_pages(active))
-    }
-}
-
-struct PoolCell(UnsafeCell<FramePool>);
+struct PoolCell(UnsafeCell<TieredFramePool>);
 unsafe impl Sync for PoolCell {}
-static POOL: PoolCell = PoolCell(UnsafeCell::new(FramePool::new()));
+static POOL: PoolCell = PoolCell(UnsafeCell::new(TieredFramePool::new()));
+
+struct PageBufCell(UnsafeCell<[u8; PAGE_SIZE]>);
+unsafe impl Sync for PageBufCell {}
+static CACHE_IO_BUF: PageBufCell = PageBufCell(UnsafeCell::new([0u8; PAGE_SIZE]));
 
 struct MsgCell(UnsafeCell<Message>);
 unsafe impl Sync for MsgCell {}
 static RECV: MsgCell = MsgCell(UnsafeCell::new(Message::new()));
 static REPLY: MsgCell = MsgCell(UnsafeCell::new(Message::new()));
-
-#[inline]
-fn frame_gpa(f: usize) -> usize {
-    POOL_BASE_GPA + f * MEGAPAGE
-}
-
-#[inline]
-fn frame_index(gpa: usize) -> Option<usize> {
-    if gpa < POOL_BASE_GPA || (gpa - POOL_BASE_GPA) % MEGAPAGE != 0 {
-        return None;
-    }
-    let idx = (gpa - POOL_BASE_GPA) / MEGAPAGE;
-    (idx < MAX_FRAMES).then_some(idx)
-}
 
 fn init_pool() {
     let err = syscall::map_page(MM_PID, MM_SCRATCH_PAGE_VA, BOOT_BUNDLE_GPA, PAGE_PERM_R);
@@ -190,14 +79,7 @@ fn init_pool() {
     }
 
     unsafe {
-        let pool = &mut *POOL.0.get();
-        pool.boot_pages = total_boot_pages;
-        let f0 = &mut pool.frames[0];
-        f0.block_owner = BLOCK_FREE;
-        f0.used_pages = total_boot_pages as u16;
-        for p in 0..total_boot_pages {
-            f0.pages[p] = pack_page(PAGE_BOOT, 0);
-        }
+        (&mut *POOL.0.get()).init_boot_pages(total_boot_pages);
     }
     refresh_active_frames();
 }
@@ -218,7 +100,7 @@ fn refresh_active_frames() -> usize {
 pub fn rust_main() -> ! {
     init_pool();
     let active = unsafe { (&*POOL.0.get()).active_frames };
-    klog("[service-mm] ready (unified 4KiB/2MiB pool, ");
+    klog("[service-mm] ready (tiered 4KiB/2MiB pool, ");
     klog_dec(active);
     klog(" active frames)\n");
 
@@ -256,6 +138,7 @@ fn dispatch_cmd(sender: usize, msg: &Message) {
         CMD_MM_SHRINK => handle_mm_shrink(sender, msg),
         CMD_MM_COMMIT => handle_mm_commit(sender, msg),
         CMD_LEASE_BIND => handle_lease_bind(sender, msg),
+        CMD_MM_CACHE => handle_mm_cache(sender, msg),
         CMD_SHUTDOWN => {
             if sender != PM_PID {
                 reply(sender, CMD_SHUTDOWN, Error::CapDenied, 0, 0);
@@ -314,16 +197,7 @@ fn handle_alloc(sender: usize, msg: &Message) {
     }
 
     let active = refresh_active_frames();
-    let idx = unsafe {
-        let pool = &*POOL.0.get();
-        if pool.avail_commit_pages(active) < PAGES_PER_FRAME {
-            None
-        } else {
-            (1..active).find(|&f| {
-                pool.frames[f].block_owner == BLOCK_FREE && pool.frames[f].used_pages == 0
-            })
-        }
-    };
+    let idx = unsafe { (&mut *POOL.0.get()).plan_alloc_2m_frame(active) };
     let Some(f) = idx else {
         klog("[service-mm] alloc denied: no uncommitted 2MiB frame\n");
         reply(sender, CMD_ALLOC, Error::NoFreeSlot, 0, 0);
@@ -397,9 +271,7 @@ fn handle_free(sender: usize, msg: &Message) {
     }
 }
 
-/// ADR-T4：按请求服务优先级解析调用方持有的 2MiB 工作块租约：
-/// - `service-net` 优先匹配网络数据面 `0x4060_0000`（保证 `curl -o` 同时持有 VFS 与 NET 双块时互不干扰）；
-/// - `service-vfs` / `service-blk` / `service-assembler` / `service-store` 优先匹配 `WORK_VA` (`0x7000_0000`) 与 `SHELL_W_VA` (`0x4040_0000`)。
+/// ADR-T4：按请求服务优先级解析调用方持有的 2MiB 工作块租约。
 fn resolve_caller_lease(sender_service: usize, owner: usize, active: usize) -> Option<usize> {
     const SHELL_OR_APP_W_VA: usize = 0x4040_0000;
     const NET_TOOL_W_VA: usize = 0x4060_0000;
@@ -429,6 +301,27 @@ fn resolve_caller_lease(sender_service: usize, owner: usize, active: usize) -> O
                 && (fr.block_owner as usize == owner || fr.lease_holder as usize == owner)
         })
         .map(frame_gpa)
+}
+
+fn verify_owned_block(owner: usize, raw_gpa: usize, active: usize) -> Result<usize, Error> {
+    if raw_gpa == 0 {
+        resolve_caller_lease(MM_PID, owner, active).ok_or(Error::NotFound)
+    } else {
+        let f = frame_index(raw_gpa)
+            .filter(|&i| i < active)
+            .ok_or(Error::InvalidArg)?;
+        let (b_owner, l_holder) = unsafe {
+            let fr = &(&*POOL.0.get()).frames[f];
+            (fr.block_owner, fr.lease_holder)
+        };
+        if b_owner == BLOCK_FREE {
+            return Err(Error::InvalidArg);
+        }
+        if b_owner as usize != owner && l_holder as usize != owner {
+            return Err(Error::CapDenied);
+        }
+        Ok(raw_gpa)
+    }
 }
 
 fn handle_lease_bind(sender: usize, msg: &Message) {
@@ -480,13 +373,11 @@ fn handle_map(sender: usize, msg: &Message) {
     }
     let active = refresh_active_frames();
 
-    // Fail-closed：严禁缺失归属主体的裸 HPA 映射请求。
     if expected_owner == 0 {
         reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
         return;
     }
 
-    // 仅允许 `service-store` 在响应已于边缘验权的 `VFS_PID` / `ASM_PID` 内部转发时使用已验权代理哨兵。
     if expected_owner == MM_MAP_OWNER_VERIFIED_PROXY {
         if sender != ST_PID || gpa == 0 {
             reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
@@ -524,23 +415,13 @@ fn handle_map(sender: usize, msg: &Message) {
         };
         found
     } else {
-        let Some(f) = frame_index(gpa).filter(|&i| i < active) else {
-            reply(sender, CMD_MAP, Error::InvalidArg, 0, 0);
-            return;
-        };
-        let (b_owner, l_holder) = unsafe {
-            let fr = &(&*POOL.0.get()).frames[f];
-            (fr.block_owner, fr.lease_holder)
-        };
-        if b_owner == BLOCK_FREE {
-            reply(sender, CMD_MAP, Error::InvalidArg, 0, 0);
-            return;
+        match verify_owned_block(owner, gpa, active) {
+            Ok(valid) => valid,
+            Err(err) => {
+                reply(sender, CMD_MAP, err, 0, 0);
+                return;
+            }
         }
-        if b_owner as usize != owner && l_holder as usize != owner {
-            reply(sender, CMD_MAP, Error::CapDenied, 0, 0);
-            return;
-        }
-        gpa
     };
 
     let err = syscall::map_block(sender, va, target_gpa, perm);
@@ -570,41 +451,11 @@ fn handle_alloc_page(sender: usize, msg: &Message) {
     }
 
     let active = refresh_active_frames();
-    let use_reserved = unsafe {
-        let pool = &*POOL.0.get();
-        (flags & ALLOC_PAGE_CONSUME_COMMIT) != 0 && pool.committed_reserve[target_pid] > 0
-    };
+    let consume_commit = (flags & ALLOC_PAGE_CONSUME_COMMIT) != 0;
     let found = unsafe {
-        let pool = &*POOL.0.get();
-        if !use_reserved && pool.avail_commit_pages(active) < 1 {
-            None
-        } else {
-            // 优先从已有活跃 4KiB 页的半满帧分配，凝聚碎片以保留完整 2MiB 帧池。
-            let partial = (0..active).find_map(|f| {
-                let fr = &pool.frames[f];
-                if fr.block_owner == BLOCK_FREE
-                    && fr.used_pages > 0
-                    && (fr.used_pages as usize) < PAGES_PER_FRAME
-                {
-                    fr.pages
-                        .iter()
-                        .position(|&e| page_owner(e) == PAGE_FREE)
-                        .map(|p| (f, p))
-                } else {
-                    None
-                }
-            });
-            partial.or_else(|| {
-                (0..active)
-                    .find(|&f| {
-                        pool.frames[f].block_owner == BLOCK_FREE && pool.frames[f].used_pages == 0
-                    })
-                    .map(|f| (f, 0))
-            })
-        }
+        (&mut *POOL.0.get()).plan_alloc_pinned_page(active, target_pid, consume_commit)
     };
-
-    let Some((f, p)) = found else {
+    let Some((f, p, use_reserved)) = found else {
         reply(sender, CMD_ALLOC_PAGE, Error::NoFreeSlot, 0, 0);
         return;
     };
@@ -627,14 +478,7 @@ fn handle_alloc_page(sender: usize, msg: &Message) {
     }
 
     unsafe {
-        let pool = &mut *POOL.0.get();
-        let fr = &mut pool.frames[f];
-        fr.pages[p] = pack_page(target_pid as u8, (target_va >> 12) as u32);
-        fr.used_pages = fr.used_pages.saturating_add(1);
-        if use_reserved {
-            pool.committed_reserve[target_pid] =
-                pool.committed_reserve[target_pid].saturating_sub(1);
-        }
+        (&mut *POOL.0.get()).commit_pinned_page(f, p, target_pid, target_va, use_reserved);
     }
     reply(sender, CMD_ALLOC_PAGE, Error::Success, target_va, page_gpa);
 }
@@ -661,6 +505,10 @@ fn handle_free_page(sender: usize, msg: &Message) {
             return;
         }
         let entry = fr.pages[p];
+        if is_page_discardable(entry) {
+            reply(sender, CMD_FREE_PAGE, Error::InvalidArg, 0, 0);
+            return;
+        }
         let owner = page_owner(entry);
         if owner == PAGE_FREE || owner == PAGE_BOOT {
             reply(sender, CMD_FREE_PAGE, Error::InvalidArg, 0, 0);
@@ -670,7 +518,7 @@ fn handle_free_page(sender: usize, msg: &Message) {
             reply(sender, CMD_FREE_PAGE, Error::CapDenied, 0, 0);
             return;
         }
-        let va = page_va(entry);
+        let va = pinned_page_va(entry);
         if va != 0 {
             let _ = syscall::unmap_page(owner as usize, va);
         }
@@ -687,23 +535,10 @@ fn handle_mm_shrink(sender: usize, msg: &Message) {
     }
     let units = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap()) as usize;
     let active = refresh_active_frames();
-    if units == 0 || active < BASE_FRAMES + units {
-        reply(sender, CMD_MM_SHRINK, Error::InvalidArg, active, 0);
-        return;
+    match unsafe { (&mut *POOL.0.get()).try_shrink(active, units) } {
+        Ok(new_active) => reply(sender, CMD_MM_SHRINK, Error::Success, new_active, 0),
+        Err(err) => reply(sender, CMD_MM_SHRINK, err, active, 0),
     }
-    let new_active = active - units;
-    let can_shrink = unsafe {
-        let pool = &*POOL.0.get();
-        let tail_free = (new_active..active)
-            .all(|f| pool.frames[f].block_owner == BLOCK_FREE && pool.frames[f].used_pages == 0);
-        tail_free && pool.committed_pages(active) <= pool.capacity_pages(new_active)
-    };
-    if !can_shrink {
-        reply(sender, CMD_MM_SHRINK, Error::NoSpace, active, 0);
-        return;
-    }
-    unsafe { (&mut *POOL.0.get()).active_frames = new_active };
-    reply(sender, CMD_MM_SHRINK, Error::Success, new_active, 0);
 }
 
 fn handle_mm_commit(sender: usize, msg: &Message) {
@@ -778,53 +613,187 @@ fn handle_mm_commit(sender: usize, msg: &Message) {
 
 fn handle_mm_stats(sender: usize) {
     let active = refresh_active_frames();
-    let (free_blocks, used_pages) = unsafe {
-        let pool = &*POOL.0.get();
-        let free_blocks = (1..active)
-            .filter(|&f| pool.frames[f].block_owner == BLOCK_FREE && pool.frames[f].used_pages == 0)
-            .count();
-        let used_pages: usize = (0..active).map(|f| pool.frames[f].used_pages as usize).sum();
-        (free_blocks, used_pages)
-    };
+    let (free_blocks, used_pages) = unsafe { (&*POOL.0.get()).snapshot_mm_stats(active) };
     reply(sender, CMD_MM_STATS, Error::Success, free_blocks, used_pages);
 }
 
 fn handle_mem_info(sender: usize) {
     let active = refresh_active_frames();
-    let info = unsafe {
-        let pool = &*POOL.0.get();
-        let mut block_used = 0u32;
-        let mut page_frames = 0usize;
-        let mut page_used = 0u32;
-        for f in 0..active {
-            let fr = &pool.frames[f];
-            if fr.block_owner != BLOCK_FREE {
-                block_used += 1;
-            } else if fr.used_pages > 0 {
-                page_frames += 1;
-                page_used += fr.used_pages as u32;
-            }
-        }
-        let block_total = active.saturating_sub(page_frames) as u32;
-        let reserved_pages = pool.reserved_pages().min(u16::MAX as usize) as u16;
-        let committed_pages = pool.committed_pages(active).min(u16::MAX as usize) as u16;
-        let capacity_pages = pool.capacity_pages(active).min(u16::MAX as usize) as u16;
-        MemInfo {
-            block_total,
-            block_used,
-            page_total: (page_frames * PAGES_PER_FRAME) as u32,
-            page_used,
-            block_bytes_kib: (MEGAPAGE / 1024) as u32,
-            page_bytes_kib: (PAGE_SIZE / 1024) as u32,
-            reserved_pages,
-            committed_pages,
-            capacity_pages,
-        }
-    };
+    let info = unsafe { (&*POOL.0.get()).snapshot_mem_info(active) };
     let rep = unsafe { &mut *REPLY.0.get() };
     *rep = Message::new();
     encode_mem_info_reply(&mut rep.payload, Error::Success, Some(&info));
     let _ = syscall::ipc_send(sender, rep);
+}
+
+fn handle_mm_cache(sender: usize, msg: &Message) {
+    let op = msg.payload[1];
+    let active = refresh_active_frames();
+    match op {
+        CACHE_OP_STATS => {
+            let stats = unsafe { (&*POOL.0.get()).snapshot_tier_stats(active) };
+            let rep = unsafe { &mut *REPLY.0.get() };
+            *rep = Message::new();
+            encode_tier_stats_reply(&mut rep.payload, Error::Success, Some(&stats));
+            let _ = syscall::ipc_send(sender, rep);
+        }
+        CACHE_OP_PUT => {
+            if !matches!(sender, PM_PID | VFS_PID | ST_PID | ASM_PID) {
+                reply(sender, CMD_MM_CACHE, Error::CapDenied, 0, 0);
+                return;
+            }
+            let data_len = u16::from_le_bytes([msg.payload[2], msg.payload[3]]) as usize;
+            let io_off = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap()) as usize;
+            let raw_gpa = u64::from_le_bytes(msg.payload[8..16].try_into().unwrap()) as usize;
+            let key_lo = u64::from_le_bytes(msg.payload[16..24].try_into().unwrap());
+            let key_hi = u64::from_le_bytes(msg.payload[24..32].try_into().unwrap());
+            if !(1..=PAGE_SIZE).contains(&data_len)
+                || io_off
+                    .checked_add(data_len)
+                    .is_none_or(|end| end > MEGAPAGE)
+            {
+                reply(sender, CMD_MM_CACHE, Error::InvalidArg, 0, 0);
+                return;
+            }
+            let block_gpa = match verify_owned_block(sender, raw_gpa, active) {
+                Ok(gpa) => gpa,
+                Err(err) => {
+                    reply(sender, CMD_MM_CACHE, err, 0, 0);
+                    return;
+                }
+            };
+            let merr = syscall::map_block(MM_PID, MM_CLIENT_BLOCK_VA, block_gpa, PERM_R);
+            if merr != Error::Success {
+                reply(sender, CMD_MM_CACHE, merr, 0, 0);
+                return;
+            }
+            let buf = unsafe { &mut *CACHE_IO_BUF.0.get() };
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (MM_CLIENT_BLOCK_VA + io_off) as *const u8,
+                    buf.as_mut_ptr(),
+                    data_len,
+                );
+            }
+            if data_len < PAGE_SIZE {
+                buf[data_len..].fill(0);
+            }
+            let _ = syscall::unmap_block(MM_PID, MM_CLIENT_BLOCK_VA);
+
+            let Some((slot_idx, f, p)) = (unsafe {
+                (&mut *POOL.0.get()).put_discardable_slot(
+                    active,
+                    sender as u8,
+                    key_lo,
+                    key_hi,
+                    data_len as u16,
+                )
+            }) else {
+                reply(sender, CMD_MM_CACHE, Error::NoFreeSlot, 0, 0);
+                return;
+            };
+
+            let page_gpa = frame_gpa(f) + p * PAGE_SIZE;
+            let perr = syscall::map_page(MM_PID, MM_SCRATCH_PAGE_VA, page_gpa, PERM_RW);
+            if perr != Error::Success {
+                reply(sender, CMD_MM_CACHE, perr, 0, 0);
+                return;
+            }
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    buf.as_ptr(),
+                    MM_SCRATCH_PAGE_VA as *mut u8,
+                    PAGE_SIZE,
+                );
+            }
+            let _ = syscall::unmap_page(MM_PID, MM_SCRATCH_PAGE_VA);
+            reply(sender, CMD_MM_CACHE, Error::Success, slot_idx, page_gpa);
+        }
+        CACHE_OP_GET => {
+            if !matches!(sender, PM_PID | VFS_PID | ST_PID | ASM_PID) {
+                reply(sender, CMD_MM_CACHE, Error::CapDenied, 0, 0);
+                return;
+            }
+            let max_len = u16::from_le_bytes([msg.payload[2], msg.payload[3]]) as usize;
+            let io_off = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap()) as usize;
+            let raw_gpa = u64::from_le_bytes(msg.payload[8..16].try_into().unwrap()) as usize;
+            let key_lo = u64::from_le_bytes(msg.payload[16..24].try_into().unwrap());
+            let key_hi = u64::from_le_bytes(msg.payload[24..32].try_into().unwrap());
+            if !(1..=PAGE_SIZE).contains(&max_len)
+                || io_off
+                    .checked_add(max_len)
+                    .is_none_or(|end| end > MEGAPAGE)
+            {
+                reply(sender, CMD_MM_CACHE, Error::InvalidArg, 0, 0);
+                return;
+            }
+            let block_gpa = match verify_owned_block(sender, raw_gpa, active) {
+                Ok(gpa) => gpa,
+                Err(err) => {
+                    reply(sender, CMD_MM_CACHE, err, 0, 0);
+                    return;
+                }
+            };
+            let hit = unsafe {
+                (&mut *POOL.0.get()).lookup_discardable_slot(active, sender as u8, key_lo, key_hi)
+            };
+            let Some((f, p, data_len_u16)) = hit else {
+                reply(sender, CMD_MM_CACHE, Error::NotFound, 0, 0);
+                return;
+            };
+            let data_len = data_len_u16 as usize;
+            if data_len > max_len {
+                reply(sender, CMD_MM_CACHE, Error::NoSpace, data_len, 0);
+                return;
+            }
+            let page_gpa = frame_gpa(f) + p * PAGE_SIZE;
+            let perr = syscall::map_page(MM_PID, MM_SCRATCH_PAGE_VA, page_gpa, PERM_R);
+            if perr != Error::Success {
+                reply(sender, CMD_MM_CACHE, perr, 0, 0);
+                return;
+            }
+            let merr = syscall::map_block(MM_PID, MM_CLIENT_BLOCK_VA, block_gpa, PERM_RW);
+            if merr != Error::Success {
+                let _ = syscall::unmap_page(MM_PID, MM_SCRATCH_PAGE_VA);
+                reply(sender, CMD_MM_CACHE, merr, 0, 0);
+                return;
+            }
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    MM_SCRATCH_PAGE_VA as *const u8,
+                    (MM_CLIENT_BLOCK_VA + io_off) as *mut u8,
+                    data_len,
+                );
+            }
+            let _ = syscall::unmap_block(MM_PID, MM_CLIENT_BLOCK_VA);
+            let _ = syscall::unmap_page(MM_PID, MM_SCRATCH_PAGE_VA);
+            reply(sender, CMD_MM_CACHE, Error::Success, data_len, page_gpa);
+        }
+        CACHE_OP_DROP => {
+            let mode = msg.payload[2];
+            match mode {
+                CACHE_DROP_SELF => {
+                    if !matches!(sender, PM_PID | VFS_PID | ST_PID | ASM_PID) {
+                        reply(sender, CMD_MM_CACHE, Error::CapDenied, 0, 0);
+                        return;
+                    }
+                    let dropped =
+                        unsafe { (&mut *POOL.0.get()).drop_owner_discardable(sender as u8) };
+                    reply(sender, CMD_MM_CACHE, Error::Success, dropped, 0);
+                }
+                CACHE_DROP_ALL => {
+                    if sender != PM_PID {
+                        reply(sender, CMD_MM_CACHE, Error::CapDenied, 0, 0);
+                        return;
+                    }
+                    let dropped = unsafe { (&mut *POOL.0.get()).drop_all_discardable() };
+                    reply(sender, CMD_MM_CACHE, Error::Success, dropped, 0);
+                }
+                _ => reply(sender, CMD_MM_CACHE, Error::InvalidArg, 0, 0),
+            }
+        }
+        _ => reply(sender, CMD_MM_CACHE, Error::InvalidArg, 0, 0),
+    }
 }
 
 fn handle_reclaim(sender: usize, msg: &Message) {
@@ -845,6 +814,7 @@ fn handle_reclaim(sender: usize, msg: &Message) {
     unsafe {
         let pool = &mut *POOL.0.get();
         pool.committed_reserve[pid] = 0;
+        let _ = pool.drop_owner_discardable(target);
         for f in 0..active {
             let fr = &mut pool.frames[f];
             if fr.block_owner == target {
@@ -861,11 +831,11 @@ fn handle_reclaim(sender: usize, msg: &Message) {
                     fr.lease_holder = 0;
                     fr.lease_va = 0;
                 }
-                if fr.used_pages > 0 {
+                if fr.pinned_pages() > 0 {
                     for p in 0..PAGES_PER_FRAME {
                         let entry = fr.pages[p];
-                        if page_owner(entry) == target {
-                            let va = page_va(entry);
+                        if !is_page_discardable(entry) && page_owner(entry) == target {
+                            let va = pinned_page_va(entry);
                             if va != 0 {
                                 let _ = syscall::unmap_page(pid, va);
                             }

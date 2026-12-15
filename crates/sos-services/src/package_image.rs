@@ -824,6 +824,18 @@ pub fn compute_content_digest(image: &[u8]) -> [u8; 32] {
     content_digest(image)
 }
 
+/// 动态包准入标志：处于隔离检疫期（`[dyn,quarantine]`），在通过原生检疫沙盒试跑前硬阻断激活。
+pub const DYN_PKG_FLAG_QUARANTINED: u8 = 1 << 0;
+/// 动态包准入标志：已通过隔离检疫沙盒试跑并原子晋升（`[dyn,verified]`）。
+pub const DYN_PKG_FLAG_VERIFIED: u8 = 1 << 1;
+/// 合法动态包准入标志位掩码（`QUARANTINED` 与 `VERIFIED` 严格互斥）。
+pub const DYN_PKG_FLAGS_MASK: u8 = DYN_PKG_FLAG_QUARANTINED | DYN_PKG_FLAG_VERIFIED;
+
+#[inline]
+pub const fn valid_dyn_pkg_flags(flags: u8) -> bool {
+    (flags & !DYN_PKG_FLAGS_MASK) == 0 && (flags & DYN_PKG_FLAGS_MASK) != DYN_PKG_FLAGS_MASK
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DynPkgMeta {
     pub active: bool,
@@ -834,6 +846,7 @@ pub struct DynPkgMeta {
     pub source_len: u8,
     pub name_len: u8,
     pub version_len: u8,
+    pub flags: u8,
     pub caps: u32,
     pub tenant_mask: u32,
     pub payload_len: u32,
@@ -857,6 +870,7 @@ impl DynPkgMeta {
         source_len: 0,
         name_len: 0,
         version_len: 0,
+        flags: 0,
         caps: 0,
         tenant_mask: 0,
         payload_len: 0,
@@ -925,6 +939,7 @@ impl DynPkgMeta {
         out[148..172].copy_from_slice(&self.source);
         out[172..204].copy_from_slice(&self.name);
         out[204..220].copy_from_slice(&self.version);
+        out[220] = self.flags;
         out
     }
 
@@ -983,6 +998,10 @@ impl DynPkgMeta {
         name.copy_from_slice(&raw[172..204]);
         let mut version = [0u8; MAX_DYN_VERSION_LEN];
         version.copy_from_slice(&raw[204..220]);
+        let flags = raw[220];
+        if !valid_dyn_pkg_flags(flags) {
+            return None;
+        }
         let src_s = core::str::from_utf8(&source[..usize::from(source_len)]).ok()?;
         let name_s = core::str::from_utf8(&name[..usize::from(name_len)]).ok()?;
         let _ver_s = core::str::from_utf8(&version[..usize::from(version_len)]).ok()?;
@@ -998,6 +1017,7 @@ impl DynPkgMeta {
             source_len,
             name_len,
             version_len,
+            flags,
             caps,
             tenant_mask,
             payload_len,
@@ -1051,6 +1071,7 @@ pub struct DynPkgInstallHeader {
     pub source_len: u8,
     pub name_len: u8,
     pub version_len: u8,
+    pub flags: u8,
     pub p_count: u8,
     pub d_count: u8,
     pub path_len: u16,
@@ -1069,6 +1090,7 @@ impl DynPkgInstallHeader {
         source_len: 0,
         name_len: 0,
         version_len: 0,
+        flags: 0,
         p_count: 0,
         d_count: 0,
         path_len: 0,
@@ -1162,7 +1184,7 @@ impl DynPkgInstallHeader {
         out[4] = self.source_len;
         out[5] = self.name_len;
         out[6] = self.version_len;
-        out[7] = 0;
+        out[7] = self.flags;
         out[8] = self.p_count;
         out[9] = self.d_count;
         out[10..12].copy_from_slice(&self.path_len.to_le_bytes());
@@ -1189,9 +1211,11 @@ impl DynPkgInstallHeader {
         let source_len = raw[4];
         let name_len = raw[5];
         let version_len = raw[6];
+        let flags = raw[7];
         let p_count = raw[8];
         let d_count = raw[9];
-        if usize::from(source_len) > MAX_DYN_SOURCE_LEN
+        if !valid_dyn_pkg_flags(flags)
+            || usize::from(source_len) > MAX_DYN_SOURCE_LEN
             || usize::from(name_len) > MAX_DYN_NAME_LEN
             || usize::from(version_len) > MAX_DYN_VERSION_LEN
             || usize::from(p_count) > MAX_KEYS
@@ -1223,6 +1247,7 @@ impl DynPkgInstallHeader {
             source_len,
             name_len,
             version_len,
+            flags,
             p_count,
             d_count,
             path_len,
@@ -1373,12 +1398,23 @@ pub struct CatalogEntry<'a> {
     pub static_image: Option<&'a [u8]>,
     pub dyn_payload_rev: Option<[u8; 32]>,
     pub payload_len: usize,
+    pub dyn_flags: u8,
 }
 
 impl<'a> CatalogEntry<'a> {
     #[inline]
     pub fn is_dynamic(&self) -> bool {
         self.slot >= DYN_PKG_SLOT_BASE
+    }
+
+    #[inline]
+    pub const fn is_quarantined(&self) -> bool {
+        (self.dyn_flags & DYN_PKG_FLAG_QUARANTINED) != 0
+    }
+
+    #[inline]
+    pub const fn is_verified_dyn(&self) -> bool {
+        (self.dyn_flags & DYN_PKG_FLAG_VERIFIED) != 0
     }
 
     #[inline]
@@ -1449,6 +1485,7 @@ impl<'cat> UnifiedCatalog<'cat> {
                 static_image: Some(p.image),
                 dyn_payload_rev: None,
                 payload_len: p.image.len(),
+                dyn_flags: 0,
             })
         } else if slot < MAX_CANDIDATES {
             let d = self.dyn_table.get_offset(slot - DYN_PKG_SLOT_BASE)?;
@@ -1469,6 +1506,7 @@ impl<'cat> UnifiedCatalog<'cat> {
                 static_image: None,
                 dyn_payload_rev: Some(d.payload_rev),
                 payload_len: d.payload_len as usize,
+                dyn_flags: d.flags,
             })
         } else {
             None
@@ -1610,6 +1648,9 @@ impl<'cat> UnifiedCatalog<'cat> {
             let pkg = self.get(slot).ok_or(Error::InvalidArg)?;
             if !pkg.visible_to(ws_id) {
                 return Err(Error::NotFound);
+            }
+            if pkg.is_quarantined() {
+                return Err(Error::CapDenied);
             }
         }
         Ok(())
@@ -1806,7 +1847,7 @@ mod unified_dyn_tests {
 
     #[test]
     fn dyn_pkg_install_header_validates_and_roundtrips() {
-        let hdr = DynPkgInstallHeader::from_spec(
+        let mut hdr = DynPkgInstallHeader::from_spec(
             "local",
             "demo",
             "1.2",
@@ -1816,9 +1857,49 @@ mod unified_dyn_tests {
             1,
         )
         .unwrap();
+        hdr.flags = DYN_PKG_FLAG_QUARANTINED;
         let mut raw = [0u8; DYN_PKG_INSTALL_HDR_LEN];
         hdr.encode(&mut raw);
         assert_eq!(DynPkgInstallHeader::decode(&raw), Some(hdr));
+        raw[7] = DYN_PKG_FLAG_QUARANTINED | DYN_PKG_FLAG_VERIFIED;
+        assert_eq!(DynPkgInstallHeader::decode(&raw), None);
+    }
+
+    #[test]
+    fn unified_catalog_blocks_quarantined_dyn_pkg_activation_until_verified() {
+        let mut q = sample_dyn_meta(0, "community", "suspect", "1.0");
+        q.flags = DYN_PKG_FLAG_QUARANTINED;
+        let wq = q.encode_wire();
+        assert_eq!(DynPkgMeta::decode_wire(&wq), Some(q));
+
+        let mut table = DynPkgTable::EMPTY;
+        table.active_bitmap = 1 << 0;
+        table.entries[0] = q;
+        let unified = UnifiedCatalog::new(None, table);
+        let entry = unified.get(DYN_PKG_SLOT_BASE).unwrap();
+        assert!(entry.is_quarantined());
+        assert!(!entry.is_verified_dyn());
+
+        assert_eq!(
+            unified.parse_graph_for_ws(b"community/suspect 1.0\n", 0),
+            Err(Error::CapDenied)
+        );
+        let rev = unified.revision_for_realm(DYN_PKG_SLOT_BASE, 1).unwrap();
+        assert_eq!(
+            unified.selection_from_revisions([&rev].into_iter(), 0),
+            Err(Error::CapDenied)
+        );
+
+        let mut verified_table = table;
+        verified_table.entries[0].flags = DYN_PKG_FLAG_VERIFIED;
+        let promoted = UnifiedCatalog::new(None, verified_table);
+        let sel = promoted
+            .parse_graph_for_ws(b"community/suspect 1.0\n", 0)
+            .unwrap();
+        assert_eq!(
+            promoted.selection_from_revisions([&rev].into_iter(), 0),
+            Ok(sel)
+        );
     }
 }
 

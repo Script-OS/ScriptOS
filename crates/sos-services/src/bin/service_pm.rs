@@ -33,7 +33,11 @@ use sos_services::action_view::{
     encode_action_query_by_name, ActionEntry, ActionMutation, ActionTarget, ActionView,
     MAX_ACTIONS,
 };
-use sos_services::asm_protocol::{CMD_ACTIVE_PACKAGES, CMD_BOOT_GRAPH};
+use sos_services::asm_protocol::{
+    compute_qbox_mac, QuarantineReport, CMD_ACTIVE_PACKAGES, CMD_BOOT_GRAPH, QBOX_REPORT_WIRE_LEN,
+    QBOX_VERDICT_CAP_DENIED, QBOX_VERDICT_EXIT_NONZERO, QBOX_VERDICT_FAULT, QBOX_VERDICT_LOAD_ERR,
+    QBOX_VERDICT_PASS, QBOX_VERDICT_TIMEOUT,
+};
 use sos_services::bin_protocol::{
     sealed_bin_app, BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_CAPS, TAG_DMESG, TAG_FREE,
     TAG_KILL, TAG_LSDEV, TAG_PS, TAG_RUN, TAG_SHELL, TAG_SHUTDOWN, TAG_TOP, TAG_UPTIME, TAG_WS,
@@ -79,10 +83,10 @@ use sos_services::exec_protocol::{
     GO_MAGIC as EXEC_GO_WASM, RESULT_EXEC_ERROR, RESULT_MAGIC as EXEC_RESULT_MAGIC, RESULT_OK,
 };
 use sos_services::mm_protocol::{
-    ALLOC_PAGE_CONSUME_COMMIT, CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE,
-    CMD_LEASE_BIND, CMD_MAP, CMD_MM_COMMIT, CMD_MM_SHRINK, CMD_RECLAIM,
-    CMD_SHUTDOWN as CMD_MM_SHUTDOWN, COMMIT_OP_QUERY, COMMIT_OP_SET, ELASTIC_STACK_RESERVE_PAGES,
-    PERM_R, PERM_RW, PERM_RX,
+    ALLOC_PAGE_CONSUME_COMMIT, CACHE_DROP_ALL, CACHE_OP_DROP, CMD_ALLOC, CMD_ALLOC_PAGE,
+    CMD_FREE, CMD_FREE_PAGE, CMD_LEASE_BIND, CMD_MAP, CMD_MM_CACHE, CMD_MM_COMMIT, CMD_MM_SHRINK,
+    CMD_RECLAIM, CMD_SHUTDOWN as CMD_MM_SHUTDOWN, COMMIT_OP_QUERY, COMMIT_OP_SET,
+    ELASTIC_STACK_RESERVE_PAGES, PERM_R, PERM_RW, PERM_RX,
 };
 use sos_services::net_protocol::{
     CHANNEL_SIMULATED, CHANNEL_VIRTIO, CMD_METRICS as CMD_NET_METRICS, CMD_RECV as CMD_NET_RECV,
@@ -93,15 +97,17 @@ use sos_services::net_protocol::{
 };
 use sos_services::package_image::{
     boot_catalog, ActiveSelection, Carrier, CatalogEntry, DynPkgTable, UnifiedCatalog,
-    CACHE_GPA as PKG_CACHE_GPA, CACHE_VA as PKG_CACHE_VA, DYN_PKG_SLOT_BASE,
+    CACHE_GPA as PKG_CACHE_GPA, CACHE_VA as PKG_CACHE_VA, DYN_PKG_INSTALL_HDR_LEN,
+    DYN_PKG_SLOT_BASE,
 };
 use sos_services::pm_caps::{AppPackage, ProcessCaps};
 use sos_services::pm_protocol::{
     encode_dev_list_entry_reply, encode_dev_list_summary_reply, encode_job_info_reply,
     encode_proc_maps_reply, encode_proc_stats_reply, JobInfo, ProcMapInfo, ProcStats,
     BLUEPRINT_OP_CLEAR, BLUEPRINT_OP_STAGE, BLUEPRINT_OP_STATUS, CMD_BLUEPRINT, CMD_CHECK_HANDLE,
-    CMD_DEV_LIST, CMD_EXEC_BG, CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS, CMD_MIRROR_ACTION,
-    CMD_PIPE_GO, CMD_PIPE_STAGE, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_SHELL_INIT,
+    CMD_DEV_LIST, CMD_DROP_CACHES, CMD_EXEC_BG, CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS,
+    CMD_MIRROR_ACTION, CMD_PIPE_GO, CMD_PIPE_STAGE, CMD_PROC_MAPS, CMD_PROC_STATS,
+    CMD_QUARANTINE_TRIAL, CMD_SHELL_INIT,
     CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB, CMD_WS_OP, DEV_LIST_OP_ENTRY,
     DEV_LIST_OP_SUMMARY, IP_PID, JOB_NAME_MAX, JOB_STATE_DONE, JOB_STATE_RUNNING, KILL_TARGET_JOB,
     KILL_TARGET_PID, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK,
@@ -125,10 +131,11 @@ use sos_services::shell_protocol::{
     SHELL_W_VA, STDOUT_OFF, WHICH_CRASH, WHICH_HELLO,
 };
 use sos_services::store_protocol::{
-    ASM_PID, CMD_CHECKOUT, CMD_GO, CMD_LOAD_BLUEPRINT, CMD_LOAD_PACKAGES, CMD_LOAD_POLICY,
-    CMD_SAVE_BLUEPRINT, CMD_SAVE_PACKAGES, CMD_SAVE_POLICY, CMD_SHUTDOWN as CMD_ST_SHUTDOWN,
-    IMAGE_VA, MAGIC_GO, MAGIC_GO_F1, MAGIC_PREP_READY, MAGIC_STORE_READY, MEGAPAGE, NAME_STOR,
-    STORE_SECTOR_VA, ST_PID,
+    ASM_PID, CMD_CHECKOUT, CMD_DYN_PKG_INSTALL, CMD_GO, CMD_LOAD_BLUEPRINT, CMD_LOAD_PACKAGES,
+    CMD_LOAD_POLICY, CMD_SAVE_BLUEPRINT, CMD_SAVE_PACKAGES, CMD_SAVE_POLICY,
+    CMD_SHUTDOWN as CMD_ST_SHUTDOWN, ERR_SUCCESS as STORE_ERR_SUCCESS, IMAGE_VA, MAGIC_GO,
+    MAGIC_GO_F1, MAGIC_PREP_READY, MAGIC_STORE_READY, MEGAPAGE, NAME_STOR, STORE_SECTOR_VA,
+    ST_PID,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
@@ -763,6 +770,8 @@ pub extern "C" fn rust_main() -> ! {
             CMD_WS_OP => handle_ws_op(sender, &msg),
             CMD_BLUEPRINT => handle_blueprint(sender, &msg),
             CMD_MIRROR_ACTION => handle_mirror_action(sender, &msg),
+            CMD_DROP_CACHES => handle_drop_caches(sender),
+            CMD_QUARANTINE_TRIAL => handle_quarantine_trial(sender, &msg),
             CMD_CHECK_HANDLE => handle_check_handle(sender),
             other => {
                 klog("[service-pm] unknown command ");
@@ -1153,6 +1162,13 @@ fn boot_services() {
     let net_entry = spawn_service_pie("service-net", NET_PID, 0);
     configure_and_start_net(net_entry, net_w, net_dma, shell_w, ws);
 
+    // E3-S4：若当前工作区为原生检疫沙盒（`WS_STATUS_FLAG_QUARANTINE`），绝不启动 `/bin/shell`，
+    // 直接进入受双围栏保护的单次候选包受限试跑监督循环。
+    let (qerr, qbits) = syscall::workspace(shared::WS_OP_STATUS as usize, ws, 0);
+    if qerr == Error::Success && (qbits & shared::WS_STATUS_FLAG_QUARANTINE) != 0 {
+        quarantine_worker_loop(ws, shell_w);
+    }
+
     // 6. Boot top-level interactive /bin/shell (slot 0, initial PID 9).
     boot_top_shell(shell_w, true);
 }
@@ -1277,6 +1293,33 @@ fn handle_mirror_action(sender: usize, msg: &Message) {
         }
     };
     rep.payload[4..8].copy_from_slice(&(status as u32).to_le_bytes());
+    let _ = syscall::ipc_send(sender, &rep);
+}
+
+fn handle_drop_caches(sender: usize) {
+    let mut rep = Message::new();
+    rep.payload[0] = CMD_DROP_CACHES;
+    let allowed = (is_free_command(sender) || is_caps_command(sender) || is_shell_session(sender))
+        && caller_in_top_level_session(sender);
+    if !allowed {
+        obs_cap_check(sender, true);
+        rep.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
+        let _ = syscall::ipc_send(sender, &rep);
+        return;
+    }
+    let mut req = Message::new();
+    req.payload[0] = CMD_MM_CACHE;
+    req.payload[1] = CACHE_OP_DROP;
+    req.payload[2] = CACHE_DROP_ALL;
+    let serr = syscall::ipc_send(MM_PID, &req);
+    if serr != Error::Success {
+        rep.payload[4..8].copy_from_slice(&(serr as u32).to_le_bytes());
+        let _ = syscall::ipc_send(sender, &rep);
+        return;
+    }
+    let mm_rep = j_wait_msg(|m| m.sender as usize == MM_PID && m.payload[0] == CMD_MM_CACHE);
+    rep.payload[4..8].copy_from_slice(&mm_rep.payload[4..8]);
+    rep.payload[8..16].copy_from_slice(&mm_rep.payload[8..16]);
     let _ = syscall::ipc_send(sender, &rep);
 }
 
@@ -3110,13 +3153,13 @@ fn apply_staged_boot_blueprint() {
     audit_str("\n");
 }
 
-fn mm_map_caller_lease(caller_pid: usize, va: usize, perm: usize) -> Result<(), Error> {
+fn mm_map_owned_block(hpa: usize, owner_pid: usize, va: usize, perm: usize) -> Result<(), Error> {
     let mut req = Message::new();
     req.payload[0] = CMD_MAP;
-    req.payload[4..12].copy_from_slice(&0u64.to_le_bytes());
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
     req.payload[12..20].copy_from_slice(&(va as u64).to_le_bytes());
     req.payload[20..28].copy_from_slice(&(perm as u64).to_le_bytes());
-    req.payload[28..32].copy_from_slice(&(caller_pid as u32).to_le_bytes());
+    req.payload[28..32].copy_from_slice(&(owner_pid as u32).to_le_bytes());
     let err = syscall::ipc_send(MM_PID, &req);
     if err != Error::Success {
         return Err(err);
@@ -3129,6 +3172,10 @@ fn mm_map_caller_lease(caller_pid: usize, va: usize, perm: usize) -> Result<(), 
     } else {
         Err(status)
     }
+}
+
+fn mm_map_caller_lease(caller_pid: usize, va: usize, perm: usize) -> Result<(), Error> {
+    mm_map_owned_block(0, caller_pid, va, perm)
 }
 
 fn push_bp_str(dst: &mut [u8], pos: &mut usize, s: &str) {
@@ -7465,6 +7512,970 @@ fn pop_pending() -> Option<Message> {
         None
     } else {
         Some(take_pending_at(0))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// E3-S4: Native Quarantine Sandbox Trial Runner (Host) & Confined Worker (Guest)
+// ---------------------------------------------------------------------------
+
+const QBOX_STAGE_ARGS_OFF: usize = IMAGE_CAP;
+const QBOX_STAGE_ARGS_MAX: usize = 256;
+const QBOX_STAGE_REPORT_OFF: usize = IMAGE_CAP + QBOX_STAGE_ARGS_MAX;
+const QBOX_STAGE_HDR_OFF: usize = QBOX_STAGE_REPORT_OFF + QBOX_REPORT_WIRE_LEN;
+const QBOX_GUEST_HDR_OFF: usize = QBOX_STAGE_ARGS_MAX;
+const QBOX_GUEST_PAYLOAD_OFF: usize = QBOX_GUEST_HDR_OFF + DYN_PKG_INSTALL_HDR_LEN;
+const QBOX_BOOT_DEADLINE_MS: u32 = 4_000;
+const QBOX_STREAM_DEADLINE_MS: u32 = 4_000;
+const QBOX_TRIAL_GRACE_MS: u32 = 2_000;
+
+static QBOX_TRIAL_SEQ: U32Cell = U32Cell(UnsafeCell::new(1));
+
+fn qbox_send_reliable(dst_ws: u8, bytes: &[u8], deadline: u64) -> Result<(), Error> {
+    loop {
+        match syscall::ws_send(dst_ws, bytes) {
+            Ok(()) => return Ok(()),
+            Err(Error::QueueFull) => {
+                if syscall::time() >= deadline {
+                    return Err(Error::NoData);
+                }
+                syscall::yield_wait(10_000);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn qbox_derive_trial_key(q_ws: usize, payload_len: usize) -> [u8; 16] {
+    let seq = unsafe {
+        let p = QBOX_TRIAL_SEQ.0.get();
+        let cur = *p;
+        *p = cur.wrapping_add(1);
+        cur
+    };
+    let mut h = blake3::Hasher::new();
+    h.update(b"SOS-QBOX-TRIAL-KEY-V1\0");
+    h.update(&syscall::time().to_le_bytes());
+    h.update(&(q_ws as u64).to_le_bytes());
+    h.update(&(payload_len as u64).to_le_bytes());
+    h.update(&seq.to_le_bytes());
+    let digest = h.finalize();
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&digest.as_bytes()[..16]);
+    key
+}
+
+fn handle_quarantine_trial(sender: usize, msg: &Message) {
+    let mut rep = Message::new();
+    rep.payload[0] = CMD_QUARANTINE_TRIAL;
+    if sender != ASM_PID {
+        obs_cap_check(sender, true);
+        rep.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
+        let _ = syscall::ipc_send(sender, &rep);
+        return;
+    }
+
+    let carrier = msg.payload[1];
+    let arg_count = msg.payload[2];
+    let stage_hpa = payload_u64(msg, 4) as usize;
+    let args_len = payload_u32(msg, 12) as usize;
+    let payload_len = payload_u32(msg, 16) as usize;
+    let caps_mask = payload_u32(msg, 20);
+    let raw_timeout = payload_u32(msg, 24);
+    let timeout_ms = if raw_timeout == 0 {
+        1500
+    } else {
+        raw_timeout.clamp(100, 15_000)
+    };
+    if !matches!(carrier, 1 | 2)
+        || arg_count > 8
+        || args_len > QBOX_STAGE_ARGS_MAX
+        || payload_len == 0
+        || payload_len > IMAGE_CAP
+    {
+        rep.payload[4..8].copy_from_slice(&(Error::InvalidArg as u32).to_le_bytes());
+        let _ = syscall::ipc_send(sender, &rep);
+        return;
+    }
+
+    if let Err(merr) = mm_map_owned_block(stage_hpa, ASM_PID, BLUEPRINT_CLIENT_VA_PM, PERM_RW) {
+        rep.payload[4..8].copy_from_slice(&(merr as u32).to_le_bytes());
+        let _ = syscall::ipc_send(sender, &rep);
+        return;
+    }
+
+    let (cerr, q_ws) = syscall::workspace(
+        shared::WS_OP_CREATE as usize,
+        shared::WS_CREATE_QUARANTINE,
+        0,
+    );
+    if cerr != Error::Success {
+        let _ = syscall::unmap_block(PM_PID, BLUEPRINT_CLIENT_VA_PM);
+        rep.payload[4..8].copy_from_slice(&(cerr as u32).to_le_bytes());
+        let _ = syscall::ipc_send(sender, &rep);
+        return;
+    }
+
+    // Drain any residual frames before initiating the cryptographic trial handshake.
+    let mut frame = [0u8; shared::WS_FRAME_MAX];
+    while syscall::ws_recv(&mut frame).is_ok() {}
+
+    let trial_key = qbox_derive_trial_key(q_ws, payload_len);
+    let q_ws_u8 = q_ws as u8;
+    let mut chan_spoof_detected = false;
+    let trial_outcome = (|| -> Result<QuarantineReport, Error> {
+        let boot_dl = syscall::time().saturating_add(ms_to_ticks(QBOX_BOOT_DEADLINE_MS));
+        let mut hello = [0u8; 32];
+        hello[0..4].copy_from_slice(b"QBH1");
+        hello[4] = carrier;
+        hello[5] = arg_count;
+        hello[6..8].copy_from_slice(&(args_len as u16).to_le_bytes());
+        hello[8..12].copy_from_slice(&(payload_len as u32).to_le_bytes());
+        hello[12..16].copy_from_slice(&caps_mask.to_le_bytes());
+        hello[16..32].copy_from_slice(&trial_key);
+        qbox_send_reliable(q_ws_u8, &hello, boot_dl)?;
+
+        let mut cfg = [0u8; 16];
+        cfg[0..4].copy_from_slice(b"QBC1");
+        cfg[4..8].copy_from_slice(&timeout_ms.to_le_bytes());
+        let cfg_mac = compute_qbox_mac(&trial_key, b"CFG1", &timeout_ms.to_le_bytes());
+        cfg[8..16].copy_from_slice(&cfg_mac);
+        qbox_send_reliable(q_ws_u8, &cfg, boot_dl)?;
+
+        // Wait for QBRY from quarantine worker.
+        let rdy_mac = compute_qbox_mac(&trial_key, b"RDY1", &[q_ws_u8]);
+        loop {
+            if let Ok((from, n)) = syscall::ws_recv(&mut frame) {
+                if from == q_ws_u8 && n == 16 && &frame[0..4] == b"QBRY" && frame[8..16] == rdy_mac {
+                    break;
+                }
+            }
+            if syscall::time() >= boot_dl {
+                return Err(Error::Io);
+            }
+            syscall::yield_wait(15_000);
+        }
+
+        // Stream [args (0..args_len) ++ hdr (128B) ++ payload (0..payload_len)] in 28-byte chunks with 4-frame ACK window.
+        let stream_dl = syscall::time().saturating_add(ms_to_ticks(QBOX_STREAM_DEADLINE_MS));
+        let total_stream = args_len + DYN_PKG_INSTALL_HDR_LEN + payload_len;
+        let mut sent_off = 0usize;
+        let mut seq = 0u16;
+        while sent_off < total_stream {
+            let mut window = 0usize;
+            while window < 4 && sent_off < total_stream {
+                let take = (total_stream - sent_off).min(28);
+                let mut pkt = [0u8; 32];
+                pkt[0] = b'Q';
+                pkt[1] = b'D';
+                pkt[2..4].copy_from_slice(&seq.to_le_bytes());
+                for i in 0..take {
+                    let pos = sent_off + i;
+                    pkt[4 + i] = if pos < args_len {
+                        vread8(BLUEPRINT_CLIENT_VA_PM + QBOX_STAGE_ARGS_OFF + pos)
+                    } else if pos < args_len + DYN_PKG_INSTALL_HDR_LEN {
+                        vread8(BLUEPRINT_CLIENT_VA_PM + QBOX_STAGE_HDR_OFF + (pos - args_len))
+                    } else {
+                        vread8(
+                            BLUEPRINT_CLIENT_VA_PM
+                                + (pos - args_len - DYN_PKG_INSTALL_HDR_LEN),
+                        )
+                    };
+                }
+                qbox_send_reliable(q_ws_u8, &pkt[..4 + take], stream_dl)?;
+                sent_off += take;
+                seq = seq.wrapping_add(1);
+                window += 1;
+            }
+            let ack_mac = compute_qbox_mac(&trial_key, b"ACK1", &seq.to_le_bytes());
+            loop {
+                if let Ok((from, n)) = syscall::ws_recv(&mut frame) {
+                    if from == q_ws_u8
+                        && n == 16
+                        && &frame[0..4] == b"QBAK"
+                        && frame[4..6] == seq.to_le_bytes()
+                        && frame[8..16] == ack_mac
+                    {
+                        break;
+                    }
+                }
+                if syscall::time() >= stream_dl {
+                    return Err(Error::Io);
+                }
+                syscall::yield_wait(10_000);
+            }
+        }
+
+        // Wait for pre-launch barrier QBLN before entering Phase 2 untrusted monitor.
+        let lnch_len_le = (total_stream as u32).to_le_bytes();
+        let lnch_mac = compute_qbox_mac(&trial_key, b"LNCH", &lnch_len_le);
+        loop {
+            if let Ok((from, n)) = syscall::ws_recv(&mut frame) {
+                if from == q_ws_u8
+                    && n == 16
+                    && &frame[0..4] == b"QBLN"
+                    && frame[4..8] == lnch_len_le
+                    && frame[8..16] == lnch_mac
+                {
+                    break;
+                }
+            }
+            if syscall::time() >= stream_dl {
+                return Err(Error::Io);
+            }
+            syscall::yield_wait(10_000);
+        }
+
+        // Phase 2: Candidate is live. Any unauthenticated frame from q_ws is a channel-spoofing escape attempt.
+        let run_start = syscall::time();
+        let run_dl = run_start
+            .saturating_add(ms_to_ticks(timeout_ms.saturating_add(QBOX_TRIAL_GRACE_MS)));
+        let mut pending_report: Option<[u8; QBOX_REPORT_WIRE_LEN]> = None;
+        loop {
+            while let Ok((from, n)) = syscall::ws_recv(&mut frame) {
+                if from != q_ws_u8 {
+                    continue;
+                }
+                if n == QBOX_REPORT_WIRE_LEN && &frame[0..4] == b"QBRP" {
+                    if pending_report.is_some() {
+                        chan_spoof_detected = true;
+                    }
+                    pending_report = Some(frame);
+                } else if n == 16 && &frame[0..4] == b"QBM1" {
+                    if let Some(raw_rep) = pending_report {
+                        let expect_mac = compute_qbox_mac(&trial_key, b"RES1", &raw_rep);
+                        if frame[8..16] == expect_mac {
+                            if let Some(decoded) = QuarantineReport::decode(&raw_rep) {
+                                return Ok(decoded);
+                            }
+                        }
+                    }
+                    chan_spoof_detected = true;
+                } else {
+                    chan_spoof_detected = true;
+                }
+            }
+            if syscall::time() >= run_dl {
+                let elapsed_ms = ((syscall::time().saturating_sub(run_start)) / 10_000) as u32;
+                return Ok(QuarantineReport {
+                    verdict: if chan_spoof_detected {
+                        QBOX_VERDICT_CAP_DENIED
+                    } else {
+                        QBOX_VERDICT_TIMEOUT
+                    },
+                    carrier,
+                    sandbox_ws: q_ws_u8,
+                    status_bits: 0,
+                    exit_code: EXIT_STATUS_SIGKILL,
+                    cap_checks: 0,
+                    cap_denials: 0,
+                    page_faults: 0,
+                    fault_cause: 0,
+                    syscalls: 0,
+                    ipc_sent: 0,
+                    elapsed_ms,
+                });
+            }
+            syscall::yield_wait(15_000);
+        }
+    })();
+
+    let (merr, hs_denials) = syscall::workspace(shared::WS_OP_CHAN_METRICS as usize, q_ws, 3);
+    let (derr, _) = syscall::workspace(shared::WS_OP_DESTROY as usize, q_ws, 0);
+    // Drain any trailing frames emitted right before VM teardown.
+    while syscall::ws_recv(&mut frame).is_ok() {}
+
+    let mut report = match trial_outcome {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = syscall::unmap_block(PM_PID, BLUEPRINT_CLIENT_VA_PM);
+            rep.payload[4..8].copy_from_slice(&(e as u32).to_le_bytes());
+            let _ = syscall::ipc_send(sender, &rep);
+            return;
+        }
+    };
+    report.carrier = carrier;
+    report.sandbox_ws = q_ws_u8;
+    if derr == Error::Success {
+        report.status_bits |= QuarantineReport::FLAG_DESTROYED;
+    }
+    let extra_denials = (if merr == Error::Success {
+        hs_denials.min(u16::MAX as usize) as u16
+    } else {
+        0
+    })
+    .saturating_add(u16::from(chan_spoof_detected));
+    if extra_denials > 0 {
+        report.cap_checks = report.cap_checks.saturating_add(extra_denials);
+        report.cap_denials = report.cap_denials.saturating_add(extra_denials);
+        if matches!(report.verdict, QBOX_VERDICT_PASS | QBOX_VERDICT_EXIT_NONZERO) {
+            report.verdict = QBOX_VERDICT_CAP_DENIED;
+        }
+    }
+
+    let wire = report.encode();
+    for (i, &b) in wire.iter().enumerate() {
+        vwrite8(BLUEPRINT_CLIENT_VA_PM + QBOX_STAGE_REPORT_OFF + i, b);
+    }
+    let _ = syscall::unmap_block(PM_PID, BLUEPRINT_CLIENT_VA_PM);
+    rep.payload[4..8].copy_from_slice(&0u32.to_le_bytes());
+    let _ = syscall::ipc_send(sender, &rep);
+}
+
+fn qbox_format_ms_arg(mut ms: u32, out: &mut [u8; 16]) -> usize {
+    let mut digits = [0u8; 10];
+    let mut i = digits.len();
+    loop {
+        i -= 1;
+        digits[i] = b'0' + (ms % 10) as u8;
+        ms /= 10;
+        if ms == 0 {
+            break;
+        }
+    }
+    let dlen = digits.len() - i;
+    out[..dlen].copy_from_slice(&digits[i..]);
+    out[dlen] = b'm';
+    out[dlen + 1] = b's';
+    dlen + 2
+}
+
+fn qbox_spawn_watchdog(timeout_ms: u32) -> Option<usize> {
+    let elf_bytes = sos_services::system_image::boot_image().and_then(|img| img.find("sleep"))?;
+    let pie_base = next_pie_load_base(0x7162_6f78_7764u64 ^ u64::from(timeout_ms));
+    let plan = ElfPlan::parse(elf_bytes, pie_base).ok()?;
+    if plan.pages().iter().any(|p| {
+        p.va == startup::NATIVE_VA || (USER_STACK_GUARD_VA..USER_STACK_TOP_VA).contains(&p.va)
+    }) {
+        return None;
+    }
+    let (cerr, pid) = create_app(PM_PID, 0, 0, plan.entry_va, None);
+    if cerr != Error::Success || pid == 0 {
+        return None;
+    }
+    if mm_commit_set(pid, ELASTIC_STACK_RESERVE_PAGES) != Error::Success {
+        abort_suspended_elf(pid, 0);
+        return None;
+    }
+    let mut page_buf = [0u8; ELF_PAGE_SIZE];
+    for spec in plan.pages() {
+        if plan.fill_page(elf_bytes, spec.va, &mut page_buf).is_err() {
+            abort_suspended_elf(pid, 0);
+            return None;
+        }
+        let Some(pg) = mm_alloc_page(pid, spec.va, PAGE_SCRATCH_VA_PM) else {
+            abort_suspended_elf(pid, 0);
+            return None;
+        };
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                page_buf.as_ptr(),
+                PAGE_SCRATCH_VA_PM as *mut u8,
+                ELF_PAGE_SIZE,
+            );
+        }
+        let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
+        if syscall::map_page(pid, spec.va, pg, spec.perm) != Error::Success {
+            abort_suspended_elf(pid, 0);
+            return None;
+        }
+    }
+    for i in 0..INITIAL_STACK_PAGES {
+        let sva = STACK_BOTTOM_VA + i * ELF_PAGE_SIZE;
+        let Some(sgpa) = mm_alloc_page(pid, sva, 0) else {
+            abort_suspended_elf(pid, 0);
+            return None;
+        };
+        if syscall::map_page(pid, sva, sgpa, PAGE_PERM_RW) != Error::Success {
+            abort_suspended_elf(pid, 0);
+            return None;
+        }
+    }
+    let mut ms_buf = [0u8; 16];
+    let ms_len = qbox_format_ms_arg(timeout_ms, &mut ms_buf);
+    ms_buf[ms_len] = 0;
+    let ctx = Startup {
+        argv: &ms_buf[..ms_len + 1],
+        env: &[],
+        flags: 0,
+        stdin_len: 0,
+        stdin_pipe: 0,
+        stdout_pipe: 0,
+        package: None,
+    };
+    let Some(argv_gpa) = mm_alloc_page(pid, startup::NATIVE_VA, PAGE_SCRATCH_VA_PM) else {
+        abort_suspended_elf(pid, 0);
+        return None;
+    };
+    ctx.write_to(PAGE_SCRATCH_VA_PM);
+    let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
+    if syscall::map_page(pid, startup::NATIVE_VA, argv_gpa, PAGE_PERM_R) != Error::Success {
+        abort_suspended_elf(pid, 0);
+        return None;
+    }
+    if syscall::watch(pid, WATCH_OP_REGISTER as usize) != Error::Success {
+        abort_suspended_elf(pid, 0);
+        return None;
+    }
+    obs_init_pie_at(
+        pid,
+        plan.pages().len() + INITIAL_STACK_PAGES + 1,
+        pie_base,
+        aslr_entropy_code(),
+    );
+    if syscall::process_start(pid, plan.entry_va, STACK_TOP_VA) != Error::Success {
+        let _ = syscall::watch(pid, WATCH_OP_CLEAR as usize);
+        abort_suspended_elf(pid, 0);
+        return None;
+    }
+    Some(pid)
+}
+
+fn qbox_spawn_candidate_elf(
+    elf_bytes: &[u8],
+    argv: &[u8],
+    app_pkg: AppPackage,
+) -> Result<usize, Error> {
+    if detect_format("", elf_bytes) != BinaryFormat::Elf64 {
+        return Err(Error::InvalidArg);
+    }
+    let output_span = stdout::NATIVE_VA..stdout::NATIVE_VA + stdout::PAGES * ELF_PAGE_SIZE;
+    let pie_base = next_pie_load_base(0x7162_6f78_656c_66u64 ^ (elf_bytes.len() as u64));
+    let Ok(plan) = ElfPlan::parse(elf_bytes, pie_base) else {
+        return Err(Error::InvalidArg);
+    };
+    if plan.pages().iter().any(|p| {
+        p.va == startup::NATIVE_VA
+            || (USER_STACK_GUARD_VA..USER_STACK_TOP_VA).contains(&p.va)
+            || output_span.contains(&p.va)
+    }) {
+        return Err(Error::InvalidArg);
+    }
+    let (cerr, pid) = create_app(PM_PID, 0, 0, plan.entry_va, Some(app_pkg));
+    if cerr != Error::Success || pid == 0 {
+        return Err(if cerr == Error::Success {
+            Error::NoFreeSlot
+        } else {
+            cerr
+        });
+    }
+    let commit_err = mm_commit_set(pid, ELASTIC_STACK_RESERVE_PAGES);
+    if commit_err != Error::Success {
+        abort_suspended_elf(pid, 0);
+        return Err(commit_err);
+    }
+    let mut page_buf = [0u8; ELF_PAGE_SIZE];
+    for spec in plan.pages() {
+        if plan.fill_page(elf_bytes, spec.va, &mut page_buf).is_err() {
+            abort_suspended_elf(pid, 0);
+            return Err(Error::InvalidArg);
+        }
+        let Some(pg) = mm_alloc_page(pid, spec.va, PAGE_SCRATCH_VA_PM) else {
+            abort_suspended_elf(pid, 0);
+            return Err(Error::NoFreeSlot);
+        };
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                page_buf.as_ptr(),
+                PAGE_SCRATCH_VA_PM as *mut u8,
+                ELF_PAGE_SIZE,
+            );
+        }
+        let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
+        if syscall::map_page(pid, spec.va, pg, spec.perm) != Error::Success {
+            abort_suspended_elf(pid, 0);
+            return Err(Error::InvalidArg);
+        }
+    }
+    for i in 0..INITIAL_STACK_PAGES {
+        let sva = STACK_BOTTOM_VA + i * ELF_PAGE_SIZE;
+        let Some(sgpa) = mm_alloc_page(pid, sva, 0) else {
+            abort_suspended_elf(pid, 0);
+            return Err(Error::NoFreeSlot);
+        };
+        if syscall::map_page(pid, sva, sgpa, PAGE_PERM_RW) != Error::Success {
+            abort_suspended_elf(pid, 0);
+            return Err(Error::InvalidArg);
+        }
+    }
+    let ctx = Startup {
+        argv,
+        env: &[],
+        flags: stdout::CAPTURE,
+        stdin_len: 0,
+        stdin_pipe: 0,
+        stdout_pipe: 0,
+        package: Some(app_pkg),
+    };
+    let Some(argv_gpa) = mm_alloc_page(pid, startup::NATIVE_VA, PAGE_SCRATCH_VA_PM) else {
+        abort_suspended_elf(pid, 0);
+        return Err(Error::NoFreeSlot);
+    };
+    ctx.write_to(PAGE_SCRATCH_VA_PM);
+    vwrite32(PAGE_SCRATCH_VA_PM + stdout::STARTUP_FLAGS_OFF, stdout::CAPTURE);
+    let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
+    if syscall::map_page(pid, startup::NATIVE_VA, argv_gpa, PAGE_PERM_R) != Error::Success {
+        abort_suspended_elf(pid, 0);
+        return Err(Error::InvalidArg);
+    }
+    for p in 0..stdout::PAGES {
+        let ova = stdout::NATIVE_VA + p * ELF_PAGE_SIZE;
+        let Some(ogpa) = mm_alloc_page(pid, ova, 0) else {
+            abort_suspended_elf(pid, 0);
+            return Err(Error::NoFreeSlot);
+        };
+        if syscall::map_page(pid, ova, ogpa, PAGE_PERM_RW) != Error::Success {
+            abort_suspended_elf(pid, 0);
+            return Err(Error::InvalidArg);
+        }
+    }
+    if syscall::watch(pid, WATCH_OP_REGISTER as usize) != Error::Success {
+        abort_suspended_elf(pid, 0);
+        return Err(Error::InvalidArg);
+    }
+    obs_init_pie_at(
+        pid,
+        plan.pages().len() + INITIAL_STACK_PAGES + 1 + stdout::PAGES,
+        pie_base,
+        aslr_entropy_code(),
+    );
+    if syscall::process_start(pid, plan.entry_va, STACK_TOP_VA) != Error::Success {
+        let _ = syscall::watch(pid, WATCH_OP_CLEAR as usize);
+        abort_suspended_elf(pid, 0);
+        return Err(Error::InvalidArg);
+    }
+    Ok(pid)
+}
+
+fn qbox_spawn_candidate_wasm(
+    wasm_bytes: &[u8],
+    argv: &[u8],
+    app_pkg: AppPackage,
+) -> Result<(usize, usize), Error> {
+    if detect_format("", wasm_bytes) != BinaryFormat::Wasm || wasm_bytes.len() > EXEC_MODULE_MAX {
+        return Err(Error::InvalidArg);
+    }
+    let exec_w = mm_alloc(WASM_W_VA_PM);
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            wasm_bytes.as_ptr(),
+            (WASM_W_VA_PM + EXEC_MODULE_OFF) as *mut u8,
+            wasm_bytes.len(),
+        );
+    }
+    let ctx = Startup {
+        argv,
+        env: &[],
+        flags: stdout::CAPTURE,
+        stdin_len: 0,
+        stdin_pipe: 0,
+        stdout_pipe: 0,
+        package: Some(app_pkg),
+    };
+    ctx.write_to(WASM_W_VA_PM + startup::WASM_BLOCK_OFF);
+    unsafe {
+        (&mut *((WASM_W_VA_PM + stdout::WASM_BLOCK_OFF) as *mut stdout::Output)).reset();
+    }
+    let Some(elf_bytes) = boot_service_image().and_then(|img| img.find("service-exec")) else {
+        let _ = mm_free(exec_w);
+        return Err(Error::NotFound);
+    };
+    let pie_base = next_pie_load_base(0x7162_6f78_7761_736du64 ^ (exec_w as u64));
+    let Ok(plan) = ElfPlan::parse(elf_bytes, pie_base) else {
+        let _ = mm_free(exec_w);
+        return Err(Error::InvalidArg);
+    };
+    if plan.pages().iter().any(|p| {
+        (USER_STACK_GUARD_VA..USER_STACK_TOP_VA).contains(&p.va)
+            || (EXEC_W_VA..EXEC_W_VA + MEGAPAGE).contains(&p.va)
+    }) {
+        let _ = mm_free(exec_w);
+        return Err(Error::InvalidArg);
+    }
+    let (cerr, pid) = create_app(PM_PID, 0, 0, plan.entry_va, Some(app_pkg));
+    if cerr != Error::Success || pid == 0 {
+        let _ = mm_free(exec_w);
+        return Err(if cerr == Error::Success {
+            Error::NoFreeSlot
+        } else {
+            cerr
+        });
+    }
+    let commit_err = mm_commit_set(pid, ELASTIC_STACK_RESERVE_PAGES);
+    if commit_err != Error::Success {
+        abort_suspended_elf(pid, exec_w);
+        return Err(commit_err);
+    }
+    let mut page_buf = [0u8; ELF_PAGE_SIZE];
+    for spec in plan.pages() {
+        if plan.fill_page(elf_bytes, spec.va, &mut page_buf).is_err() {
+            abort_suspended_elf(pid, exec_w);
+            return Err(Error::InvalidArg);
+        }
+        let Some(pg) = mm_alloc_page(pid, spec.va, PAGE_SCRATCH_VA_PM) else {
+            abort_suspended_elf(pid, exec_w);
+            return Err(Error::NoFreeSlot);
+        };
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                page_buf.as_ptr(),
+                PAGE_SCRATCH_VA_PM as *mut u8,
+                ELF_PAGE_SIZE,
+            );
+        }
+        let _ = syscall::unmap_page(PM_PID, PAGE_SCRATCH_VA_PM);
+        if syscall::map_page(pid, spec.va, pg, spec.perm) != Error::Success {
+            abort_suspended_elf(pid, exec_w);
+            return Err(Error::InvalidArg);
+        }
+    }
+    for i in 0..INITIAL_STACK_PAGES {
+        let sva = STACK_BOTTOM_VA + i * ELF_PAGE_SIZE;
+        let Some(sgpa) = mm_alloc_page(pid, sva, 0) else {
+            abort_suspended_elf(pid, exec_w);
+            return Err(Error::NoFreeSlot);
+        };
+        if syscall::map_page(pid, sva, sgpa, PAGE_PERM_RW) != Error::Success {
+            abort_suspended_elf(pid, exec_w);
+            return Err(Error::InvalidArg);
+        }
+    }
+    if syscall::map_block(pid, EXEC_W_VA, exec_w, PERM_RW) != Error::Success {
+        abort_suspended_elf(pid, exec_w);
+        return Err(Error::InvalidArg);
+    }
+    mm_bind_lease(exec_w, pid, EXEC_W_VA);
+    obs_init_pie_at(
+        pid,
+        plan.pages().len() + INITIAL_STACK_PAGES,
+        pie_base,
+        aslr_entropy_code(),
+    );
+    if syscall::watch(pid, WATCH_OP_REGISTER as usize) != Error::Success {
+        abort_suspended_elf(pid, exec_w);
+        return Err(Error::InvalidArg);
+    }
+    if syscall::process_start(pid, plan.entry_va, STACK_TOP_VA) != Error::Success {
+        let _ = syscall::watch(pid, WATCH_OP_CLEAR as usize);
+        abort_suspended_elf(pid, exec_w);
+        return Err(Error::InvalidArg);
+    }
+    let mut go = Message::new();
+    go.payload[0..4].copy_from_slice(&EXEC_GO_WASM.to_le_bytes());
+    go.payload[4..8].copy_from_slice(&(wasm_bytes.len() as u32).to_le_bytes());
+    go.payload[8..12].copy_from_slice(&stdout::CAPTURE.to_le_bytes());
+    go.payload[12..16].copy_from_slice(&0u32.to_le_bytes());
+    go.payload[16..20].copy_from_slice(&app_pkg.id.to_le_bytes());
+    if syscall::ipc_send(pid, &go) != Error::Success {
+        let _ = syscall::watch(pid, WATCH_OP_CLEAR as usize);
+        let _ = syscall::process_abort(pid);
+        release_process_resources(pid);
+        let _ = mm_free(exec_w);
+        return Err(Error::Io);
+    }
+    Ok((pid, exec_w))
+}
+
+fn qbox_snapshot_metrics(pid: usize, report: &mut QuarantineReport) {
+    let mut raw = [0u64; 5];
+    let (merr, _) = syscall::proc_metrics(pid, raw.as_mut_ptr());
+    if merr == Error::Success {
+        report.ipc_sent = raw[0].min(u32::MAX as u64) as u32;
+        report.syscalls = raw[3].min(u32::MAX as u64) as u32;
+        report.page_faults = raw[4].min(u16::MAX as u64) as u16;
+    }
+    if pid > 0 && pid < MAX_PROCS {
+        let o = unsafe { (*OBS.0.get())[pid] };
+        report.cap_checks = o.cap_checks;
+        report.cap_denials = o.cap_denials;
+    }
+}
+
+fn quarantine_worker_loop(ws: usize, stage_hpa: usize) -> ! {
+    let stage_va = shell_sess_pm_va(0);
+    let mut frame = [0u8; shared::WS_FRAME_MAX];
+
+    // 1. Receive QBH1 + QBC1 from parent workspace.
+    let (parent_ws, carrier, arg_count, args_len, payload_len, caps_mask, trial_key) = loop {
+        if let Ok((from, n)) = syscall::ws_recv(&mut frame) {
+            if n == 32 && &frame[0..4] == b"QBH1" {
+                let c = frame[4];
+                let ac = frame[5];
+                let al = u16::from_le_bytes([frame[6], frame[7]]) as usize;
+                let pl = u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]) as usize;
+                let cm = u32::from_le_bytes([frame[12], frame[13], frame[14], frame[15]]);
+                let mut tk = [0u8; 16];
+                tk.copy_from_slice(&frame[16..32]);
+                if matches!(c, 1 | 2) && ac <= 8 && al <= QBOX_STAGE_ARGS_MAX && pl > 0 && pl <= IMAGE_CAP {
+                    break (from, c, ac, al, pl, cm, tk);
+                }
+            }
+        }
+        syscall::yield_wait(15_000);
+    };
+    let timeout_ms = loop {
+        if let Ok((from, n)) = syscall::ws_recv(&mut frame) {
+            if from == parent_ws && n == 16 && &frame[0..4] == b"QBC1" {
+                let ms = u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]);
+                let expect = compute_qbox_mac(&trial_key, b"CFG1", &ms.to_le_bytes());
+                if frame[8..16] == expect {
+                    break ms.clamp(100, 15_000);
+                }
+            }
+        }
+        syscall::yield_wait(10_000);
+    };
+
+    let far_dl = syscall::time().saturating_add(ms_to_ticks(60_000));
+    let mut rdy = [0u8; 16];
+    rdy[0..4].copy_from_slice(b"QBRY");
+    let rdy_mac = compute_qbox_mac(&trial_key, b"RDY1", &[ws as u8]);
+    rdy[8..16].copy_from_slice(&rdy_mac);
+    let _ = qbox_send_reliable(parent_ws, &rdy, far_dl);
+
+    // 2. Receive streamed [args ++ 128B DynPkgInstallHeader ++ binary payload] with 4-frame window ACKs.
+    let total_stream = args_len + DYN_PKG_INSTALL_HDR_LEN + payload_len;
+    let mut got_off = 0usize;
+    let mut expect_seq = 0u16;
+    let mut in_win = 0usize;
+    while got_off < total_stream {
+        if let Ok((from, n)) = syscall::ws_recv(&mut frame) {
+            if from == parent_ws
+                && n > 4
+                && frame[0] == b'Q'
+                && frame[1] == b'D'
+                && u16::from_le_bytes([frame[2], frame[3]]) == expect_seq
+            {
+                let take = (n - 4).min(total_stream - got_off);
+                for i in 0..take {
+                    let pos = got_off + i;
+                    if pos < args_len {
+                        vwrite8(stage_va + pos, frame[4 + i]);
+                    } else {
+                        vwrite8(stage_va + QBOX_GUEST_HDR_OFF + (pos - args_len), frame[4 + i]);
+                    }
+                }
+                got_off += take;
+                expect_seq = expect_seq.wrapping_add(1);
+                in_win += 1;
+                if in_win == 4 || got_off == total_stream {
+                    in_win = 0;
+                    let mut ack = [0u8; 16];
+                    ack[0..4].copy_from_slice(b"QBAK");
+                    ack[4..6].copy_from_slice(&expect_seq.to_le_bytes());
+                    let ack_mac = compute_qbox_mac(&trial_key, b"ACK1", &expect_seq.to_le_bytes());
+                    ack[8..16].copy_from_slice(&ack_mac);
+                    let _ = qbox_send_reliable(parent_ws, &ack, far_dl);
+                }
+                continue;
+            }
+        }
+        syscall::yield_wait(10_000);
+    }
+    while syscall::ws_recv(&mut frame).is_ok() {}
+
+    // 2.5. Register candidate identity in disposable RAMDISK service-store (slot 16) so service-vfs
+    // mounts the exact ADR-T2 7-root PackageOwner namespace (/app, /deps, /data, /tmp/<own>) and audits /safe.
+    let mut ireq = Message::new();
+    ireq.payload[0] = CMD_DYN_PKG_INSTALL;
+    ireq.payload[4..12].copy_from_slice(&(stage_hpa as u64).to_le_bytes());
+    ireq.payload[12..16]
+        .copy_from_slice(&((DYN_PKG_INSTALL_HDR_LEN + payload_len) as u32).to_le_bytes());
+    ireq.payload[20..24].copy_from_slice(&(QBOX_GUEST_HDR_OFF as u32).to_le_bytes());
+    let mut pkg_slot = DYN_PKG_SLOT_BASE as u8;
+    if syscall::ipc_send(ST_PID, &ireq) == Error::Success {
+        let irep =
+            j_wait_msg(|m| m.sender as usize == ST_PID && m.payload[0] == CMD_DYN_PKG_INSTALL);
+        if payload_u32(&irep, 4) == STORE_ERR_SUCCESS {
+            pkg_slot = (payload_u64(&irep, 8) as usize).clamp(DYN_PKG_SLOT_BASE, 31) as u8;
+        }
+    }
+
+    // 3. Emit pre-launch barrier QBLN right before spawning the untrusted candidate.
+    let mut lnch = [0u8; 16];
+    lnch[0..4].copy_from_slice(b"QBLN");
+    let lnch_len_le = (total_stream as u32).to_le_bytes();
+    lnch[4..8].copy_from_slice(&lnch_len_le);
+    let lnch_mac = compute_qbox_mac(&trial_key, b"LNCH", &lnch_len_le);
+    lnch[8..16].copy_from_slice(&lnch_mac);
+    let _ = qbox_send_reliable(parent_ws, &lnch, far_dl);
+
+    // 4. Construct NUL-separated Startup.argv & strict confined AppPackage (!CAP_SAFE_ACCESS, 0 /safe lease, 0 /mnt grant).
+    let args_raw = unsafe { core::slice::from_raw_parts(stage_va as *const u8, args_len) };
+    let _ = arg_count;
+    let payload_bytes = unsafe {
+        core::slice::from_raw_parts(
+            (stage_va + QBOX_GUEST_PAYLOAD_OFF) as *const u8,
+            payload_len,
+        )
+    };
+    let app_pkg = AppPackage::new(
+        u32::from(pkg_slot) + 1,
+        caps_mask & !CAP_SAFE_ACCESS,
+        pkg_slot,
+        1,
+    );
+
+    let mut report = QuarantineReport {
+        verdict: QBOX_VERDICT_LOAD_ERR,
+        carrier,
+        sandbox_ws: ws as u8,
+        status_bits: 0,
+        exit_code: 0,
+        cap_checks: 0,
+        cap_denials: 0,
+        page_faults: 0,
+        fault_cause: 0,
+        syscalls: 0,
+        ipc_sent: 0,
+        elapsed_ms: 0,
+    };
+
+    let wdog_opt = qbox_spawn_watchdog(timeout_ms);
+    let mut wdog_pid = wdog_opt.unwrap_or(0);
+    let start_ticks = syscall::time();
+    let deadline = start_ticks.saturating_add(ms_to_ticks(timeout_ms));
+
+    let spawn_res = if carrier == 1 {
+        qbox_spawn_candidate_elf(payload_bytes, args_raw, app_pkg).map(|pid| (pid, 0))
+    } else {
+        qbox_spawn_candidate_wasm(payload_bytes, args_raw, app_pkg)
+    };
+
+    match spawn_res {
+        Err(_) => {
+            report.verdict = QBOX_VERDICT_LOAD_ERR;
+            report.exit_code = 127;
+        }
+        Ok((cand_pid, wasm_w)) => {
+            let mut cand_alive = true;
+            let mut got_exit_req = false;
+            let mut metrics_captured = false;
+            let mut timed_out = false;
+            let mut wasm_stage: u32 = RESULT_OK;
+
+            while cand_alive {
+                let msg = next_msg();
+                let sender = msg.sender as usize;
+                if msg.payload[0..4] == MAGIC_PAGE_FAULT.to_le_bytes() {
+                    if sender == 0 {
+                        service_page_fault(&msg);
+                    }
+                } else if msg.payload[0..4] == MAGIC_DEATH.to_le_bytes() {
+                    if sender == cand_pid {
+                        if !metrics_captured {
+                            qbox_snapshot_metrics(cand_pid, &mut report);
+                            metrics_captured = true;
+                        }
+                        report.fault_cause = payload_u32(&msg, DEATH_CAUSE_OFF) as u16;
+                        if !got_exit_req {
+                            report.exit_code = payload_u32(&msg, DEATH_STATUS_OFF);
+                        }
+                        release_process_resources(cand_pid);
+                        cand_alive = false;
+                    } else if wdog_pid != 0 && sender == wdog_pid {
+                        release_process_resources(wdog_pid);
+                        wdog_pid = 0;
+                        if cand_alive {
+                            timed_out = true;
+                            qbox_snapshot_metrics(cand_pid, &mut report);
+                            metrics_captured = true;
+                            let _ = syscall::watch(cand_pid, WATCH_OP_CLEAR as usize);
+                            let _ = syscall::process_abort(cand_pid);
+                            release_process_resources(cand_pid);
+                            cand_alive = false;
+                        }
+                    }
+                } else if wdog_pid != 0 && sender == wdog_pid && msg.payload[0] == CMD_EXIT_REQUEST {
+                    let _ = syscall::watch(wdog_pid, WATCH_OP_CLEAR as usize);
+                    grant_exit(wdog_pid);
+                    release_process_resources(wdog_pid);
+                    wdog_pid = 0;
+                    if cand_alive {
+                        timed_out = true;
+                        qbox_snapshot_metrics(cand_pid, &mut report);
+                        metrics_captured = true;
+                        let _ = syscall::watch(cand_pid, WATCH_OP_CLEAR as usize);
+                        let _ = syscall::process_abort(cand_pid);
+                        release_process_resources(cand_pid);
+                        cand_alive = false;
+                    }
+                } else if carrier == 2
+                    && sender == cand_pid
+                    && payload_u32(&msg, 0) == EXEC_RESULT_MAGIC
+                {
+                    wasm_stage = payload_u32(&msg, 4);
+                } else if sender == cand_pid && msg.payload[0] == CMD_EXIT_REQUEST {
+                    got_exit_req = true;
+                    report.exit_code = payload_u32(&msg, 4);
+                    qbox_snapshot_metrics(cand_pid, &mut report);
+                    metrics_captured = true;
+                    grant_exit(cand_pid);
+                } else if sender < SHELL_PID {
+                    match msg.payload[0] {
+                        CMD_CAP_QUERY => handle_cap_query(&msg),
+                        CMD_CAP_QUERY_SCOPED => handle_cap_query_scoped(&msg),
+                        _ => {}
+                    }
+                } else if sender == cand_pid {
+                    // Untrusted candidate attempted direct privileged PM RPC escalation!
+                    obs_cap_check(cand_pid, true);
+                    let mut deny = Message::new();
+                    deny.payload[0] = msg.payload[0];
+                    deny.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
+                    let _ = syscall::ipc_send(cand_pid, &deny);
+                }
+
+                if cand_alive && syscall::time() >= deadline {
+                    timed_out = true;
+                    if !metrics_captured {
+                        qbox_snapshot_metrics(cand_pid, &mut report);
+                    }
+                    let _ = syscall::watch(cand_pid, WATCH_OP_CLEAR as usize);
+                    let _ = syscall::process_abort(cand_pid);
+                    release_process_resources(cand_pid);
+                    cand_alive = false;
+                }
+            }
+
+            if wasm_w != 0 {
+                let _ = mm_free(wasm_w);
+            }
+            report.elapsed_ms = ((syscall::time().saturating_sub(start_ticks)) / 10_000) as u32;
+            report.verdict = if timed_out {
+                report.exit_code = EXIT_STATUS_SIGKILL;
+                QBOX_VERDICT_TIMEOUT
+            } else if report.fault_cause != 0 || (carrier == 2 && wasm_stage == RESULT_EXEC_ERROR) {
+                QBOX_VERDICT_FAULT
+            } else if carrier == 2 && wasm_stage != RESULT_OK {
+                QBOX_VERDICT_LOAD_ERR
+            } else if report.cap_denials > 0 {
+                QBOX_VERDICT_CAP_DENIED
+            } else if report.exit_code != 0 {
+                QBOX_VERDICT_EXIT_NONZERO
+            } else {
+                QBOX_VERDICT_PASS
+            };
+        }
+    }
+
+    if wdog_pid != 0 {
+        let _ = syscall::watch(wdog_pid, WATCH_OP_CLEAR as usize);
+        let _ = syscall::process_abort(wdog_pid);
+        release_process_resources(wdog_pid);
+    }
+
+    let rep_wire = report.encode();
+    let res_dl = syscall::time().saturating_add(ms_to_ticks(10_000));
+    let _ = qbox_send_reliable(parent_ws, &rep_wire, res_dl);
+    let mut mac_frame = [0u8; 16];
+    mac_frame[0..4].copy_from_slice(b"QBM1");
+    let mac = compute_qbox_mac(&trial_key, b"RES1", &rep_wire);
+    mac_frame[8..16].copy_from_slice(&mac);
+    let _ = qbox_send_reliable(parent_ws, &mac_frame, res_dl);
+
+    loop {
+        syscall::yield_wait(200_000);
     }
 }
 

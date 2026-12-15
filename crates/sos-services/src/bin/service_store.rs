@@ -38,9 +38,9 @@ use sos_services::exec_protocol::EXEC_MODULE_MAX;
 use sos_services::grant::{decode_scoped_query_reply, encode_scoped_query_req, QueryScope};
 use sos_services::mm_protocol::{CMD_MAP, MM_MAP_OWNER_VERIFIED_PROXY, PERM_R, PERM_RW};
 use sos_services::package_image::{
-    boot_catalog, compute_content_digest, compute_dyn_pkg_revision, Carrier, DynPkgInstallHeader,
-    DynPkgMeta, DynPkgTable, UnifiedCatalog, DYN_PKG_INSTALL_HDR_LEN, DYN_PKG_META_PARTS,
-    DYN_PKG_SLOT_BASE, MAX_DYN_PACKAGES,
+    boot_catalog, compute_content_digest, compute_dyn_pkg_revision, valid_dyn_pkg_flags, Carrier,
+    DynPkgInstallHeader, DynPkgMeta, DynPkgTable, UnifiedCatalog, DYN_PKG_INSTALL_HDR_LEN,
+    DYN_PKG_META_PARTS, DYN_PKG_SLOT_BASE, MAX_DYN_PACKAGES,
 };
 use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, MM_PID, PM_PID};
 
@@ -55,7 +55,8 @@ use sos_services::store_protocol::{
     encode_gc_compact_reply, encode_volume_usage_reply, GcCompactInfo, VolumeUsageInfo,
     ASM_PID, BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
     CMD_COMMIT_FS_ROOT, CMD_CREATE_BRANCH_ROOT, CMD_CURRENT_BRANCH, CMD_DELETE_BRANCH,
-    CMD_DYN_PKG_INSTALL, CMD_DYN_PKG_QUERY, CMD_DYN_PKG_REMOVE, CMD_EXPORT_ARCHIVE, CMD_FS_ROOT,
+    CMD_DYN_PKG_INSTALL, CMD_DYN_PKG_QUERY, CMD_DYN_PKG_REMOVE, CMD_DYN_PKG_SET_FLAGS,
+    CMD_EXPORT_ARCHIVE, CMD_FS_ROOT,
     CMD_GC_COMPACT, CMD_GET_RAW_CHUNK, CMD_GET_SYNC_CLASS, CMD_GO, CMD_HISTORY,
     CMD_IMPORT_ARCHIVE, CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS,
     CMD_LOAD_BLUEPRINT, CMD_LOAD_PACKAGES, CMD_LOAD_POLICY, CMD_PURGE_TRASH, CMD_PUT_DETACHED,
@@ -251,6 +252,7 @@ fn dispatch_store_cmd(repo: &mut StoreRepo, msg: &Message) -> bool {
         CMD_DYN_PKG_INSTALL => handle_dyn_pkg_install(repo, msg),
         CMD_DYN_PKG_REMOVE => handle_dyn_pkg_remove(repo, msg),
         CMD_DYN_PKG_QUERY => handle_dyn_pkg_query(&*repo, msg),
+        CMD_DYN_PKG_SET_FLAGS => handle_dyn_pkg_set_flags(repo, msg),
         _ => return false,
     }
     true
@@ -1595,6 +1597,7 @@ pub(crate) fn persisted_to_dyn_meta(p: &PersistedDynPackage) -> Option<DynPkgMet
     m.source_len = p.source.len() as u8;
     m.name_len = p.name.len() as u8;
     m.version_len = p.version.len() as u8;
+    m.flags = p.flags;
     m.caps = p.caps;
     m.tenant_mask = p.tenant_mask;
     m.payload_len = p.payload_len;
@@ -1720,7 +1723,7 @@ fn handle_get_raw_chunk(repo: &StoreRepo, msg: &Message) {
 }
 
 fn handle_dyn_pkg_install(repo: &mut StoreRepo, msg: &Message) {
-    if msg.sender as usize != ASM_PID {
+    if !matches!(msg.sender as usize, ASM_PID | PM_PID) {
         reply(CMD_DYN_PKG_INSTALL, ERR_CAP_DENIED, 0, 0);
         return;
     }
@@ -1797,6 +1800,11 @@ fn handle_dyn_pkg_install(repo: &mut StoreRepo, msg: &Message) {
     };
     let digest = compute_content_digest(payload);
     let payload_len = payload.len() as u32;
+    if !valid_dyn_pkg_flags(hdr.flags) {
+        syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+        reply(CMD_DYN_PKG_INSTALL, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
     let mut meta = DynPkgMeta {
         active: true,
         slot_offset: slot_off as u8,
@@ -1806,6 +1814,7 @@ fn handle_dyn_pkg_install(repo: &mut StoreRepo, msg: &Message) {
         source_len: hdr.source_len,
         name_len: hdr.name_len,
         version_len: hdr.version_len,
+        flags: hdr.flags,
         caps: hdr.caps,
         tenant_mask: hdr.tenant_mask,
         payload_len,
@@ -1825,6 +1834,7 @@ fn handle_dyn_pkg_install(repo: &mut StoreRepo, msg: &Message) {
         carrier: carrier as u8,
         p_count: hdr.p_count,
         d_count: hdr.d_count,
+        flags: hdr.flags,
         caps: hdr.caps,
         tenant_mask: hdr.tenant_mask,
         payload_len,
@@ -1930,6 +1940,34 @@ fn handle_dyn_pkg_query(repo: &StoreRepo, msg: &Message) {
     out.payload[4..8].copy_from_slice(&ERR_SUCCESS.to_le_bytes());
     out.payload[8..32].copy_from_slice(&wire[part * 24..(part + 1) * 24]);
     let _ = syscall::ipc_send(sender, out);
+}
+
+fn handle_dyn_pkg_set_flags(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != ASM_PID {
+        reply(CMD_DYN_PKG_SET_FLAGS, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let slot_off = msg.payload[1];
+    let new_flags = msg.payload[2];
+    if usize::from(slot_off) >= MAX_DYN_PACKAGES || !valid_dyn_pkg_flags(new_flags) {
+        reply(CMD_DYN_PKG_SET_FLAGS, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut list = repo.dyn_packages().to_vec();
+    let Some(entry) = list.iter_mut().find(|p| p.slot_offset == slot_off) else {
+        reply(CMD_DYN_PKG_SET_FLAGS, ERR_OBJECT_NOT_FOUND, 0, 0);
+        return;
+    };
+    entry.flags = new_flags;
+    match repo.save_dyn_packages(&list) {
+        Ok(()) => reply(
+            CMD_DYN_PKG_SET_FLAGS,
+            ERR_SUCCESS,
+            (DYN_PKG_SLOT_BASE + usize::from(slot_off)) as u64,
+            u64::from(new_flags),
+        ),
+        Err(e) => reply(CMD_DYN_PKG_SET_FLAGS, lore_err_to_code(&e), 0, 0),
+    }
 }
 
 fn pm_cap_query(requester: usize, cap: u32) -> u32 {

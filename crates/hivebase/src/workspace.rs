@@ -4,13 +4,14 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use shared::{
-    Error, MAX_IRQS, WS_CREATE_COMPUTE, WS_CREATE_INTERACTIVE, WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV,
-    WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON, WS_OP_DESTROY, WS_OP_DEV_INFO, WS_OP_FG_EPOCH,
-    WS_OP_FREEZE, WS_OP_GET_NAME, WS_OP_GPA_TO_HPA, WS_OP_GROW, WS_OP_IRQ_ACK, WS_OP_IRQ_CONSUME,
-    WS_OP_KLOG_DUMP, WS_OP_KLOG_WRITE, WS_OP_LIST, WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SCHED_INFO,
-    WS_OP_SELF, WS_OP_SET_NAME, WS_OP_SET_WEIGHT, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH,
-    WS_OP_TAKE_INTR, WS_OP_THAW, WS_OP_VCON_DUMP, WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON,
-    WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
+    Error, MAX_IRQS, WS_CREATE_COMPUTE, WS_CREATE_INTERACTIVE, WS_CREATE_QUARANTINE,
+    WS_OP_CHAN_METRICS, WS_OP_CHAN_RECV, WS_OP_CHAN_SEND, WS_OP_CREATE, WS_OP_DAEMON,
+    WS_OP_DESTROY, WS_OP_DEV_INFO, WS_OP_FG_EPOCH, WS_OP_FREEZE, WS_OP_GET_NAME, WS_OP_GPA_TO_HPA,
+    WS_OP_GROW, WS_OP_IRQ_ACK, WS_OP_IRQ_CONSUME, WS_OP_KLOG_DUMP, WS_OP_KLOG_WRITE, WS_OP_LIST,
+    WS_OP_QUOTA, WS_OP_RESTART, WS_OP_SCHED_INFO, WS_OP_SELF, WS_OP_SET_NAME, WS_OP_SET_WEIGHT,
+    WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_TAKE_INTR, WS_OP_THAW, WS_OP_VCON_DUMP,
+    WS_STATE_FROZEN, WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND,
+    WS_STATUS_FLAG_INTERACTIVE, WS_STATUS_FLAG_QUARANTINE,
 };
 
 use crate::context::{
@@ -30,6 +31,7 @@ pub const WS_REGION_SIZE: usize = 2 * 1024 * 1024;
 const ERR_SUCCESS: usize = Error::Success as usize;
 const ERR_INVALID_ARG: usize = Error::InvalidArg as usize;
 const ERR_NOSPACE: usize = Error::NoSpace as usize;
+const ERR_CAP_DENIED: usize = Error::CapDenied as usize;
 
 const WS_NAMES: [&str; 6] = ["W2", "W3", "W4", "W5", "W6", "W7"];
 const WS_FREE: usize = usize::MAX;
@@ -52,6 +54,50 @@ static WS: WsTable = WsTable(UnsafeCell::new(
 ));
 
 static INTERACTIVE: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
+static QUARANTINE: [AtomicBool; WS_MAX] = [const { AtomicBool::new(false) }; WS_MAX];
+static QUARANTINE_PARENT: [AtomicUsize; WS_MAX] = [const { AtomicUsize::new(WS_FREE) }; WS_MAX];
+static QUARANTINE_DENIALS: [AtomicUsize; WS_MAX] = [const { AtomicUsize::new(0) }; WS_MAX];
+
+#[inline]
+pub fn is_quarantine_ws(ws_id: usize) -> bool {
+    ws_id < WS_MAX && QUARANTINE[ws_id].load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn quarantine_parent_of(ws_id: usize) -> Option<usize> {
+    if !is_quarantine_ws(ws_id) {
+        return None;
+    }
+    let p = QUARANTINE_PARENT[ws_id].load(Ordering::Acquire);
+    (p < WS_MAX).then_some(p)
+}
+
+/// Hypervisor 级检疫沙盒逃逸围栏：禁止检疫沙盒枚举其他宿主工作区、创建/销毁/切换工作区或读取宿主 FDT 设备表。
+#[inline]
+fn quarantine_fence(caller_ws: usize, op_u32: u32, a1: usize) -> Result<(), (usize, usize)> {
+    if !is_quarantine_ws(caller_ws) {
+        return Ok(());
+    }
+    match op_u32 {
+        WS_OP_SELF
+        | WS_OP_FG_EPOCH
+        | WS_OP_GPA_TO_HPA
+        | WS_OP_IRQ_CONSUME
+        | WS_OP_IRQ_ACK
+        | WS_OP_TAKE_INTR
+        | WS_OP_KLOG_WRITE
+        | WS_OP_CHAN_SEND
+        | WS_OP_CHAN_RECV => Ok(()),
+        WS_OP_DEV_INFO if a1 == (shared::dev_info::DEV_QUERY_WS_ASSIGN_BASE | caller_ws) => Ok(()),
+        WS_OP_STATUS | WS_OP_QUOTA | WS_OP_GET_NAME | WS_OP_SCHED_INFO if a1 == caller_ws => {
+            Ok(())
+        }
+        _ => {
+            QUARANTINE_DENIALS[caller_ws].fetch_add(1, Ordering::Relaxed);
+            Err((ERR_CAP_DENIED, 0))
+        }
+    }
+}
 
 /// 每 Workspace 自定义 ASCII 名称（NUL 填充，最长 16 字节，受 `HS_LOCK` 保护；全零表示默认 `ws<id>`）。
 pub const WS_NAME_MAX: usize = 16;
@@ -254,16 +300,18 @@ fn cancel_reserved(ws_id: usize) {
     });
 }
 
-fn commit_reserved_with_name(
+fn commit_reserved_full(
     ws_id: usize,
     handle: usize,
     interactive: bool,
+    quarantine_parent: Option<usize>,
     name: [u8; WS_NAME_MAX],
 ) {
     STOP_REQ[ws_id].store(false, Ordering::Release);
     FG_RX_WAKE[ws_id].store(false, Ordering::Release);
     EXEC_SLICES[ws_id].store(0, Ordering::Relaxed);
     LAST_HART[ws_id].store(0, Ordering::Relaxed);
+    QUARANTINE_DENIALS[ws_id].store(0, Ordering::Release);
     crate::channel::reset_ws(ws_id);
     crate::vcon::clear(ws_id);
     crate::console::clear_intr(ws_id);
@@ -272,9 +320,52 @@ fn commit_reserved_with_name(
         let slot = &mut (&mut *WS.0.get())[ws_id];
         assert!(slot.handle == WS_RESERVED && slot.generation != 0);
         INTERACTIVE[ws_id].store(interactive, Ordering::Release);
-        (&mut *NAMES.0.get())[ws_id] = name;
+        match quarantine_parent {
+            Some(parent_ws) => {
+                QUARANTINE_PARENT[ws_id].store(parent_ws, Ordering::Release);
+                QUARANTINE[ws_id].store(true, Ordering::Release);
+            }
+            None => {
+                QUARANTINE[ws_id].store(false, Ordering::Release);
+                QUARANTINE_PARENT[ws_id].store(WS_FREE, Ordering::Release);
+            }
+        }
+        let names = &mut *NAMES.0.get();
+        let mut chosen = name;
+        if quarantine_parent.is_some() && chosen == [0u8; WS_NAME_MAX] && ws_id < 10 {
+            let mut def = [0u8; WS_NAME_MAX];
+            def[..5].copy_from_slice(b"qbox-");
+            def[5] = b'0' + (ws_id as u8);
+            let taken = names
+                .iter()
+                .enumerate()
+                .any(|(other, n)| other != ws_id && handle_of_locked(other).is_some() && *n == def);
+            if !taken {
+                chosen = def;
+            }
+        }
+        names[ws_id] = chosen;
         slot.handle = handle;
     });
+}
+
+fn commit_reserved_with_name(
+    ws_id: usize,
+    handle: usize,
+    interactive: bool,
+    name: [u8; WS_NAME_MAX],
+) {
+    commit_reserved_full(ws_id, handle, interactive, None, name);
+}
+
+#[cfg(any(target_arch = "riscv64", test))]
+fn commit_reserved_quarantine(
+    ws_id: usize,
+    handle: usize,
+    parent_ws: usize,
+    name: [u8; WS_NAME_MAX],
+) {
+    commit_reserved_full(ws_id, handle, true, Some(parent_ws), name);
 }
 
 fn commit_reserved(ws_id: usize, handle: usize, interactive: bool) {
@@ -509,6 +600,9 @@ fn release(ws_id: usize) {
         slot.handle = WS_FREE;
         slot.generation = slot.generation.checked_add(1).unwrap_or(0);
         INTERACTIVE[ws_id].store(false, Ordering::Release);
+        QUARANTINE[ws_id].store(false, Ordering::Release);
+        QUARANTINE_PARENT[ws_id].store(WS_FREE, Ordering::Release);
+        QUARANTINE_DENIALS[ws_id].store(0, Ordering::Release);
         (&mut *NAMES.0.get())[ws_id] = [0u8; WS_NAME_MAX];
         crate::sched::invalidate_tlb_for_ws_locked(ws_id);
     });
@@ -563,6 +657,9 @@ fn decode_ws_name(id: usize, lo: usize, hi: usize) -> Option<([u8; WS_NAME_MAX],
 fn ws_set_name(id: usize, lo: usize, hi: usize) -> (usize, usize) {
     if id >= WS_MAX {
         return (ERR_INVALID_ARG, 0);
+    }
+    if is_quarantine_ws(id) {
+        return (ERR_CAP_DENIED, 0);
     }
     let Some((raw, len)) = decode_ws_name(id, lo, hi) else {
         return (ERR_INVALID_ARG, 0);
@@ -639,7 +736,9 @@ pub fn hotkey_switch(target: usize) -> bool {
         let Some(h) = handle_of_locked(target) else {
             return false;
         };
-        is_interactive(target) && crate::lifecycle::ctx(h).is_some_and(|c| c.state.is_live())
+        is_interactive(target)
+            && !is_quarantine_ws(target)
+            && crate::lifecycle::ctx(h).is_some_and(|c| c.state.is_live())
     });
     if !can_switch {
         crate::console::putstr("\r\n[hotkey] ws");
@@ -683,6 +782,7 @@ pub fn hotkey_list() {
             if let Some(h) = handle_of_locked(id) {
                 let state = match crate::lifecycle::ctx(h) {
                     Some(_) if id == fg => "FG",
+                    Some(c) if c.state.is_live() && is_quarantine_ws(id) => "QBX",
                     Some(c) if c.state.is_live() && c.frozen => "FRZ",
                     Some(c) if c.state.is_live() && c.daemon => "DMN",
                     Some(c) if c.state.is_live() => "RUN",
@@ -733,6 +833,11 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(
     let Ok(op_u32) = u32::try_from(op) else {
         return Some((ERR_INVALID_ARG, 0));
     };
+    if let Some(caller_ws) = current_ws_id() {
+        if let Err(denied) = quarantine_fence(caller_ws, op_u32, a1) {
+            return Some(denied);
+        }
+    }
     match op_u32 {
         WS_OP_SELF if a2 == 0 => Some(ws_self()),
         WS_OP_FG_EPOCH if a1 == 0 && a2 == 0 => {
@@ -740,10 +845,15 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(
         }
         WS_OP_SET_NAME => Some(ws_set_name(a1, a2, a3)),
         WS_OP_GET_NAME => Some(ws_get_name(a1, a2)),
-        WS_OP_SET_WEIGHT => Some(match crate::sched::set_weight(a1, a2) {
-            Ok(()) => (ERR_SUCCESS, 0),
-            Err(e) => (e as usize, 0),
-        }),
+        WS_OP_SET_WEIGHT => {
+            if is_quarantine_ws(a1) {
+                return Some((ERR_CAP_DENIED, 0));
+            }
+            Some(match crate::sched::set_weight(a1, a2) {
+                Ok(()) => (ERR_SUCCESS, 0),
+                Err(e) => (e as usize, 0),
+            })
+        }
         WS_OP_SCHED_INFO => Some(match crate::sched::sched_info(a1, a2) {
             Ok(v) => (ERR_SUCCESS, v),
             Err(e) => (e as usize, 0),
@@ -838,6 +948,17 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(
                 return Some((ERR_INVALID_ARG, 0));
             };
             let dst_ws = a1 & 0xFF;
+            // Hypervisor 检疫通道围栏：检疫沙盒仅可与其创建父工作区双向通信，严禁与兄弟工作区互通或触发 Workspace B 实例化。
+            if is_quarantine_ws(src_ws) && quarantine_parent_of(src_ws) != Some(dst_ws) {
+                QUARANTINE_DENIALS[src_ws].fetch_add(1, Ordering::Relaxed);
+                return Some((ERR_CAP_DENIED, 0));
+            }
+            if dst_ws < WS_MAX
+                && is_quarantine_ws(dst_ws)
+                && quarantine_parent_of(dst_ws) != Some(src_ws)
+            {
+                return Some((ERR_CAP_DENIED, 0));
+            }
             if dst_ws == 1 && handle_of(1).is_none() {
                 let _ = ensure_workspace_b(false);
             }
@@ -859,6 +980,9 @@ pub fn ws_dispatch_local(op: usize, a1: usize, a2: usize, a3: usize) -> Option<(
             if handle_of(a1).is_none() {
                 return Some((ERR_INVALID_ARG, 0));
             }
+            if a2 == 3 {
+                return Some((ERR_SUCCESS, QUARANTINE_DENIALS[a1].load(Ordering::Acquire)));
+            }
             let (slices, last_h) = compute_stats(a1);
             Some(crate::channel::chan_metrics(a1, a2, slices, last_h))
         }
@@ -872,12 +996,17 @@ pub fn ws_dispatch(op: usize, id: usize, reserved: usize) -> (usize, usize) {
 
 /// 线程安全全核统一 Workspace 操作入口（任意在线 hart 均可直调，无需转发至 init hart）。
 pub fn ws_dispatch_full(op: usize, a1: usize, a2: usize, a3: usize) -> (usize, usize) {
-    if let Some(res) = ws_dispatch_local(op, a1, a2, a3) {
-        return res;
-    }
     let Ok(op_u32) = u32::try_from(op) else {
         return (ERR_INVALID_ARG, 0);
     };
+    if let Some(caller_ws) = current_ws_id() {
+        if let Err(denied) = quarantine_fence(caller_ws, op_u32, a1) {
+            return denied;
+        }
+    }
+    if let Some(res) = ws_dispatch_local(op, a1, a2, a3) {
+        return res;
+    }
     if op_u32 == WS_OP_GROW {
         return ws_grow(a1, a2);
     }
@@ -932,6 +1061,9 @@ unsafe fn thaw_ctx_locked(ctx: &mut GuestContext, ws_id: usize, now: u64) {
 fn ws_switch(id: usize) -> (usize, usize) {
     if id >= WS_MAX {
         return (ERR_INVALID_ARG, 0);
+    }
+    if is_quarantine_ws(id) {
+        return (ERR_CAP_DENIED, 0);
     }
     // 切换到 ws 1 时若尚未实例化，按需启动第二完整工作区 Workspace B。
     if id == 1 && handle_of(1).is_none() {
@@ -1021,6 +1153,9 @@ fn ws_freeze(id: usize) -> (usize, usize) {
     if id >= WS_MAX || id == foreground() || current_ws_id() == Some(id) {
         return (ERR_INVALID_ARG, 0);
     }
+    if is_quarantine_ws(id) {
+        return (ERR_CAP_DENIED, 0);
+    }
     let self_ctx = current_guest_ptr();
     let res = crate::mp::with_hs_lock(|| unsafe {
         let Some(handle) = handle_of_locked(id) else {
@@ -1072,6 +1207,9 @@ fn ws_thaw(id: usize) -> (usize, usize) {
     if id >= WS_MAX {
         return (ERR_INVALID_ARG, 0);
     }
+    if is_quarantine_ws(id) {
+        return (ERR_CAP_DENIED, 0);
+    }
     let now = now_ticks();
     let self_hart = crate::context::this_hart();
     let res = crate::mp::with_hs_lock(|| unsafe {
@@ -1112,6 +1250,9 @@ fn ws_thaw(id: usize) -> (usize, usize) {
 fn ws_daemon(id: usize, on: usize) -> (usize, usize) {
     if id >= WS_MAX || on > 1 {
         return (ERR_INVALID_ARG, 0);
+    }
+    if is_quarantine_ws(id) {
+        return (ERR_CAP_DENIED, 0);
     }
     let enable = on != 0;
     let now = now_ticks();
@@ -1250,12 +1391,18 @@ fn ws_status(id: usize) -> (usize, usize) {
         } else {
             0
         };
+        let quarantine_bit = if is_quarantine_ws(id) {
+            WS_STATUS_FLAG_QUARANTINE
+        } else {
+            0
+        };
         (
             ERR_SUCCESS,
             (state_code & 0x0f)
                 | daemon_bit
                 | interactive_bit
                 | foreground_bit
+                | quarantine_bit
                 | (ctx.region_start << 8),
         )
     })
@@ -1290,6 +1437,33 @@ fn finish_reserved_dynamic_create(
                 return (ERR_NOSPACE, 0);
             };
             commit_reserved_with_name(ws_id, handle, true, saved_name);
+            (ERR_SUCCESS, ws_id)
+        }
+        WS_CREATE_QUARANTINE => {
+            let parent_ws = current_ws_id().unwrap_or(0);
+            if is_quarantine_ws(parent_ws) {
+                cancel_reserved(ws_id);
+                return (ERR_CAP_DENIED, 0);
+            }
+            let Ok(handle) = crate::lifecycle::create_interactive(name) else {
+                cancel_reserved(ws_id);
+                return (ERR_NOSPACE, 0);
+            };
+            crate::mp::with_hs_lock(|| unsafe {
+                if let Some(ctx) = crate::lifecycle::ctx_mut(handle) {
+                    ctx.frozen = false;
+                    ctx.daemon = true;
+                    ctx.timer_deadline = 0;
+                }
+            });
+            commit_reserved_quarantine(ws_id, handle, parent_ws, saved_name);
+            let self_hart = crate::context::this_hart();
+            let idle = crate::mp::with_hs_lock(|| unsafe {
+                crate::sched::idle_other_harts_mask_locked(self_hart, None, 1)
+            });
+            if idle != 0 {
+                crate::mp::kick_mask(idle);
+            }
             (ERR_SUCCESS, ws_id)
         }
         WS_CREATE_COMPUTE => {
@@ -1371,11 +1545,14 @@ fn ws_create(mode: usize) -> (usize, usize) {
             };
             finish_reserved_dynamic_create(ws_id, WS_CREATE_INTERACTIVE, [0u8; WS_NAME_MAX])
         }
-        WS_CREATE_COMPUTE => {
+        WS_CREATE_COMPUTE | WS_CREATE_QUARANTINE => {
+            if mode == WS_CREATE_QUARANTINE && current_ws_id().is_some_and(is_quarantine_ws) {
+                return (ERR_CAP_DENIED, 0);
+            }
             let Some(ws_id) = try_reserve_dynamic_slot() else {
                 return (ERR_NOSPACE, 0);
             };
-            finish_reserved_dynamic_create(ws_id, WS_CREATE_COMPUTE, [0u8; WS_NAME_MAX])
+            finish_reserved_dynamic_create(ws_id, mode, [0u8; WS_NAME_MAX])
         }
         _ => (ERR_INVALID_ARG, 0),
     }
@@ -1384,7 +1561,10 @@ fn ws_create(mode: usize) -> (usize, usize) {
 #[cfg(not(target_arch = "riscv64"))]
 #[allow(dead_code)]
 fn ws_create(mode: usize) -> (usize, usize) {
-    if mode != WS_CREATE_INTERACTIVE && mode != WS_CREATE_COMPUTE {
+    if !matches!(
+        mode,
+        WS_CREATE_INTERACTIVE | WS_CREATE_COMPUTE | WS_CREATE_QUARANTINE
+    ) {
         return (ERR_INVALID_ARG, 0);
     }
     (ERR_NOSPACE, 0)
@@ -1477,6 +1657,9 @@ fn ws_restart(id: usize) -> (usize, usize) {
     if id == 0 || id >= WS_MAX || id == foreground() || current_ws_id() == Some(id) {
         return (ERR_INVALID_ARG, 0);
     }
+    if is_quarantine_ws(id) {
+        return (ERR_CAP_DENIED, 0);
+    }
     let snap = crate::mp::with_hs_lock(|| unsafe {
         let occupied = handle_of_locked(id).is_some();
         if !occupied && id != 1 {
@@ -1508,6 +1691,9 @@ fn ws_restart(id: usize) -> (usize, usize) {
 fn ws_grow(id: usize, units: usize) -> (usize, usize) {
     if id >= WS_MAX {
         return (ERR_INVALID_ARG, 0);
+    }
+    if is_quarantine_ws(id) {
+        return (ERR_CAP_DENIED, 0);
     }
     let interactive = is_interactive(id);
     if !interactive && id < 2 {
@@ -1611,6 +1797,9 @@ fn ws_grow(id: usize, units: usize) -> (usize, usize) {
 fn ws_shrink(id: usize, units: usize) -> (usize, usize) {
     if id >= WS_MAX {
         return (ERR_INVALID_ARG, 0);
+    }
+    if is_quarantine_ws(id) {
+        return (ERR_CAP_DENIED, 0);
     }
     let interactive = is_interactive(id);
     if !interactive && id < 2 {
@@ -1786,6 +1975,9 @@ pub(crate) fn test_restore_state(
             ws[i].handle = handles[i];
             ws[i].generation = gens[i];
             INTERACTIVE[i].store(interactive[i], Ordering::Release);
+            QUARANTINE[i].store(false, Ordering::Release);
+            QUARANTINE_PARENT[i].store(WS_FREE, Ordering::Release);
+            QUARANTINE_DENIALS[i].store(0, Ordering::Release);
             STOP_REQ[i].store(false, Ordering::Release);
             FG_RX_WAKE[i].store(false, Ordering::Release);
             EXEC_SLICES[i].store(0, Ordering::Relaxed);
@@ -2071,6 +2263,145 @@ mod tests {
             restore_ws_name(1, b_name);
             assert_eq!(&read_name(1)[..7], b"stage-b");
 
+            test_restore_state(snap.0, snap.1, snap.2, snap.3);
+        });
+    }
+
+    #[test]
+    fn quarantine_workspace_enforces_escape_and_channel_fences_and_host_isolation() {
+        with_test_lock(|| {
+            let snap = test_snapshot_state();
+            let prev_g0 = crate::lifecycle::test_get_slot(0);
+            let prev_g1 = crate::lifecycle::test_get_slot(1);
+            let prev_g2 = crate::lifecycle::test_get_slot(2);
+            let prev_cur = unsafe { crate::context::CURRENT_GUESTS[0] };
+
+            test_clear_all();
+            let mut ctx0 = GuestContext::new();
+            ctx0.handle = 0;
+            ctx0.state = GuestState::Ready;
+            ctx0.region_size = KERNEL_GUEST_SIZE;
+            crate::lifecycle::test_set_slot(0, true, ctx0);
+            register(0, 0);
+            mark_interactive(0);
+
+            let mut ctx1 = GuestContext::new();
+            ctx1.handle = 1;
+            ctx1.state = GuestState::Ready;
+            ctx1.region_size = KERNEL_GUEST_SIZE;
+            crate::lifecycle::test_set_slot(1, true, ctx1);
+            register(1, 1);
+            mark_interactive(1);
+
+            let mut ctx2 = GuestContext::new();
+            ctx2.handle = 2;
+            ctx2.state = GuestState::Ready;
+            ctx2.daemon = true;
+            ctx2.region_size = KERNEL_GUEST_SIZE;
+            crate::lifecycle::test_set_slot(2, true, ctx2);
+            assert!(try_reserve_specific_slot(2));
+            commit_reserved_quarantine(2, 2, 0, [0u8; WS_NAME_MAX]);
+
+            assert!(is_quarantine_ws(2));
+            assert_eq!(quarantine_parent_of(2), Some(0));
+            assert_eq!(&read_name(2)[..6], b"qbox-2");
+            let (st_err, st_bits) = ws_status(2);
+            assert_eq!(st_err, ERR_SUCCESS);
+            assert_ne!(st_bits & WS_STATUS_FLAG_QUARANTINE, 0);
+            assert_ne!(st_bits & WS_STATUS_FLAG_DAEMON, 0);
+
+            // Host cannot switch foreground UART into, thaw/freeze/daemon-toggle, rename, restart, or resize a quarantine workspace.
+            let ptr0 = unsafe { crate::lifecycle::ctx_mut(0).unwrap() as *mut GuestContext as usize };
+            let ptr1 = unsafe { crate::lifecycle::ctx_mut(1).unwrap() as *mut GuestContext as usize };
+            let ptr2 = unsafe { crate::lifecycle::ctx_mut(2).unwrap() as *mut GuestContext as usize };
+            unsafe {
+                crate::context::CURRENT_GUESTS[0] = ptr0;
+            }
+            assert_eq!(ws_switch(2), (ERR_CAP_DENIED, 0));
+            assert_eq!(ws_freeze(2), (ERR_CAP_DENIED, 0));
+            assert_eq!(ws_thaw(2), (ERR_CAP_DENIED, 0));
+            assert_eq!(ws_daemon(2, 0), (ERR_CAP_DENIED, 0));
+            assert_eq!(ws_grow(2, 1), (ERR_CAP_DENIED, 0));
+            assert_eq!(ws_shrink(2, 1), (ERR_CAP_DENIED, 0));
+            assert_eq!(ws_restart(2), (ERR_CAP_DENIED, 0));
+            let (nlo, nhi) = pack_name(b"escape");
+            assert_eq!(ws_set_name(2, nlo, nhi), (ERR_CAP_DENIED, 0));
+
+            // Parent ws 0 -> quarantine ws 2 channel send succeeds; sibling ws 1 -> quarantine ws 2 is hard-denied.
+            let chunk_to_2 = 2 | (0 << 8) | (8 << 16) | (1 << 24);
+            assert_eq!(
+                ws_dispatch_full(WS_OP_CHAN_SEND as usize, chunk_to_2, 0x1122_3344, 0),
+                (ERR_SUCCESS, 8)
+            );
+            unsafe {
+                crate::context::CURRENT_GUESTS[0] = ptr1;
+            }
+            assert_eq!(
+                ws_dispatch_full(WS_OP_CHAN_SEND as usize, chunk_to_2, 0x5566_7788, 0),
+                (ERR_CAP_DENIED, 0)
+            );
+
+            // Inside quarantine ws 2: self-scoped queries and channel send to parent ws 0 succeed,
+            // while cross-workspace enumeration, lifecycle ops, FDT summary, and sibling channels are hard-denied.
+            unsafe {
+                crate::context::CURRENT_GUESTS[0] = ptr2;
+            }
+            assert_eq!(ws_dispatch_full(WS_OP_SELF as usize, 0, 0, 0), (ERR_SUCCESS, 2));
+            assert_eq!(ws_dispatch_full(WS_OP_STATUS as usize, 2, 0, 0).0, ERR_SUCCESS);
+            assert_eq!(
+                ws_dispatch_full(WS_OP_QUOTA as usize, 2, 0, 0),
+                (ERR_SUCCESS, KERNEL_GUEST_SIZE)
+            );
+            assert_eq!(
+                ws_dispatch_full(WS_OP_CHAN_RECV as usize, 0, 0, 0),
+                (ERR_SUCCESS, (8 << 8))
+            );
+            assert_eq!(
+                ws_dispatch_full(WS_OP_CHAN_RECV as usize, 1, 0, 0),
+                (ERR_SUCCESS, 0x1122_3344)
+            );
+            let chunk_to_0 = 0 | (0 << 8) | (8 << 16) | (1 << 24);
+            assert_eq!(
+                ws_dispatch_full(WS_OP_CHAN_SEND as usize, chunk_to_0, 0x99aa_bbcc, 0),
+                (ERR_SUCCESS, 8)
+            );
+            let chunk_to_1 = 1 | (0 << 8) | (8 << 16) | (1 << 24);
+            assert_eq!(
+                ws_dispatch_full(WS_OP_CHAN_SEND as usize, chunk_to_1, 0x99aa_bbcc, 0),
+                (ERR_CAP_DENIED, 0)
+            );
+            for &(op, arg1) in &[
+                (WS_OP_LIST, 0),
+                (WS_OP_CREATE, WS_CREATE_COMPUTE),
+                (WS_OP_CREATE, WS_CREATE_QUARANTINE),
+                (WS_OP_DESTROY, 1),
+                (WS_OP_SWITCH, 0),
+                (WS_OP_STATUS, 0),
+                (WS_OP_QUOTA, 0),
+                (WS_OP_GET_NAME, 0),
+                (WS_OP_SCHED_INFO, 0),
+                (WS_OP_CHAN_METRICS, 2),
+                (WS_OP_DEV_INFO, shared::dev_info::DEV_QUERY_SUMMARY),
+            ] {
+                assert_eq!(
+                    ws_dispatch_full(op as usize, arg1, 0, 0),
+                    (ERR_CAP_DENIED, 0),
+                    "quarantine escape op={} arg1={} must return CapDenied",
+                    op,
+                    arg1
+                );
+            }
+
+            release(2);
+            assert!(!is_quarantine_ws(2));
+            assert_eq!(quarantine_parent_of(2), None);
+
+            unsafe {
+                crate::context::CURRENT_GUESTS[0] = prev_cur;
+            }
+            crate::lifecycle::test_set_slot(0, prev_g0.0, prev_g0.1);
+            crate::lifecycle::test_set_slot(1, prev_g1.0, prev_g1.1);
+            crate::lifecycle::test_set_slot(2, prev_g2.0, prev_g2.1);
             test_restore_state(snap.0, snap.1, snap.2, snap.3);
         });
     }

@@ -76,10 +76,13 @@ ScriptOS 遵循 **Gall 定律（Gall's Law）**——一切有生命力的复杂
 以下方向具有较高探索不确定性或强硬件依赖，按需作为独立模块孵化，仅在触发条件成熟时接入主线：
 
 - **E1 去中心化自组网（N3）**：基于 WireGuard/TUN 的跨异构链路自动中继与无服务器拓扑发现、无互联网设备的物理 PIN 双向认证就近入网、网关能力播报以及同账号多设备“注意力机制”路由。
-- **E2 异构算力调度与统一内存（N4 + K3）**：面向 CPU / GPU / DPU 的算子能力队列与负载权重调度、内存可丢弃/不可丢弃分级与热插拔（Multics-like），以及跨机高速互联下的网络内存分层模型。
+- **E2 异构算力调度与统一内存（N4 + K3）**：
+  - **E2 第一步（Multics-like 分级可丢弃内存与不可变 CAS/OCI 页缓存按需无损回收，已完成 ✅）**：`service-mm`（`crates/sos-services/src/mm_tier.rs`）将 4 KiB 物理页划分为 **Pinned（不可丢弃承诺页）** 与 **Discardable（可随时无损丢弃的只读内容寻址缓存页，不占用进程匿名可写承诺配额）** 两级，采用自底向上 Pinned / 自顶向下纯可丢弃帧双向物理隔离、Second-Chance Clock 按需页面驱逐、2 MiB 大块分配压力下纯可丢弃帧自动整帧聚拢回收，以及交互式工作区 `ws shrink` 尾部纯可丢弃扩展帧自动无损驱逐；`service-vfs` 对 `Lore CAS` 检出与 `oci-erofs` 稀疏簇读取透明接入 256 槽域分离 BLAKE3 可丢弃页缓存（驱逐后零损按需回源 `service-store`，`lore gc` 后自动自清理），`/bin/free`（`-c` / `-t` / `-d|--drop-caches`，顶层会话零信任门控）提供完整分级遥测与受控缓存释放。
+  - **后续远期子项**：面向 CPU / GPU / DPU 的算子能力队列与负载权重调度，以及跨机高速互联下的网络内存分层模型。
 - **E3 异构 Guest 与高阶安全实验（W6 + S4）**：
   - **E3 第一步（多层 OCI Tar 无拷贝虚拟拼接、LZ4 + EROFS v1 前置头与 Lore CAS 稀疏检出引擎，已完成 ✅）**：落地纯 `#![no_std] + alloc` 零外部压缩库依赖的 `crates/oci-erofs`（内置 LZ4 块编解码、流式 USTAR/PAX/GNU Tar 配额解析、符合 OCI Image Spec v1.1 的 `.wh.<name>` / `.wh..wh..opq` 多层白障与 `usrmerge` 拼接、合成期无侵入虚拟文件注入、Distroless `/bin/sh` 自动兜底、EROFS v1 `0xE0F5_E1E2` 前置头 + `SOSOCI\0\x01` `.ocim` 清单生成及按需单簇稀疏读取 `ErofsReader`），打通 `lore-store` GC/归档/增量同步 `KIND_CHUNK` 簇级去重可达性与 `/bin/lore oci <pack-tar|ingest|inspect|cat>`（详见 [Linux Workspace 与 OCI 只读构件稀疏加载](research/linux-workspace-oci.md) 及 [`crates/oci-erofs/README.md`](../crates/oci-erofs/README.md)）。
-  - **后续远期子项**：在虚拟机级 Workspace 中直接引导 Linux 等非 SoS 内核并按工作区装配图挂载 `.ocim` 只读根层、可嵌套 `SYSTEM` 反病毒沙箱以及分布式平行投票安全层。
+  - **E3-S4 原生检疫沙盒 Workspace 与动态包原子准入闭环（已完成 ✅）**：保持 `sos-kernel` 26 系统调用零改动，在 `hivebase` 落地硬件 `hgatp` 隔离、零物理 MMIO（无 VirtIO-blk / VirtIO-net / 物理 UART）、一次性 32 MiB Guest RAM + 32 MiB 私有 RAMDISK 的原生检疫沙盒 `WS_CREATE_QUARANTINE(2)`，实施 Hypervisor 逃逸围栏（拦截跨工作区枚举、生命周期篡改与宿主 FDT 探测并统计超权计数）与父子专属通道围栏；结合 128-bit BLAKE3 会话密钥通道防伪 MAC、不启动 `/bin/shell` 的受限单次试跑监督器（`!CAP_SAFE_ACCESS`、零 `/safe` 租约、零 `/mnt` 授权、7 根 `ADR-T2` 命名空间围栏与毫秒级看门狗强杀）、未验证 `[dyn,quarantine]` 包在 `UnifiedCatalog` 全路径硬阻断激活（`pkg apply` / `ws blueprint stage` / 冷启动恢复）、`pkg install [-q|--quarantine]` 与 `pkg verify` S3 法医审计报告及零违例原子晋升 `[dyn,verified]`，试跑结束无条件 `WS_OP_DESTROY` 100% 回收 64 MiB HPA。
+  - **后续远期子项**：在虚拟机级 Workspace 中直接引导 Linux 等非 SoS 内核并按工作区装配图挂载 `.ocim` 只读根层，以及分布式平行投票安全层。
 
 ---
 

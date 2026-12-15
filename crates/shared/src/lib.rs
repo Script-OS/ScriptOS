@@ -397,9 +397,12 @@ pub mod dev_info {
 
 /// `WS_OP_CREATE` 的模式参数（传入 `arg0` / `a1`）：
 /// - `0`（默认）：创建 32 MiB 完整交互式工作区（独立 `sos-kernel`、服务栈与 RAMDISK，对称无绑定 SMP 调度）；
-/// - `1`（`--compute`）：创建 2 MiB 轻量无 MMIO 并行计算工作区（对称无绑定 SMP 并发执行）。
+/// - `1`（`--compute`）：创建 2 MiB 轻量无 MMIO 并行计算工作区（对称无绑定 SMP 并发执行）；
+/// - `2`（检疫沙盒）：创建 64 MiB（32 MiB Guest RAM + 32 MiB 一次性 RAMDISK）零物理 MMIO、
+///   HS 逃逸与通道双围栏隔离的检疫试跑工作区（仅允许与父工作区通过受限通道通信）。
 pub const WS_CREATE_INTERACTIVE: usize = 0;
 pub const WS_CREATE_COMPUTE: usize = 1;
+pub const WS_CREATE_QUARANTINE: usize = 2;
 
 /// Workspace 对外运行状态码（`WS_OP_STATUS` 返回值低 4 位 `val & 0x0F`）。
 pub const WS_STATE_RUNNING: u32 = 0;
@@ -412,6 +415,8 @@ pub const WS_STATUS_FLAG_DAEMON: usize = 1 << 4;
 pub const WS_STATUS_FLAG_INTERACTIVE: usize = 1 << 5;
 /// `WS_OP_STATUS` 返回值中的当前前台标志位（bit 6：1 = 当前独占前台控制台的工作区）。
 pub const WS_STATUS_FLAG_FOREGROUND: usize = 1 << 6;
+/// `WS_OP_STATUS` 返回值中的原生检疫沙盒标志位（bit 7：1 = 受 HS 逃逸/通道围栏约束的一次性检疫沙盒）。
+pub const WS_STATUS_FLAG_QUARANTINE: usize = 1 << 7;
 
 /// 进程死亡通知魔数（payload[0..4] LE）与原因偏移。
 pub const MAGIC_DEATH: u32 = 0xF1B0_0001;
@@ -506,13 +511,21 @@ const _: () = {
     assert!(USER_STACK_GUARD_VA % 4096 == 0);
     assert!(USER_STACK_TOP_VA - USER_STACK_ELASTIC_MIN_VA == 16 * 4096);
     assert!(USER_STACK_GUARD_VA + 4096 == USER_STACK_ELASTIC_MIN_VA);
-    assert!((WS_STATUS_FLAG_DAEMON | WS_STATUS_FLAG_INTERACTIVE | WS_STATUS_FLAG_FOREGROUND) < (1 << 8));
+    assert!(
+        (WS_STATUS_FLAG_DAEMON
+            | WS_STATUS_FLAG_INTERACTIVE
+            | WS_STATUS_FLAG_FOREGROUND
+            | WS_STATUS_FLAG_QUARANTINE)
+            < (1 << 8)
+    );
     assert!((WS_STATUS_FLAG_DAEMON & 0x0f) == 0);
     assert!((WS_STATUS_FLAG_INTERACTIVE & 0x0f) == 0);
     assert!((WS_STATUS_FLAG_FOREGROUND & 0x0f) == 0);
+    assert!((WS_STATUS_FLAG_QUARANTINE & 0x0f) == 0);
     assert!((WS_STATUS_FLAG_DAEMON & WS_STATUS_FLAG_INTERACTIVE) == 0);
     assert!((WS_STATUS_FLAG_DAEMON & WS_STATUS_FLAG_FOREGROUND) == 0);
     assert!((WS_STATUS_FLAG_INTERACTIVE & WS_STATUS_FLAG_FOREGROUND) == 0);
+    assert!((WS_STATUS_FLAG_QUARANTINE & (WS_STATUS_FLAG_DAEMON | WS_STATUS_FLAG_INTERACTIVE | WS_STATUS_FLAG_FOREGROUND)) == 0);
 };
 
 #[cfg(test)]
@@ -555,6 +568,7 @@ mod abi_tests {
         assert_eq!(USER_STACK_ELASTIC_MIN_VA - USER_STACK_GUARD_VA, 4096);
         assert_eq!(WS_CREATE_INTERACTIVE, 0);
         assert_eq!(WS_CREATE_COMPUTE, 1);
+        assert_eq!(WS_CREATE_QUARANTINE, 2);
         assert_eq!(WS_OP_FG_EPOCH, 16);
         assert_eq!(WS_OP_VCON_DUMP, 17);
         assert_eq!(WS_OP_TAKE_INTR, 18);
@@ -602,5 +616,6 @@ mod abi_tests {
         assert_eq!(WS_STATUS_FLAG_DAEMON, 1 << 4);
         assert_eq!(WS_STATUS_FLAG_INTERACTIVE, 1 << 5);
         assert_eq!(WS_STATUS_FLAG_FOREGROUND, 1 << 6);
+        assert_eq!(WS_STATUS_FLAG_QUARANTINE, 1 << 7);
     }
 }

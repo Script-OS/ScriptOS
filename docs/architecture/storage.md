@@ -74,7 +74,7 @@ flowchart BT
 2. **独立 Store DMA 数据面（`VFS_STORE_IO_OFF = 0x17_0000`）**
    - 40 字节定长 IPC `Message` 仅传递操作码、描述符/路径偏移、字节长度、分支名与错误码；
    - 客户端与 `service-vfs` 通过 `BlockLease (gpa == 0)` 共享块窗口按单帧 `48,640 B` 流式传输（`cp`、`dd`、`cat`、`cmp`、`blake3sum` 与 `wasm_wasi` 均基于有状态 FD 流式处理任意多帧文件）；
-   - `service-vfs` 与 `service-store` 之间使用 `service-vfs` 自有 `HEAP_ARENA_VA`（`0x5800_0000`）高位的独立 `512 KiB` DMA 窗口（`VFS_STORE_IO_OFF = 0x17_0000`，编译期静态断言与堆池互不重叠），由 `service-store` 直接经 `service-mm` 校验 `VFS_PID` 块归属，彻底根除借用客户端 `.text` 区双拷贝及 `48,640 B` 单文件上限（Lore 卷单文件上限提升至 `384 KiB`，目录树上限 `256 KiB`）。存储服务与块服务继续通过专用共享扇区页交换 512 字节扇区，监督重启后自动重新握手衔接。
+   - `service-vfs` 与 `service-store` 之间使用 `service-vfs` 自有 `HEAP_ARENA_VA`（`0x5800_0000`）高位的独立 `512 KiB` DMA 窗口（`VFS_STORE_IO_OFF = 0x17_0000`，编译期静态断言与堆池互不重叠），由 `service-store` 直接经 `service-mm` 校验 `VFS_PID` 块归属，彻底根除借用客户端 `.text` 区双拷贝及 `48,640 B` 单文件上限（Lore 卷单文件上限提升至 `384 KiB`，目录树上限 `256 KiB`）。对 `<= 4,096 B` 的不可变 `Lore CAS` 对象检出（`StoreIpc::checkout_content`）与 `oci-erofs` 明文/压缩簇读取（`CasClusterStore::get_cluster`），`service-vfs` 以域分离折叠 BLAKE3 键透明接入 `service-mm` 的 **Phase 3 E2 分级可丢弃 4 KiB 页缓存**（`CMD_MM_CACHE = 14`）：命中时零磁盘 I/O 直拷返回，在物理内存压力、`ws shrink` 或顶层 `free --drop-caches` 驱逐后自动零损回源 `service-store` 重取，并在 `lore gc` 压缩完成后自动调用 `CACHE_DROP_SELF` 清理归属缓存页。存储服务与块服务继续通过专用共享扇区页交换 512 字节扇区，监督重启后自动重新握手衔接。
 
 ## 5. QEMU 介质与冷启动恢复
 

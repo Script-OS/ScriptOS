@@ -417,6 +417,7 @@ pub const MM_OPS: &[OpcodeSpec] = &[
     OpcodeSpec::new(mm_protocol::CMD_MEM_INFO, ARG_NONE, RET_U64_PAIR, 0, *b"info"),
     OpcodeSpec::new(mm_protocol::CMD_MM_COMMIT, ARG_SCALAR, RET_U64_PAIR, 0, *b"comm"),
     OpcodeSpec::new(mm_protocol::CMD_MM_STATS, ARG_INLINE_VOID, RET_U64_PAIR, 0, *b"stat"),
+    OpcodeSpec::new(mm_protocol::CMD_MM_CACHE, ARG_SCALAR, RET_U64_PAIR, 0, *b"tier"),
 ];
 
 pub const STORE_OPS: &[OpcodeSpec] = &[

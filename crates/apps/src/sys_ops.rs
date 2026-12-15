@@ -24,6 +24,7 @@ use shared::{
     WS_OP_SET_NAME, WS_OP_SET_WEIGHT, WS_OP_SHRINK, WS_OP_STATUS, WS_OP_SWITCH, WS_OP_THAW,
     WS_OP_VCON_DUMP, WS_STATE_DEAD, WS_STATE_DONE, WS_STATE_FROZEN, WS_STATE_RUNNING,
     WS_STATUS_FLAG_DAEMON, WS_STATUS_FLAG_FOREGROUND, WS_STATUS_FLAG_INTERACTIVE,
+    WS_STATUS_FLAG_QUARANTINE,
 };
 use sos_services::app_vfs::Client;
 use sos_services::asm_protocol::CMD_ACTIVE_PACKAGES;
@@ -61,8 +62,8 @@ use sos_services::grant::{
     TARGET_CALLER_SHELL_U16,
 };
 use sos_services::mm_protocol::{
-    decode_mem_info_reply, CMD_MEM_INFO, CMD_MM_COMMIT, COMMIT_OP_ADD, COMMIT_OP_QUERY,
-    COMMIT_OP_SET, COMMIT_OP_SUB, PERM_RW,
+    decode_mem_info_reply, decode_tier_stats_reply, CACHE_OP_STATS, CMD_MEM_INFO, CMD_MM_CACHE,
+    CMD_MM_COMMIT, COMMIT_OP_ADD, COMMIT_OP_QUERY, COMMIT_OP_SET, COMMIT_OP_SUB, PERM_RW,
 };
 use sos_services::net_protocol::{
     NetIfSnapshot, CHANNEL_VIRTIO, CMD_IFCONFIG as NET_CMD_IFCONFIG,
@@ -74,9 +75,9 @@ use sos_services::package_image::ActiveSelection;
 use sos_services::pm_protocol::{
     decode_dev_list_entry_reply, decode_dev_list_summary_reply, decode_proc_maps_reply,
     decode_proc_stats_reply, ProcMapInfo, ProcStats, CMD_CHECK_HANDLE, CMD_DEV_LIST,
-    CMD_KILL_JOB, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN,
-    CMD_WS_OP, DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID, KILL_TARGET_JOB, KILL_TARGET_PID,
-    MM_PID, PM_PID,
+    CMD_DROP_CACHES, CMD_KILL_JOB, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_SUPERVISE_FAULT,
+    CMD_SYSTEM_SHUTDOWN, CMD_WS_OP, DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID,
+    KILL_TARGET_JOB, KILL_TARGET_PID, MM_PID, PM_PID,
 };
 use sos_services::reg_protocol::{CMD_LOOKUP, CMD_QUERY_SCHEMA, KIND_PROC, NAME_PM};
 use sos_services::schema::{decode_query_reply, encode_query_req, OpcodeSpec, DRIVER_CONTRACTS};
@@ -2918,7 +2919,21 @@ struct WsStatusInfo {
     daemon: bool,
     interactive: bool,
     foreground: bool,
+    quarantine: bool,
     region: usize,
+}
+
+impl WsStatusInfo {
+    #[inline]
+    fn type_label(&self) -> &'static str {
+        if self.quarantine {
+            "quarantine"
+        } else if self.interactive {
+            "interactive"
+        } else {
+            "compute"
+        }
+    }
 }
 
 fn ws_status_raw(id: usize) -> Result<WsStatusInfo, Error> {
@@ -2931,6 +2946,7 @@ fn ws_status_raw(id: usize) -> Result<WsStatusInfo, Error> {
         daemon: (data & WS_STATUS_FLAG_DAEMON) != 0,
         interactive: (data & WS_STATUS_FLAG_INTERACTIVE) != 0,
         foreground: (data & WS_STATUS_FLAG_FOREGROUND) != 0,
+        quarantine: (data & WS_STATUS_FLAG_QUARANTINE) != 0,
         region: data >> 8,
     })
 }
@@ -3049,7 +3065,7 @@ fn ws_print_guest_line(id: usize, st: &WsStatusInfo) {
     putstr(", region ");
     puthex32(st.region);
     putstr(" (");
-    putstr(if st.interactive { "interactive" } else { "compute" });
+    putstr(st.type_label());
     if st.foreground {
         putstr(", foreground");
     }
@@ -3171,7 +3187,7 @@ fn ws_list() {
         putdec(id);
         putstr("  ");
         put_pad(name, 10);
-        put_pad(if st.interactive { "interactive" } else { "compute" }, 12);
+        put_pad(st.type_label(), 12);
         put_pad(state_label, 12);
         put_dec_pad(eff_w, 6);
         put_hart_col(last_hart);
@@ -4815,15 +4831,38 @@ fn check_commit_and_aslr() -> u32 {
 }
 
 pub fn free() -> u32 {
-    let show_commit = match (arg_str(0), arg_str(1)) {
-        (None, None) => false,
-        (Some("-c" | "--commit"), None) => true,
+    let (show_commit, show_tier) = match (arg_str(0), arg_str(1)) {
+        (None, None) => (false, false),
+        (Some("-c" | "--commit"), None) => (true, true),
+        (Some("-t" | "--tier"), None) => (false, true),
+        (Some("-d" | "--drop-caches"), None) => {
+            let msg = client::send_msg_mut();
+            *msg = Message::new();
+            msg.payload[0] = CMD_DROP_CACHES;
+            if syscall::ipc_send(PM_PID, msg) != Error::Success {
+                putstr("free: drop-caches: pm unavailable\n");
+                return 1;
+            }
+            let rep = client::wait_reply(PM_PID, CMD_DROP_CACHES);
+            let err = syscall::err_of(client::vu32(&rep, 4) as usize);
+            if err != Error::Success {
+                putstr("free: drop-caches -> ");
+                putstr(pm_err_name(err));
+                putstr("\n");
+                return 1;
+            }
+            let dropped = client::vu64(&rep, 8);
+            out_str("free: dropped ");
+            out_u64(dropped);
+            out_str(" discardable cache pages\n");
+            return 0;
+        }
         (Some(s), None) if is_help_opt(s) => {
             out_str(FREE_HELP);
             return 0;
         }
         _ => {
-            putstr("free: usage: free [-c|--commit] [-h|--help]\n");
+            putstr("free: usage: free [-c|--commit|-t|--tier|-d|--drop-caches] [-h|--help]\n");
             return 1;
         }
     };
@@ -4839,6 +4878,20 @@ pub fn free() -> u32 {
     let Ok(info) = decode_mem_info_reply(&reply.payload) else {
         putstr("free: mm: telemetry error\n");
         return 1;
+    };
+    let tier_stats = if show_tier {
+        let tmsg = client::send_msg_mut();
+        *tmsg = Message::new();
+        tmsg.payload[0] = CMD_MM_CACHE;
+        tmsg.payload[1] = CACHE_OP_STATS;
+        if syscall::ipc_send(MM_PID, tmsg) == Error::Success {
+            let trep = client::wait_reply(MM_PID, CMD_MM_CACHE);
+            decode_tier_stats_reply(&trep.payload).ok()
+        } else {
+            None
+        }
+    } else {
+        None
     };
     let sum = FreeSummary::from_mem_info(&info);
     let self_ws = syscall::my_ws_id() as usize;
@@ -4880,6 +4933,32 @@ pub fn free() -> u32 {
         out_str(" pages (rsv=");
         out_u64(sum.reserved_pages as u64);
         out_str("p, no-overcommit)\n");
+    }
+
+    if let Some(ts) = tier_stats {
+        let cap_kib = u64::from(ts.cache_slots_cap) * 4;
+        let disc_kib = u64::from(ts.discardable_pages) * 4;
+        let free_cache_kib = cap_kib.saturating_sub(disc_kib);
+        out_pad_str("tier   (4K)", 14);
+        out_pad_u64_unit(cap_kib, " KiB", 11);
+        out_pad_u64_unit(disc_kib, " KiB", 11);
+        out_pad_u64_unit(free_cache_kib, " KiB", 11);
+        out_u64(u64::from(ts.cache_slots_used));
+        out_str("/");
+        out_u64(u64::from(ts.cache_slots_cap));
+        out_str(" slots (pin=");
+        out_u64(u64::from(ts.pinned_pages));
+        out_str("p hit=");
+        out_u64(u64::from(ts.cache_hits));
+        out_str(" miss=");
+        out_u64(u64::from(ts.cache_misses));
+        out_str(" evict=");
+        out_u64(u64::from(ts.evicted_pages));
+        out_str(" reclaim=");
+        out_u64(u64::from(ts.reclaimed_frames));
+        out_str("f drop=");
+        out_u64(u64::from(ts.dropped_pages));
+        out_str(")\n");
     }
 
     out_pad_str("ws quota", 14);

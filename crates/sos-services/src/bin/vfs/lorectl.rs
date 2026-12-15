@@ -1014,6 +1014,9 @@ fn fs_store_passthrough(vfs_cmd: u8, store_cmd: u8) {
         reply(vfs_cmd, store_code_to_vfs(code), 0, 0);
         return;
     }
+    if vfs_cmd == CMD_GC_COMPACT {
+        super::store_ipc::mm_cache_drop_self();
+    }
     reply_mtime(
         vfs_cmd,
         ERR_SUCCESS,

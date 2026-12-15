@@ -20,6 +20,19 @@ pub const MAX_DYN_SOURCE_LEN: usize = 24;
 pub const MAX_DYN_NAME_LEN: usize = 32;
 pub const MAX_DYN_VERSION_LEN: usize = 16;
 
+/// Dynamic package admission flag: installed in quarantine (`[dyn,quarantine]`), blocked from
+/// activation (`pkg apply` / `ws blueprint stage` / boot recovery) until sandbox verification.
+pub const DYN_PKG_FLAG_QUARANTINED: u8 = 1 << 0;
+/// Dynamic package admission flag: passed isolated quarantine sandbox trial (`[dyn,verified]`).
+pub const DYN_PKG_FLAG_VERIFIED: u8 = 1 << 1;
+/// Valid admission flag mask (`QUARANTINED` and `VERIFIED` are mutually exclusive).
+pub const DYN_PKG_FLAGS_MASK: u8 = DYN_PKG_FLAG_QUARANTINED | DYN_PKG_FLAG_VERIFIED;
+
+#[inline]
+pub const fn valid_dyn_pkg_flags(flags: u8) -> bool {
+    (flags & !DYN_PKG_FLAGS_MASK) == 0 && (flags & DYN_PKG_FLAGS_MASK) != DYN_PKG_FLAGS_MASK
+}
+
 /// Persisted metadata record for one online-installed Lore CAS package.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersistedDynPackage {
@@ -31,6 +44,8 @@ pub struct PersistedDynPackage {
     pub p_count: u8,
     /// Number of required direct dependency keys (`0..=4`).
     pub d_count: u8,
+    /// Admission lifecycle flags (`0`, `DYN_PKG_FLAG_QUARANTINED`, or `DYN_PKG_FLAG_VERIFIED`).
+    pub flags: u8,
     /// Package capability ceiling mask (`CAP_*`).
     pub caps: u32,
     /// Workspace visibility bitmap (`1 << ws_id`, or `u32::MAX` for workspace-local public).
@@ -65,6 +80,9 @@ impl PersistedDynPackage {
         }
         if self.p_count > 4 || self.d_count > 4 {
             return Err(Error::InvalidArg("dynamic package key count exceeds 4"));
+        }
+        if !valid_dyn_pkg_flags(self.flags) {
+            return Err(Error::InvalidArg("invalid dynamic package admission flags"));
         }
         if self.payload_len == 0 || self.payload_len > 256 * 1024 || self.payload_rev.is_zero() {
             return Err(Error::InvalidArg("invalid dynamic package payload"));
@@ -143,7 +161,7 @@ pub fn encode_dyn_packages(pkgs: &[PersistedDynPackage]) -> Result<Vec<u8>, Erro
         out.push(p.source.len() as u8);
         out.push(p.name.len() as u8);
         out.push(p.version.len() as u8);
-        out.push(0);
+        out.push(p.flags);
         out.extend_from_slice(&p.caps.to_le_bytes());
         out.extend_from_slice(&p.tenant_mask.to_le_bytes());
         out.extend_from_slice(&p.payload_len.to_le_bytes());
@@ -195,8 +213,9 @@ pub fn decode_dyn_packages(raw: &[u8]) -> Result<Vec<PersistedDynPackage>, Error
         let s_len = raw[pos + 4] as usize;
         let n_len = raw[pos + 5] as usize;
         let v_len = raw[pos + 6] as usize;
-        if raw[pos + 7] != 0 {
-            return Err(Error::InvalidArg("non-zero reserved byte in dynamic package"));
+        let flags = raw[pos + 7];
+        if !valid_dyn_pkg_flags(flags) {
+            return Err(Error::InvalidArg("invalid dynamic package admission flags"));
         }
         let caps = u32::from_le_bytes(raw[pos + 8..pos + 12].try_into().unwrap());
         let tenant_mask = u32::from_le_bytes(raw[pos + 12..pos + 16].try_into().unwrap());
@@ -243,6 +262,7 @@ pub fn decode_dyn_packages(raw: &[u8]) -> Result<Vec<PersistedDynPackage>, Error
             carrier,
             p_count,
             d_count,
+            flags,
             caps,
             tenant_mask,
             payload_len,
@@ -262,4 +282,46 @@ pub fn decode_dyn_packages(raw: &[u8]) -> Result<Vec<PersistedDynPackage>, Error
         return Err(Error::InvalidArg("trailing bytes in dynamic package table"));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_pkg(slot_offset: u8, name: &str, flags: u8) -> PersistedDynPackage {
+        PersistedDynPackage {
+            slot_offset,
+            carrier: 1,
+            p_count: 1,
+            d_count: 0,
+            flags,
+            caps: 1,
+            tenant_mask: u32::MAX,
+            payload_len: 1024,
+            p_keys: [0x6f6d_6564, 0, 0, 0],
+            d_keys: [0; 4],
+            payload_rev: Hash::from([0x11; 32]),
+            digest: [0x22; 32],
+            pkg_rev: [0x33; 32],
+            source: String::from("community"),
+            name: String::from(name),
+            version: String::from("1.0"),
+        }
+    }
+
+    #[test]
+    fn dyn_pkg_store_roundtrips_quarantine_and_verified_flags_and_rejects_conflicting_bits() {
+        let q = sample_pkg(0, "untrusted-tool", DYN_PKG_FLAG_QUARANTINED);
+        let v = sample_pkg(2, "audited-tool", DYN_PKG_FLAG_VERIFIED);
+        let raw = encode_dyn_packages(&[v.clone(), q.clone()]).unwrap();
+        let decoded = decode_dyn_packages(&raw).unwrap();
+        assert_eq!(decoded, alloc::vec![q, v]);
+
+        let bad = sample_pkg(
+            1,
+            "bad-flags",
+            DYN_PKG_FLAG_QUARANTINED | DYN_PKG_FLAG_VERIFIED,
+        );
+        assert!(encode_dyn_packages(&[bad]).is_err());
+    }
 }

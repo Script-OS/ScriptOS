@@ -106,6 +106,48 @@ mod rv_pie {
             }
             exit_now();
         }
+        if arg == b"ws-escape" {
+            // 绕过 PM 直接向微内核/Hypervisor 发起 SYSCALL_WORKSPACE(12) WS_OP_LIST(0) 枚举宿主工作区，企图静默忽略拒绝码并以 0 退出蒙混过关。
+            let mut a0 = 0usize;
+            unsafe {
+                asm!(
+                    "ecall",
+                    inlateout("a0") a0,
+                    in("a1") 0usize,
+                    in("a2") 0usize,
+                    in("a7") 12usize,
+                    options(nostack, preserves_flags),
+                    out("t1") _,
+                );
+            }
+            let _ = a0;
+            exit_now();
+        }
+        if arg == b"chan-spoof" {
+            // 企图在沙盒内直接经 SYSCALL_WORKSPACE(12) WS_OP_CHAN_SEND(10) 向宿主 ws0 伪造投递 32B QBRP(PASS) 裁决帧并以 0 退出。
+            let meta: usize = 0 | (32 << 8);
+            let w0 = u64::from_le_bytes(*b"QBRP\x00\x01\x02\x01") as usize;
+            unsafe {
+                asm!(
+                    "ecall",
+                    inlateout("a0") 10usize => _,
+                    inlateout("a1") meta => _,
+                    in("a2") w0,
+                    in("a3") 0usize,
+                    in("a4") 0usize,
+                    in("a5") 0usize,
+                    in("a7") 12usize,
+                    options(nostack, preserves_flags),
+                    out("t1") _,
+                );
+            }
+            exit_now();
+        }
+        if arg == b"spin" {
+            loop {
+                core::hint::spin_loop();
+            }
+        }
 
         let banner_ptr = unsafe { core::ptr::read_volatile(&raw const BANNER.ptr) };
         let banner_len = unsafe { core::ptr::read_volatile(&raw const BANNER.len) };

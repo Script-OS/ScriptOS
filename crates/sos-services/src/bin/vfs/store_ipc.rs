@@ -16,6 +16,10 @@ use core::cell::Cell;
 use lore_store::{BackendError as LoreBackendError, Error as LoreError, FsStore, Hash};
 use shared::{Error, Message};
 use sos_services::console::{klog as putstr, klog_dec as putdec};
+use sos_services::mm_protocol::{
+    CACHE_DROP_SELF, CACHE_OP_DROP, CACHE_OP_GET, CACHE_OP_PUT, CMD_MM_CACHE, PAGE_SIZE,
+};
+use sos_services::pm_protocol::MM_PID;
 use sos_services::store_protocol::{
     decode_volume_usage_reply, VolumeUsageInfo, BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH,
     CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT_FS_ROOT, CMD_CREATE_BRANCH_ROOT, CMD_CURRENT_BRANCH,
@@ -65,6 +69,79 @@ fn io_read(off: usize, out: &mut [u8]) {
             out.as_mut_ptr(),
             out.len(),
         );
+    }
+}
+
+const DOMAIN_LORE_CHECKOUT: u64 = 0x4C4F_5245_434F_5554; // "LORECOUT"
+const DOMAIN_OCI_CLUSTER: u64 = 0x4F43_4945_524F_4653; // "OCIEROFS"
+
+#[inline]
+fn cache_key_for(domain: u64, hash: &Hash) -> (u64, u64) {
+    let b = hash.as_bytes();
+    let w0 = u64::from_le_bytes(b[0..8].try_into().unwrap());
+    let w1 = u64::from_le_bytes(b[8..16].try_into().unwrap());
+    let w2 = u64::from_le_bytes(b[16..24].try_into().unwrap());
+    let w3 = u64::from_le_bytes(b[24..32].try_into().unwrap());
+    (
+        w0 ^ domain.rotate_left(17) ^ w2.rotate_left(7),
+        w1 ^ domain ^ w3.rotate_left(29),
+    )
+}
+
+fn mm_cache_get(domain: u64, hash: &Hash) -> Option<usize> {
+    let hpa = vfs_pool_hpa();
+    if hpa == 0 {
+        return None;
+    }
+    let (key_lo, key_hi) = cache_key_for(domain, hash);
+    let msg = send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_MM_CACHE;
+    msg.payload[1] = CACHE_OP_GET;
+    msg.payload[2..4].copy_from_slice(&(PAGE_SIZE as u16).to_le_bytes());
+    msg.payload[4..8].copy_from_slice(&(VFS_STORE_IO_OFF as u32).to_le_bytes());
+    msg.payload[8..16].copy_from_slice(&(hpa as u64).to_le_bytes());
+    msg.payload[16..24].copy_from_slice(&key_lo.to_le_bytes());
+    msg.payload[24..32].copy_from_slice(&key_hi.to_le_bytes());
+    if syscall::ipc_send(MM_PID, msg) != Error::Success {
+        return None;
+    }
+    let rep = wait_service_reply(MM_PID, CMD_MM_CACHE);
+    if payload_u32(&rep, 4) != 0 {
+        return None;
+    }
+    let len = payload_u64(&rep, 8) as usize;
+    (1..=PAGE_SIZE).contains(&len).then_some(len)
+}
+
+fn mm_cache_put(domain: u64, hash: &Hash, len: usize) {
+    let hpa = vfs_pool_hpa();
+    if hpa == 0 || !(1..=PAGE_SIZE).contains(&len) {
+        return;
+    }
+    let (key_lo, key_hi) = cache_key_for(domain, hash);
+    let msg = send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_MM_CACHE;
+    msg.payload[1] = CACHE_OP_PUT;
+    msg.payload[2..4].copy_from_slice(&(len as u16).to_le_bytes());
+    msg.payload[4..8].copy_from_slice(&(VFS_STORE_IO_OFF as u32).to_le_bytes());
+    msg.payload[8..16].copy_from_slice(&(hpa as u64).to_le_bytes());
+    msg.payload[16..24].copy_from_slice(&key_lo.to_le_bytes());
+    msg.payload[24..32].copy_from_slice(&key_hi.to_le_bytes());
+    if syscall::ipc_send(MM_PID, msg) == Error::Success {
+        let _ = wait_service_reply(MM_PID, CMD_MM_CACHE);
+    }
+}
+
+pub fn mm_cache_drop_self() {
+    let msg = send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_MM_CACHE;
+    msg.payload[1] = CACHE_OP_DROP;
+    msg.payload[2] = CACHE_DROP_SELF;
+    if syscall::ipc_send(MM_PID, msg) == Error::Success {
+        let _ = wait_service_reply(MM_PID, CMD_MM_CACHE);
     }
 }
 
@@ -164,6 +241,11 @@ impl FsStore for StoreIpc {
     }
 
     fn checkout_content(&self, revision: &Hash) -> Result<Vec<u8>, LoreError> {
+        if let Some(len) = mm_cache_get(DOMAIN_LORE_CHECKOUT, revision) {
+            let mut out = vec![0u8; len];
+            io_read(0, &mut out);
+            return Ok(out);
+        }
         io_write(0, revision.as_bytes());
         let msg = send_msg_mut();
         *msg = Message::new();
@@ -184,6 +266,9 @@ impl FsStore for StoreIpc {
         }
         let mut out = vec![0u8; len];
         io_read(0, &mut out);
+        if (1..=PAGE_SIZE).contains(&len) {
+            mm_cache_put(DOMAIN_LORE_CHECKOUT, revision, len);
+        }
         Ok(out)
     }
 
@@ -658,6 +743,11 @@ impl oci_erofs::CasClusterStore for StoreIpc {
     }
 
     fn get_cluster(&self, hash: &Hash) -> Result<Vec<u8>, oci_erofs::OciError> {
+        if let Some(len) = mm_cache_get(DOMAIN_OCI_CLUSTER, hash) {
+            let mut out = vec![0u8; len];
+            io_read(0, &mut out);
+            return Ok(out);
+        }
         let max_cluster = oci_erofs::MAX_PCLUSTER_BLKS * oci_erofs::EROFS_BLKSIZ;
         io_write(0, hash.as_bytes());
         let msg = send_msg_mut();
@@ -678,6 +768,9 @@ impl oci_erofs::CasClusterStore for StoreIpc {
         }
         let mut out = vec![0u8; len];
         io_read(0, &mut out);
+        if (1..=PAGE_SIZE).contains(&len) {
+            mm_cache_put(DOMAIN_OCI_CLUSTER, hash, len);
+        }
         Ok(out)
     }
 }

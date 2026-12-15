@@ -1347,15 +1347,18 @@ Examples:
     pub const FREE_HELP: &str = "\
 free - Display service-mm 2MiB/4KiB memory pools and workspace quota
 
-Usage: free [-c|--commit] [-h|--help]
+Usage: free [-c|--commit|-t|--tier|-d|--drop-caches] [-h|--help]
 
 Options:
-  -c | --commit            Include ADR-T7 explicit page commitment ledger
+  -c | --commit            Include commitment ledger & discardable tier
+  -t | --tier              Include E2 discardable cache tier telemetry
+  -d | --drop-caches       Drop discardable cache pages (top-level only)
   -h | --help              Show this help message
 
 Examples:
   free                     Show live block pool, 4KiB slab & ws quota
-  free -c                  Include reserved/committed page quota & ceiling
+  free -c                  Include commitment ledger & discardable tier
+  free --drop-caches       Flush clean discardable cache pages in MM
 ";
 
     /// `/bin/uptime` 80 列帮助菜单。
@@ -1742,18 +1745,21 @@ pkg - Cordis declarative package graph manager
 Usage: pkg <subcommand> [args...]
 
 Subcommands:
-  list                     List visible catalog packages & active realms
-  apply <graph-file>       Atomically apply a package graph to this ws
+  list                     List visible catalog packages & admission state
+  apply <graph-file>       Atomically apply a verified package graph
   export <dest-path>       Export active multi-realm graph to a file
-  install <bin> <spec> <ver> [prov|-] [deps|-] [caps|-]
+  install [-q|--quarantine] <bin> <spec> <ver> [prov|-] [deps|-] [caps|-]
                            Install ELF/WASM binary into persistent Lore CAS
+  verify <spec[@ver]> [args...]
+                           Trial dynamic package in isolated quarantine VM
   uninstall <spec[@ver]>   Remove an inactive dynamic package from Lore CAS
   action [subcmd]          Manage /bin ActionView (list|bind|unbind|clear)
 
 Examples:
-  pkg list                   Show available & active packages in /pkg
-  pkg apply /mnt/disk/app.graph  Activate packages declared in app.graph
-  pkg install /mnt/disk/sdk.elf dyn-sdk 1.0 - - fs_read
+  pkg list                   Show available, active & quarantined packages
+  pkg install -q /mnt/disk/u.elf community/u 1.0 - - fs_read
+  pkg verify community/u@1.0
+  pkg apply /mnt/disk/app.graph
 ";
 
     /// Shell `mount` 内建帮助菜单。

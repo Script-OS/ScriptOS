@@ -67,7 +67,8 @@ pub use overlay::{
     WorkspaceOverlay, DEFAULT_SEED_PREFIX,
 };
 pub use dyn_pkg_store::{
-    decode_dyn_packages, encode_dyn_packages, PersistedDynPackage, DYN_PKG_MAGIC,
+    decode_dyn_packages, encode_dyn_packages, valid_dyn_pkg_flags, PersistedDynPackage,
+    DYN_PKG_FLAGS_MASK, DYN_PKG_FLAG_QUARANTINED, DYN_PKG_FLAG_VERIFIED, DYN_PKG_MAGIC,
     MAX_DYN_NAME_LEN, MAX_DYN_PACKAGES, MAX_DYN_SOURCE_LEN, MAX_DYN_VERSION_LEN,
 };
 pub use oci_meta::{
