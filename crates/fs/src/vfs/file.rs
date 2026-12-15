@@ -322,10 +322,83 @@ impl FdTable {
             .get(pid)
             .map_or(0, |s| s.iter().filter(|x| x.is_some()).count())
     }
+
+    /// Check whether any process holds an active `OpenFile` under `prefix` (for `umount` busy guard).
+    pub fn has_open_under(&self, prefix: &str) -> bool {
+        self.any_open_matching(prefix, |_| true)
+    }
+
+    /// Check whether any process holds an active writable `OpenFile` under `prefix` (for `ro` remount guard).
+    pub fn has_open_writable_under(&self, prefix: &str) -> bool {
+        self.any_open_matching(prefix, |of| of.flags().writable())
+    }
+
+    fn any_open_matching(&self, prefix: &str, pred: impl Fn(&OpenFile) -> bool) -> bool {
+        for slots in &self.procs {
+            for slot in slots {
+                if let Some(of) = slot {
+                    if !pred(of) {
+                        continue;
+                    }
+                    let p = of.abs_path();
+                    if prefix == "/" {
+                        if p.starts_with('/') {
+                            return true;
+                        }
+                    } else if p == prefix
+                        || (p.len() > prefix.len()
+                            && p.starts_with(prefix)
+                            && p.as_bytes()[prefix.len()] == b'/')
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
 }
 
 impl Default for FdTable {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs_impls::ramfs::RamFs;
+    use crate::vfs::{FileSystem, FsFlags};
+
+    #[test]
+    fn has_open_under_matches_exact_segment_boundaries_and_clears_on_close() {
+        let ram = RamFs::new();
+        let root = ram.root_inode();
+        let f = root.create("a.txt", NodeKind::File, 1).unwrap();
+        let mut table = FdTable::new();
+        let fd = table
+            .insert(
+                4,
+                OpenFile::new(
+                    Dentry {
+                        mount_id: 1,
+                        mount_flags: FsFlags::empty(),
+                        abs_path: String::from("/mnt/work/a.txt"),
+                        rel_path: String::from("/a.txt"),
+                        inode: f,
+                    },
+                    OpenFlags::RDWR,
+                    false,
+                ),
+            )
+            .unwrap();
+        assert!(table.has_open_under("/mnt/work"));
+        assert!(table.has_open_under("/mnt/work/a.txt"));
+        assert!(table.has_open_writable_under("/mnt/work"));
+        assert!(!table.has_open_under("/mnt/worker"));
+        assert!(!table.has_open_under("/mnt/disk"));
+        table.close(4, fd).unwrap();
+        assert!(!table.has_open_under("/mnt/work"));
     }
 }

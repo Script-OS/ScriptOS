@@ -12,6 +12,15 @@ pub struct Stat {
     pub mtime: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OciIngestInfo {
+    pub inode_count: u32,
+    pub unique_clusters: u32,
+    pub dedup_clusters: u32,
+    pub manifest_bytes: u32,
+    pub raw_data_bytes: u64,
+}
+
 pub struct Client {
     ep: EndpointHandle,
     reg_slot: Option<usize>,
@@ -670,6 +679,135 @@ impl Client {
         }
     }
 
+    /// E3：流式摄取 1..=8 层 OCI Tar 为 `.ocim` 自校验清单并将数据簇去重存入 `Lore CAS`。`flags` 使用 `OCI_INGEST_*`。
+    pub fn oci_ingest(
+        &mut self,
+        dst_ocim: &[u8],
+        layers: &[&[u8]],
+        flags: u32,
+    ) -> Result<OciIngestInfo, u32> {
+        app_fs::check_path(dst_ocim)?;
+        if layers.is_empty() || layers.len() > 8 {
+            return Err(ERR_INVALID_ARG);
+        }
+        let mut buf = [0u8; 1024];
+        buf[0] = layers.len() as u8;
+        let mut pos = 1usize;
+        for (i, layer) in layers.iter().enumerate() {
+            app_fs::check_path(layer)?;
+            let need = layer.len() + usize::from(i + 1 < layers.len());
+            if pos + need > buf.len() {
+                return Err(ERR_NAMETOOLONG);
+            }
+            buf[pos..pos + layer.len()].copy_from_slice(layer);
+            pos += layer.len();
+            if i + 1 < layers.len() {
+                buf[pos] = 0;
+                pos += 1;
+            }
+        }
+        let reply = self.send_request(CMD_OCI_INGEST, dst_ocim, &buf[..pos], flags, pos as u32)?;
+        let v0 = value64(&reply, 8);
+        let v1 = value64(&reply, 16);
+        let raw_bytes = stat_mtime(&reply.payload);
+        Ok(OciIngestInfo {
+            inode_count: v0 as u32,
+            unique_clusters: (v0 >> 32) as u32,
+            dedup_clusters: v1 as u32,
+            manifest_bytes: (v1 >> 32) as u32,
+            raw_data_bytes: raw_bytes,
+        })
+    }
+
+    /// E3：检视 `.ocim` 镜像头摘要与内部路径（`inner_path` 为空或 `b"/"` 时列根目录），返回 `(bytes_len, unique_clusters, dedup_clusters)`。
+    pub fn oci_inspect(
+        &mut self,
+        ocim_path: &[u8],
+        inner_path: &[u8],
+        listing_only: bool,
+        out: &mut [u8],
+    ) -> Result<(usize, u32, u32), u32> {
+        app_fs::check_path(ocim_path)?;
+        if inner_path.len() > 255 || inner_path.contains(&0) {
+            return Err(ERR_BADPATH);
+        }
+        let reply = self.send_request(
+            CMD_OCI_INSPECT,
+            ocim_path,
+            inner_path,
+            u32::from(listing_only),
+            inner_path.len() as u32,
+        )?;
+        let len = copy_work_data(&reply, out)?;
+        let counts = value64(&reply, 16);
+        Ok((len, counts as u32, (counts >> 32) as u32))
+    }
+
+    /// E3：按需稀疏读取 `.ocim` 内部普通文件 `[offset .. offset + out.len())`，返回 `(bytes_read, total_file_size)`。
+    pub fn oci_cat(
+        &mut self,
+        ocim_path: &[u8],
+        inner_path: &[u8],
+        offset: u32,
+        out: &mut [u8],
+    ) -> Result<(usize, u64), u32> {
+        app_fs::check_path(ocim_path)?;
+        if ocim_path.len() > app_fs::PATH_MAX {
+            return Err(ERR_NAMETOOLONG);
+        }
+        if inner_path.is_empty() || inner_path.len() > 255 || inner_path.contains(&0) {
+            return Err(ERR_BADPATH);
+        }
+        self.ensure_work_block()?;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                ocim_path.as_ptr(),
+                (app_fs::WORK_VA + PATH_OFF) as *mut u8,
+                ocim_path.len(),
+            );
+            core::ptr::copy_nonoverlapping(
+                inner_path.as_ptr(),
+                (app_fs::WORK_VA + PATH2_OFF) as *mut u8,
+                inner_path.len(),
+            );
+        }
+        let want = out.len().min(app_fs::CAPACITY) as u32;
+        let mut msg = Message::new();
+        msg.payload[0] = CMD_OCI_CAT;
+        msg.payload[2] = inner_path.len() as u8;
+        msg.payload[16..20].copy_from_slice(&(ocim_path.len() as u32).to_le_bytes());
+        msg.payload[24..28].copy_from_slice(&want.to_le_bytes());
+        msg.payload[28..32].copy_from_slice(&offset.to_le_bytes());
+        let reply = self.send_msg(CMD_OCI_CAT, &msg)?;
+        let n = copy_work_data(&reply, out)?;
+        Ok((n, value64(&reply, 16)))
+    }
+
+    /// 受控运行时动态挂载（`/mnt/<name>` `ramfs` 或 `SubtreeFs` bind-mount，及 `/mnt/disk` `ro`/`rw` 重挂）。
+    pub fn mount(&mut self, target: &[u8], bind_src: &[u8], flags: u32) -> Result<(), u32> {
+        app_fs::check_path(target)?;
+        if (flags & MOUNT_OPT_BIND) != 0 {
+            app_fs::check_path(bind_src)?;
+        }
+        self.send_request(CMD_MOUNT, target, bind_src, flags, bind_src.len() as u32)?;
+        Ok(())
+    }
+
+    /// 受控运行时动态卸载（有活跃打开 FD 时返回 `ERR_NOTEMPTY`）。
+    pub fn umount(&mut self, target: &[u8]) -> Result<(), u32> {
+        app_fs::check_path(target)?;
+        self.send_request(CMD_UMOUNT, target, &[], 0, 0)?;
+        Ok(())
+    }
+
+    /// 查询当前工作区活跃动态挂载表（`<mountpoint> <fstype> <ro|rw> <source>\n`）。
+    pub fn list_mounts(&mut self, out: &mut [u8]) -> Result<(usize, usize), u32> {
+        let reply = self.request(CMD_LIST_MOUNTS, b"/", &[], 0, 0)?;
+        let len = copy_work_data(&reply, out)?;
+        let count = value64(&reply, 16) as usize;
+        Ok((len, count))
+    }
+
     fn fetch(
         &mut self,
         op: u8,
@@ -833,5 +971,35 @@ fn err_code(err: Error) -> u32 {
     match check(err) {
         Ok(()) => 0,
         Err(c) => c,
+    }
+}
+
+impl crate::wasm_wasi::WasiFdOps for Client {
+    fn open(&mut self, path: &[u8], flags: u32) -> Result<(u32, u64), u32> {
+        Client::open(self, path, flags)
+    }
+
+    fn close(&mut self, vfs_fd: u32) -> Result<(), u32> {
+        Client::close(self, vfs_fd)
+    }
+
+    fn read_fd(&mut self, vfs_fd: u32, out: &mut [u8]) -> Result<(usize, u64), u32> {
+        Client::read_fd(self, vfs_fd, out)
+    }
+
+    fn write_fd(&mut self, vfs_fd: u32, data: &[u8]) -> Result<(usize, u64), u32> {
+        Client::write_fd(self, vfs_fd, data)
+    }
+
+    fn seek_fd(&mut self, vfs_fd: u32, delta: i64, whence: u32) -> Result<u64, u32> {
+        Client::seek_fd(self, vfs_fd, delta, whence)
+    }
+
+    fn stat_fd(&mut self, vfs_fd: u32) -> Result<crate::wasm_wasi::WasiFileStat, u32> {
+        Client::stat_fd(self, vfs_fd).map(|st| crate::wasm_wasi::WasiFileStat {
+            kind: st.kind,
+            size: st.size,
+            mtime: st.mtime,
+        })
     }
 }

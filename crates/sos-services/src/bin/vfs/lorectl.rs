@@ -18,7 +18,11 @@ use lore_store::{
     SHADOW_PREFIX, TRASH_PREFIX,
 };
 use shared::{Error, Message};
-use sos_services::cap_protocol::CAP_SAFE_ACCESS;
+use oci_erofs::{
+    ErofsFileType, ErofsReader, FallbackItem, OciErofsManifest, OciError, OciIngestOptions,
+    OciStitcher, MANIFEST_FLAG_FALLBACK, MANIFEST_FLAG_LZ4,
+};
+use sos_services::cap_protocol::{CAP_FS_READ, CAP_SAFE_ACCESS};
 use sos_services::grant::QueryScope;
 use sos_services::pm_protocol::PM_PID;
 use sos_services::store_protocol::{
@@ -37,12 +41,14 @@ use sos_services::vfs_protocol::{
     CMD_ARCHIVE_EXPORT, CMD_ARCHIVE_IMPORT, CMD_COMMIT_OVERLAY, CMD_DISCARD_OVERLAY,
     CMD_DROP_SHADOW, CMD_FORK_CHILD, CMD_GC_COMPACT, CMD_GET_SYNC_CLASS, CMD_HANDOFF_FILE,
     CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS, CMD_MERGE_BRANCH,
-    CMD_OVERLAY_STATUS, CMD_PURGE_TRASH, CMD_RESTORE_TRASH, CMD_ROLLBACK, CMD_SET_SYNC_CLASS,
-    CMD_SNAPSHOT, CMD_SYNC_ADV_BUILD, CMD_SYNC_APPLY_RAW_DELTA, CMD_SYNC_DELTA_FROM_WANT,
-    CMD_SYNC_EXPORT_DELTA, CMD_SYNC_IMPORT_DELTA, CMD_SYNC_WANT_BUILD, CMD_TRASH_BRANCH,
-    CMD_VOLUME_USAGE, CMD_WS_ENV_COMMIT, CMD_WS_ENV_LOAD, ERR_BADPATH, ERR_CAP_DENIED,
-    ERR_ENV_CONFLICT, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOSPC,
-    ERR_ROFS, ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, VFS_LORE_FILE_MAX, VFS_LORE_TREE_MAX,
+    CMD_OCI_CAT, CMD_OCI_INGEST, CMD_OCI_INSPECT, CMD_OVERLAY_STATUS, CMD_PURGE_TRASH,
+    CMD_RESTORE_TRASH, CMD_ROLLBACK, CMD_SET_SYNC_CLASS, CMD_SNAPSHOT, CMD_SYNC_ADV_BUILD,
+    CMD_SYNC_APPLY_RAW_DELTA, CMD_SYNC_DELTA_FROM_WANT, CMD_SYNC_EXPORT_DELTA,
+    CMD_SYNC_IMPORT_DELTA, CMD_SYNC_WANT_BUILD, CMD_TRASH_BRANCH, CMD_VOLUME_USAGE,
+    CMD_WS_ENV_COMMIT, CMD_WS_ENV_LOAD, ERR_BADPATH, ERR_CAP_DENIED, ERR_ENV_CONFLICT,
+    ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR,
+    ERR_ROFS, ERR_STORE, ERR_SUCCESS, FS_CONTENT_MAX, OCI_INGEST_INJECT_ETC, OCI_INGEST_LZ4,
+    OCI_INGEST_SKIP_EXISTING, PATH2_OFF, VFS_LORE_FILE_MAX, VFS_LORE_TREE_MAX,
 };
 
 use super::ipc::{
@@ -93,6 +99,9 @@ pub fn is_lorectl_cmd(cmd: u8) -> bool {
             | CMD_VOLUME_USAGE
             | CMD_WS_ENV_LOAD
             | CMD_WS_ENV_COMMIT
+            | CMD_OCI_INGEST
+            | CMD_OCI_INSPECT
+            | CMD_OCI_CAT
     )
 }
 
@@ -102,6 +111,7 @@ pub fn dispatch_lorectl(
     is_confined_pkg: bool,
     cmd: u8,
     path: &str,
+    aux_len: usize,
     data_off: usize,
     data_len: usize,
     io_off: u32,
@@ -154,6 +164,9 @@ pub fn dispatch_lorectl(
         CMD_VOLUME_USAGE => fs_store_passthrough(CMD_VOLUME_USAGE, STORE_CMD_VOLUME_USAGE),
         CMD_WS_ENV_LOAD => fs_ws_env_load(data_off),
         CMD_WS_ENV_COMMIT => fs_ws_env_commit(io_off, data_off, data_len),
+        CMD_OCI_INGEST => fs_oci_ingest(requester, path, data_off, data_len, io_off, ns),
+        CMD_OCI_INSPECT => fs_oci_inspect(requester, path, data_off, data_len, io_off, ns),
+        CMD_OCI_CAT => fs_oci_cat(requester, path, aux_len, data_off, data_len, io_off, ns),
         _ => reply(cmd, ERR_INVALID_ARG, 0, 0),
     }
 }
@@ -1138,4 +1151,357 @@ fn fs_ws_env_commit(expected_rev: u32, data_off: usize, data_len: usize) {
         Ok(()) => reply(CMD_WS_ENV_COMMIT, ERR_SUCCESS, new_rev as u64, var_count as u64),
         Err(e) => reply(CMD_WS_ENV_COMMIT, fs_err_code(&e), 0, 0),
     }
+}
+
+fn oci_err_to_vfs(e: OciError) -> u32 {
+    match e {
+        OciError::NotFound => ERR_NOENT,
+        OciError::NotADirectory => ERR_NOTDIR,
+        OciError::IsADirectory => ERR_ISDIR,
+        OciError::UnsafePath | OciError::SymlinkLoop => ERR_BADPATH,
+        OciError::QuotaExceeded(_) => ERR_NOSPC,
+        OciError::CasBackend => ERR_STORE,
+        OciError::MalformedTar | OciError::CorruptLz4 | OciError::CorruptManifest => {
+            ERR_INVALID_ARG
+        }
+    }
+}
+
+fn fs_oci_ingest(
+    requester: usize,
+    dst_ocim_path: &str,
+    data_off: usize,
+    data_len: usize,
+    flags: u32,
+    ns: &MountNamespace,
+) {
+    if !(2..=1024).contains(&data_len)
+        || data_off > sos_services::store_protocol::MEGAPAGE - data_len
+    {
+        reply(CMD_OCI_INGEST, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut raw = vec![0u8; data_len];
+    block_read(data_off, &mut raw);
+    let layer_count = raw[0] as usize;
+    if !(1..=8).contains(&layer_count) {
+        reply(CMD_OCI_INGEST, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut layer_paths: Vec<&str> = Vec::with_capacity(layer_count);
+    for part in raw[1..].split(|&b| b == 0).filter(|s| !s.is_empty()) {
+        let Ok(s) = core::str::from_utf8(part) else {
+            reply(CMD_OCI_INGEST, ERR_BADPATH, 0, 0);
+            return;
+        };
+        if validate_abs_path(s, VFS_PATH_MAX).is_err() {
+            reply(CMD_OCI_INGEST, ERR_BADPATH, 0, 0);
+            return;
+        }
+        layer_paths.push(s);
+    }
+    if layer_paths.len() != layer_count {
+        reply(CMD_OCI_INGEST, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+
+    let opts = OciIngestOptions {
+        enable_lz4: (flags & OCI_INGEST_LZ4) != 0,
+        ..OciIngestOptions::default()
+    };
+    let mut stitcher = OciStitcher::new(opts);
+    let mut store = StoreIpc::new();
+
+    for tar_path in &layer_paths {
+        if requester != PM_PID
+            && pm_cap_query(
+                requester,
+                CAP_FS_READ,
+                QueryScope::path_from_raw(tar_path.as_bytes()),
+            )
+            .0 != Error::Success as u32
+        {
+            reply(CMD_OCI_INGEST, ERR_CAP_DENIED, 0, 0);
+            return;
+        }
+        let tar_bytes = match vfs_read_file_internal(requester, tar_path, ns) {
+            Ok(b) => b,
+            Err(code) => {
+                reply(CMD_OCI_INGEST, code, 0, 0);
+                return;
+            }
+        };
+        if let Err(e) = stitcher.ingest_tar_layer(&mut store, &tar_bytes) {
+            reply(CMD_OCI_INGEST, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+    }
+
+    if (flags & OCI_INGEST_INJECT_ETC) != 0 {
+        if let Err(e) = stitcher.inject_virtual_file(
+            &mut store,
+            "/etc/sos-oci-release",
+            0o644,
+            b"RUNTIME=ScriptOS-oci-erofs\nFORMAT=SOSOCIv1\n",
+        ) {
+            reply(CMD_OCI_INGEST, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+        if let Err(e) = stitcher.inject_virtual_file(
+            &mut store,
+            "/sbin/sos-init",
+            0o755,
+            b"#!/bin/sh\nexec \"$@\"\n",
+        ) {
+            reply(CMD_OCI_INGEST, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+    }
+
+    if (flags & OCI_INGEST_SKIP_EXISTING) != 0 {
+        let fallback_items = [
+            FallbackItem::Dir {
+                path: "usr/bin",
+                mode: 0o755,
+            },
+            FallbackItem::File {
+                path: "usr/bin/sos-busybox",
+                mode: 0o755,
+                data: b"SOS-DISTROLESS-FALLBACK-SH\n",
+            },
+            FallbackItem::Symlink {
+                path: "usr/bin/sh",
+                target: "sos-busybox",
+            },
+            FallbackItem::Symlink {
+                path: "bin/sh",
+                target: "/usr/bin/sos-busybox",
+            },
+        ];
+        if let Err(e) = stitcher.ensure_distroless_fallback(&mut store, &fallback_items) {
+            reply(CMD_OCI_INGEST, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+    }
+
+    let manifest = match stitcher.build_manifest() {
+        Ok(m) => m,
+        Err(e) => {
+            reply(CMD_OCI_INGEST, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+    };
+    let wire = manifest.encode();
+    if let Err(code) = vfs_write_file_internal(requester, dst_ocim_path, &wire, ns) {
+        reply(CMD_OCI_INGEST, code, 0, 0);
+        return;
+    }
+    let s = &manifest.summary;
+    let val0 = u64::from(s.inode_count) | (u64::from(s.unique_clusters) << 32);
+    let val1 = u64::from(s.dedup_clusters) | ((wire.len() as u64) << 32);
+    reply_mtime(CMD_OCI_INGEST, ERR_SUCCESS, val0, val1, s.raw_data_bytes);
+}
+
+fn fs_oci_inspect(
+    requester: usize,
+    ocim_path: &str,
+    data_off: usize,
+    data_len: usize,
+    mode: u32,
+    ns: &MountNamespace,
+) {
+    if data_len > 255 || data_off > sos_services::store_protocol::MEGAPAGE - data_len {
+        reply(CMD_OCI_INSPECT, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut inner_buf = [0u8; 255];
+    if data_len > 0 {
+        block_read(data_off, &mut inner_buf[..data_len]);
+    }
+    let inner_path = if data_len == 0 {
+        "/"
+    } else {
+        match core::str::from_utf8(&inner_buf[..data_len]) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => "/",
+            Err(_) => {
+                reply(CMD_OCI_INSPECT, ERR_BADPATH, 0, 0);
+                return;
+            }
+        }
+    };
+
+    let raw = match vfs_read_file_internal(requester, ocim_path, ns) {
+        Ok(b) => b,
+        Err(code) => {
+            reply(CMD_OCI_INSPECT, code, 0, 0);
+            return;
+        }
+    };
+    let manifest = match OciErofsManifest::decode(&raw) {
+        Ok(m) => m,
+        Err(e) => {
+            reply(CMD_OCI_INSPECT, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+    };
+    let reader = match ErofsReader::new(&manifest) {
+        Ok(r) => r,
+        Err(e) => {
+            reply(CMD_OCI_INSPECT, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+    };
+
+    let mut out = String::new();
+    let s = &manifest.summary;
+    if mode == 0 {
+        let lz4 = if (s.flags & MANIFEST_FLAG_LZ4) != 0 {
+            "on"
+        } else {
+            "off"
+        };
+        let fb = if (s.flags & MANIFEST_FLAG_FALLBACK) != 0 {
+            "yes"
+        } else {
+            "no"
+        };
+        out.push_str(&alloc::format!(
+            "format: SOSOCI/v1 (EROFS 0xe0f5e1e2, blksz=4096, lz4={lz4}, fallback={fb})\n"
+        ));
+        out.push_str(&alloc::format!(
+            "inodes={} meta_blks={} vblks={} extents={}\n",
+            s.inode_count, s.meta_blocks, s.virtual_blocks, s.extent_count
+        ));
+        out.push_str(&alloc::format!(
+            "clusters: unique={} dedup={} raw={}B stored={}B\n",
+            s.unique_clusters, s.dedup_clusters, s.raw_data_bytes, s.stored_data_bytes
+        ));
+    }
+    let (_nid, ino) = match reader.lookup_path(inner_path) {
+        Ok(r) => r,
+        Err(e) => {
+            reply(CMD_OCI_INSPECT, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+    };
+    match ino.file_type() {
+        ErofsFileType::Directory => {
+            let entries = match reader.read_dir(inner_path) {
+                Ok(v) => v,
+                Err(e) => {
+                    reply(CMD_OCI_INSPECT, oci_err_to_vfs(e), 0, 0);
+                    return;
+                }
+            };
+            for (name, ft, child_nid) in entries {
+                match ft {
+                    ErofsFileType::Directory => {
+                        out.push_str(&alloc::format!("d {name}/\n"));
+                    }
+                    ErofsFileType::Symlink => {
+                        let target = reader
+                            .read_symlink_target(child_nid)
+                            .unwrap_or_else(|_| String::from("?"));
+                        out.push_str(&alloc::format!("l {name} -> {target}\n"));
+                    }
+                    ErofsFileType::RegularFile => {
+                        let sz = reader.read_inode(child_nid).map(|i| i.size).unwrap_or(0);
+                        out.push_str(&alloc::format!("f {name} ({sz}B)\n"));
+                    }
+                    ErofsFileType::Unknown => {
+                        out.push_str(&alloc::format!("? {name}\n"));
+                    }
+                }
+            }
+        }
+        ErofsFileType::RegularFile => {
+            out.push_str(&alloc::format!(
+                "f {inner_path} ({}B, mode=0o{:o})\n",
+                ino.size,
+                ino.mode & 0o7777
+            ));
+        }
+        ErofsFileType::Symlink | ErofsFileType::Unknown => {
+            out.push_str(&alloc::format!("? {inner_path}\n"));
+        }
+    }
+    let bytes = out.as_bytes();
+    if bytes.len() > FS_CONTENT_MAX
+        || data_off > sos_services::store_protocol::MEGAPAGE - bytes.len()
+    {
+        reply(CMD_OCI_INSPECT, ERR_NOSPC, 0, 0);
+        return;
+    }
+    if !bytes.is_empty() {
+        block_write(data_off, bytes);
+    }
+    let counts = u64::from(s.unique_clusters) | (u64::from(s.dedup_clusters) << 32);
+    reply(CMD_OCI_INSPECT, ERR_SUCCESS, bytes.len() as u64, counts);
+}
+
+fn fs_oci_cat(
+    requester: usize,
+    ocim_path: &str,
+    inner_len: usize,
+    data_off: usize,
+    max_len: usize,
+    file_off: u32,
+    ns: &MountNamespace,
+) {
+    if inner_len == 0 || inner_len > 255 {
+        reply(CMD_OCI_CAT, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let want = if max_len == 0 {
+        FS_CONTENT_MAX
+    } else {
+        max_len.min(FS_CONTENT_MAX)
+    };
+    if data_off > sos_services::store_protocol::MEGAPAGE - want {
+        reply(CMD_OCI_CAT, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut inner_buf = [0u8; 255];
+    block_read(PATH2_OFF, &mut inner_buf[..inner_len]);
+    let Ok(inner_path) = core::str::from_utf8(&inner_buf[..inner_len]) else {
+        reply(CMD_OCI_CAT, ERR_BADPATH, 0, 0);
+        return;
+    };
+
+    let raw = match vfs_read_file_internal(requester, ocim_path, ns) {
+        Ok(b) => b,
+        Err(code) => {
+            reply(CMD_OCI_CAT, code, 0, 0);
+            return;
+        }
+    };
+    let manifest = match OciErofsManifest::decode(&raw) {
+        Ok(m) => m,
+        Err(e) => {
+            reply(CMD_OCI_CAT, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+    };
+    let reader = match ErofsReader::new(&manifest) {
+        Ok(r) => r,
+        Err(e) => {
+            reply(CMD_OCI_CAT, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+    };
+
+    let mut out = vec![0u8; want];
+    let store = StoreIpc::new();
+    let (got, total_size) = match reader.read_file_at(inner_path, u64::from(file_off), &mut out, &store) {
+        Ok(r) => r,
+        Err(e) => {
+            reply(CMD_OCI_CAT, oci_err_to_vfs(e), 0, 0);
+            return;
+        }
+    };
+    if got > 0 {
+        block_write(data_off, &out[..got]);
+    }
+    reply(CMD_OCI_CAT, ERR_SUCCESS, got as u64, total_size);
 }

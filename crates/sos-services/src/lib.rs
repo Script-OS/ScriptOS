@@ -1138,6 +1138,16 @@ pub mod store_protocol {
     pub const CMD_LOAD_BLUEPRINT: u8 = 36;
     /// ADR-T8：原子落盘或清除（`bytes_len == 0`）待下次启动生效的 `NextBootBlueprint`（仅限 `PM_PID`）。
     pub const CMD_SAVE_BLUEPRINT: u8 = 37;
+    /// E3 `oci-erofs -> Lore CAS`：按域分离 BLAKE3 写入裸簇（`KIND_CHUNK`，`<= 65536 B`，仅限 `VFS_PID`；`io_off` 回写 32B `Hash`，`val0 = inserted_new`）。
+    pub const CMD_PUT_RAW_CHUNK: u8 = 38;
+    /// E3 `oci-erofs -> Lore CAS`：按 32B `Hash` 读取裸簇（`KIND_CHUNK`，需 `CAP_STORE_READ`；`val0 = bytes_len`）。
+    pub const CMD_GET_RAW_CHUNK: u8 = 39;
+    /// 在线可写 `Lore CAS` 动态包安装并持久化（仅限 `ASM_PID`；写入 `DynPkgInstallHeader + payload`，回复 `val0 = slot`, `val1 = payload_len`）。
+    pub const CMD_DYN_PKG_INSTALL: u8 = 40;
+    /// 在线可写 `Lore CAS` 动态包卸载并持久化（仅限 `ASM_PID`；`payload[1] = slot_offset`）。
+    pub const CMD_DYN_PKG_REMOVE: u8 = 41;
+    /// 纯 32B 内联 IPC 查询在线动态包表（零 2 MiB 块映射，供 `PM_PID | IP_PID | VFS_PID | ASM_PID` 调用；`payload[1]=0xFF` 查活跃位图，否则查 `(slot_offset, part)` 24B 切片）。
+    pub const CMD_DYN_PKG_QUERY: u8 = 42;
 
     /// `CMD_GC_COMPACT` 紧凑 24B 统计载荷（打包于 32B IPC 消息 `[8..32]`）。
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1362,6 +1372,10 @@ pub mod asm_protocol {
     pub const CMD_PKG_EXPORT: u8 = 0xB2;
     /// Shell → ASM（ADR-T3）。管理 `/bin/<action>` 动态命令视图（`bind` / `bind-pkg` / `unbind` / `clear`）。
     pub const CMD_PKG_ACTION: u8 = 0xB3;
+    /// Shell → ASM：从 VFS 可执行文件在线安装并持久化 `Lore CAS` 动态包（`DATA_OFF` = `DynPkgInstallHeader + vfs_path`）。
+    pub const CMD_PKG_INSTALL: u8 = 0xB4;
+    /// Shell → ASM：卸载未处于活动装配态的在线 `Lore CAS` 动态包（`DATA_OFF` = `[source/]name[@version]`）。
+    pub const CMD_PKG_UNINSTALL: u8 = 0xB5;
     /// 包描述符魔数。
     pub const PKG_MAGIC: u32 = 0xF1A0_5001;
     /// 代码内容对象魔数（内容 revision 指向的 store 对象首 4 字节）。
@@ -2655,6 +2669,29 @@ pub mod vfs_protocol {
     pub const CMD_TRUNCATE: u8 = 49;
     /// 查询路径所属挂载 SuperBlock 的实时 `StatFs`（`DATA_OFF` 写入 64B `VfsStatFsWire`，回复 `val0=blocks, val1=bfree`）。
     pub const CMD_STATFS: u8 = 50;
+    /// E3 `oci-erofs -> Lore CAS`：流式摄取 1..=8 层 OCI Tar 为 `.ocim` 清单并簇级去重落入 `Lore CAS`（需 `CAP_FS_READ | CAP_FS_WRITE`）。
+    pub const CMD_OCI_INGEST: u8 = 51;
+    /// E3 `oci-erofs -> Lore CAS`：校验 `.ocim` 镜像头并列出指定内部目录或节点元数据（需 `CAP_FS_READ`）。
+    pub const CMD_OCI_INSPECT: u8 = 52;
+    /// E3 `oci-erofs -> Lore CAS`：按需解压并稀疏流式读取 `.ocim` 内部普通文件切片（需 `CAP_FS_READ`）。
+    pub const CMD_OCI_CAT: u8 = 53;
+    /// 受控运行时动态挂载（`/mnt/<name>` `ramfs` 或 `SubtreeFs` bind-mount，以及 `/mnt/disk` `ro`/`rw` 重挂；需顶层 `CAP_FS_WRITE`）。
+    pub const CMD_MOUNT: u8 = 54;
+    /// 受控运行时动态卸载（有活跃打开 FD 时拒绝并返回 `ERR_NOTEMPTY`；需顶层 `CAP_FS_WRITE`）。
+    pub const CMD_UMOUNT: u8 = 55;
+    /// 查询当前工作区活跃运行时动态挂载表（写入 `DATA_OFF`，需 `CAP_FS_READ`）。
+    pub const CMD_LIST_MOUNTS: u8 = 56;
+
+    // ---- `CMD_MOUNT` 选项位（编码于 `io_off`）----
+    pub const MOUNT_OPT_BIND: u32 = 1 << 0;
+    pub const MOUNT_OPT_RDONLY: u32 = 1 << 1;
+    pub const MOUNT_OPT_DISK: u32 = 1 << 2;
+
+    // ---- `CMD_OCI_INGEST` 标志位（编码于 `io_off`）----
+    pub const OCI_INGEST_LZ4: u32 = 1 << 0;
+    pub const OCI_INGEST_USRMERGE: u32 = 1 << 1;
+    pub const OCI_INGEST_INJECT_ETC: u32 = 1 << 2;
+    pub const OCI_INGEST_SKIP_EXISTING: u32 = 1 << 3;
 
     // ---- `CMD_OPEN` 标志位（与 `fs::vfs::OpenFlags` 位布局严格 1:1 对齐）----
     pub const VFS_OPEN_RDONLY: u32 = 1 << 0;

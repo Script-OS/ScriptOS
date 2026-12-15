@@ -1,8 +1,9 @@
 //! Read-only system command, active package, and per-package views (`/bin`, `/pkg`, `/app`, `/deps`).
 //!
 //! - `/bin` (`ImageFs::System`): Sealed system PIEs + dynamic `ActionView` projections
-//!   (`#!action rpc <iface>.<op>` or package targets).
-//! - `/pkg` (`ImageFs::Packages`): Multi-version Realm (`@<realm>`) and package-source tree.
+//!   (`#!action rpc <iface>.<op>` or static/dynamic package targets).
+//! - `/pkg` (`ImageFs::Packages`): Multi-version Realm (`@<realm>`) and package-source tree across
+//!   both static boot slots (`0..15`) and online Lore CAS dynamic slots (`16..31`).
 //! - `/app` (`AppFs`): Running package's own `manifest` + `payload` (empty for non-package callers).
 //! - `/deps` (`DepsFs`): Running package's declared **direct** dependencies only.
 
@@ -23,7 +24,8 @@ use sos_services::{
     asm_protocol::{CMD_ACTIVE_PACKAGES, REALM_DEFAULT},
     bin_protocol::BIN_APPS,
     package_image::{
-        boot_catalog, parse_mount_realm, ActiveSelection, Carrier, Package, OFFICIAL_SOURCE,
+        boot_catalog, parse_mount_realm, ActiveSelection, Carrier, CatalogEntry, DYN_PKG_SLOT_BASE,
+        OFFICIAL_SOURCE,
     },
     pm_protocol::IP_PID,
     reg_protocol::{CMD_ACTION_QUERY, CMD_QUERY_PKG_DEPS},
@@ -32,6 +34,7 @@ use sos_services::{
 };
 
 use super::ipc::{payload_u64, wait_service_reply};
+use super::store_ipc::{query_unified_catalog, store_checkout_bytes};
 
 #[derive(Clone, Copy)]
 pub enum ImageFs {
@@ -51,6 +54,28 @@ pub struct AppFs {
 pub struct DepsFs {
     pub slot_plus_1: u8,
     pub realm: u8,
+}
+
+#[derive(Clone, Copy)]
+enum PayloadBacking {
+    Static(&'static [u8]),
+    Cas { rev: [u8; 32], len: usize },
+}
+
+fn backing_for_entry(pkg: &CatalogEntry<'_>) -> Result<PayloadBacking, VfsError> {
+    if pkg.slot < DYN_PKG_SLOT_BASE {
+        let static_pkg = boot_catalog()
+            .and_then(|c| c.get(pkg.slot))
+            .ok_or(VfsError::Backend)?;
+        Ok(PayloadBacking::Static(static_pkg.image))
+    } else if let Some(rev) = pkg.dyn_payload_rev {
+        Ok(PayloadBacking::Cas {
+            rev,
+            len: pkg.payload_len,
+        })
+    } else {
+        Err(VfsError::Backend)
+    }
 }
 
 fn active_selection() -> Result<ActiveSelection, VfsError> {
@@ -124,7 +149,7 @@ fn query_direct_deps(slot_plus_1: u8, realm: u8) -> Result<Vec<ResolvedDep>, Vfs
     }
 }
 
-fn format_pkg_manifest(pkg: &Package<'_>, realm: u32) -> Vec<u8> {
+fn format_pkg_manifest(pkg: &CatalogEntry<'_>, realm: u32) -> Vec<u8> {
     let carrier = match pkg.carrier {
         Carrier::Elf => "elf",
         Carrier::Wasm => "wasm",
@@ -202,7 +227,7 @@ impl FileSystem for ImageFs {
                 })
             }
             Self::Packages => {
-                let catalog = boot_catalog().ok_or(VfsError::Backend)?;
+                let catalog = query_unified_catalog();
                 let ws_id = syscall::my_ws_id();
                 let active = active_selection()?;
                 let mut count = 0u64;
@@ -211,7 +236,7 @@ impl FileSystem for ImageFs {
                     if let Some(pkg) = catalog.get(slot) {
                         if pkg.visible_to(ws_id) {
                             count += 1;
-                            bytes += pkg.image.len() as u64;
+                            bytes += pkg.payload_len as u64;
                         }
                     }
                 }
@@ -265,7 +290,7 @@ impl Inode for ImageFs {
             }
             return Ok(out.into_iter().skip(offset).collect());
         }
-        let catalog = boot_catalog().ok_or(VfsError::Backend)?;
+        let catalog = query_unified_catalog();
         let ws_id = syscall::my_ws_id();
         let active = active_selection()?;
         let mut out = Vec::new();
@@ -298,7 +323,7 @@ impl Inode for ImageFs {
                     return Ok(Rc::new(ImageFile {
                         slot,
                         realm: 0,
-                        image,
+                        backing: PayloadBacking::Static(image),
                     }));
                 }
                 let Some(entry) = query_action_by_name(name) else {
@@ -306,7 +331,7 @@ impl Inode for ImageFs {
                 };
                 match entry.target {
                     ActionTarget::Package { slot, realm } => {
-                        let catalog = boot_catalog().ok_or(VfsError::Backend)?;
+                        let catalog = query_unified_catalog();
                         let pkg = catalog.get(slot as usize).ok_or(VfsError::NotFound)?;
                         if !pkg.visible_to(syscall::my_ws_id()) {
                             return Err(VfsError::NotFound);
@@ -314,7 +339,7 @@ impl Inode for ImageFs {
                         Ok(Rc::new(ImageFile {
                             slot: slot as usize,
                             realm: u32::from(realm),
-                            image: pkg.image,
+                            backing: backing_for_entry(&pkg)?,
                         }))
                     }
                     ActionTarget::TypedRpc { iface, op } => {
@@ -329,7 +354,7 @@ impl Inode for ImageFs {
                 }
             }
             Self::Packages => {
-                let catalog = boot_catalog().ok_or(VfsError::Backend)?;
+                let catalog = query_unified_catalog();
                 let ws_id = syscall::my_ws_id();
                 let active = active_selection()?;
                 if let Some(realm) = parse_mount_realm(name) {
@@ -348,7 +373,7 @@ impl Inode for ImageFs {
                     return Ok(Rc::new(ImageFile {
                         slot,
                         realm,
-                        image: pkg.image,
+                        backing: backing_for_entry(&pkg)?,
                     }));
                 }
                 if name != OFFICIAL_SOURCE && !name.starts_with('@') {
@@ -360,7 +385,7 @@ impl Inode for ImageFs {
                             if pkg.visible_to(ws_id) && pkg.source == name {
                                 return Ok(Rc::new(PkgDir {
                                     realm: REALM_DEFAULT,
-                                    source: Some(pkg.source),
+                                    source: Some(String::from(pkg.source)),
                                 }));
                             }
                         }
@@ -405,7 +430,7 @@ impl Inode for AppFs {
             return Ok(Vec::new());
         }
         let slot = (self.slot_plus_1 - 1) as usize;
-        let catalog = boot_catalog().ok_or(VfsError::Backend)?;
+        let catalog = query_unified_catalog();
         if catalog.get(slot).is_none() {
             return Ok(Vec::new());
         }
@@ -423,7 +448,7 @@ impl Inode for AppFs {
             return Err(VfsError::NotFound);
         }
         let slot = (self.slot_plus_1 - 1) as usize;
-        let catalog = boot_catalog().ok_or(VfsError::Backend)?;
+        let catalog = query_unified_catalog();
         let pkg = catalog.get(slot).ok_or(VfsError::NotFound)?;
         let realm = u32::from(self.realm);
         match name {
@@ -434,7 +459,7 @@ impl Inode for AppFs {
             "payload" => Ok(Rc::new(ImageFile {
                 slot,
                 realm,
-                image: pkg.image,
+                backing: backing_for_entry(&pkg)?,
             })),
             _ => Err(VfsError::NotFound),
         }
@@ -545,7 +570,7 @@ impl Inode for DepAliasDir {
         }
         let slot = self.dep.target_id as usize;
         let realm = u32::from(self.dep.provider_realm);
-        let catalog = boot_catalog().ok_or(VfsError::Backend)?;
+        let catalog = query_unified_catalog();
         let pkg = catalog.get(slot).ok_or(VfsError::NotFound)?;
         match name {
             "manifest" => Ok(Rc::new(BytesFile {
@@ -555,7 +580,7 @@ impl Inode for DepAliasDir {
             "payload" => Ok(Rc::new(ImageFile {
                 slot,
                 realm,
-                image: pkg.image,
+                backing: backing_for_entry(&pkg)?,
             })),
             _ => Err(VfsError::NotFound),
         }
@@ -564,7 +589,7 @@ impl Inode for DepAliasDir {
 
 struct PkgDir {
     realm: u32,
-    source: Option<&'static str>,
+    source: Option<String>,
 }
 
 impl Inode for PkgDir {
@@ -574,7 +599,7 @@ impl Inode for PkgDir {
 
     fn metadata(&self) -> Result<NodeMeta, VfsError> {
         let base = 0x100u64 + u64::from(self.realm) * 64;
-        let ino = match self.source {
+        let ino = match self.source.as_deref() {
             None => base,
             Some(src) => {
                 let mut h = 1u64;
@@ -593,7 +618,7 @@ impl Inode for PkgDir {
     }
 
     fn readdir(&self, offset: usize) -> Result<Vec<DirEntry>, VfsError> {
-        let catalog = boot_catalog().ok_or(VfsError::Backend)?;
+        let catalog = query_unified_catalog();
         let ws_id = syscall::my_ws_id();
         let active = active_selection()?;
         let mut out = Vec::new();
@@ -605,7 +630,7 @@ impl Inode for PkgDir {
             if !pkg.visible_to(ws_id) {
                 continue;
             }
-            match self.source {
+            match self.source.as_deref() {
                 None => {
                     if pkg.is_official() {
                         let ino = (u64::from(r) << 8) | (slot as u64 + 2);
@@ -627,10 +652,10 @@ impl Inode for PkgDir {
 
     fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
         validate_component(name)?;
-        let catalog = boot_catalog().ok_or(VfsError::Backend)?;
+        let catalog = query_unified_catalog();
         let ws_id = syscall::my_ws_id();
         let active = active_selection()?;
-        match self.source {
+        match self.source.as_deref() {
             None => {
                 if name.starts_with('@') {
                     return Err(VfsError::NotFound);
@@ -644,7 +669,7 @@ impl Inode for PkgDir {
                             return Ok(Rc::new(ImageFile {
                                 slot,
                                 realm: self.realm,
-                                image: pkg.image,
+                                backing: backing_for_entry(&pkg)?,
                             }));
                         }
                     }
@@ -658,7 +683,7 @@ impl Inode for PkgDir {
                             if pkg.visible_to(ws_id) && pkg.source == name {
                                 return Ok(Rc::new(PkgDir {
                                     realm: self.realm,
-                                    source: Some(pkg.source),
+                                    source: Some(String::from(pkg.source)),
                                 }));
                             }
                         }
@@ -676,7 +701,7 @@ impl Inode for PkgDir {
                             return Ok(Rc::new(ImageFile {
                                 slot,
                                 realm: self.realm,
-                                image: pkg.image,
+                                backing: backing_for_entry(&pkg)?,
                             }));
                         }
                     }
@@ -690,7 +715,7 @@ impl Inode for PkgDir {
 struct ImageFile {
     slot: usize,
     realm: u32,
-    image: &'static [u8],
+    backing: PayloadBacking,
 }
 
 impl Inode for ImageFile {
@@ -699,9 +724,13 @@ impl Inode for ImageFile {
     }
 
     fn metadata(&self) -> Result<NodeMeta, VfsError> {
+        let size = match self.backing {
+            PayloadBacking::Static(image) => image.len() as u64,
+            PayloadBacking::Cas { len, .. } => len as u64,
+        };
         Ok(NodeMeta {
             kind: NodeKind::File,
-            size: self.image.len() as u64,
+            size,
             mtime: 0,
             ino: (u64::from(self.realm) << 8) | (self.slot as u64 + 2),
         })
@@ -711,10 +740,24 @@ impl Inode for ImageFile {
         let Ok(start) = usize::try_from(offset) else {
             return Ok(0);
         };
-        let rest = self.image.get(start..).unwrap_or_default();
-        let n = buf.len().min(rest.len());
-        buf[..n].copy_from_slice(&rest[..n]);
-        Ok(n)
+        match self.backing {
+            PayloadBacking::Static(image) => {
+                let rest = image.get(start..).unwrap_or_default();
+                let n = buf.len().min(rest.len());
+                buf[..n].copy_from_slice(&rest[..n]);
+                Ok(n)
+            }
+            PayloadBacking::Cas { rev, len } => {
+                if start >= len || buf.is_empty() {
+                    return Ok(0);
+                }
+                let bytes = store_checkout_bytes(&rev)?;
+                let rest = bytes.get(start..).unwrap_or_default();
+                let n = buf.len().min(rest.len());
+                buf[..n].copy_from_slice(&rest[..n]);
+                Ok(n)
+            }
+        }
     }
 }
 

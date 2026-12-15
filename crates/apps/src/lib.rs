@@ -876,6 +876,8 @@ pub mod cmd {
         Alias,
         Unalias,
         Pkg,
+        Mount,
+        Umount,
         History,
         Jobs,
         Fg,
@@ -897,6 +899,8 @@ pub mod cmd {
         (b"alias", ShellCmd::Alias),
         (b"unalias", ShellCmd::Unalias),
         (b"pkg", ShellCmd::Pkg),
+        (b"mount", ShellCmd::Mount),
+        (b"umount", ShellCmd::Umount),
         (b"history", ShellCmd::History),
         (b"jobs", ShellCmd::Jobs),
         (b"fg", ShellCmd::Fg),
@@ -1175,12 +1179,12 @@ Networking (service-net):
   netstat [-a|-i]     Show channel throughput or full NIC & protocol stats
 
 Packages & Security:
-  pkg <subcmd>        List, apply, or export Cordis package graphs
+  pkg <subcmd>        List, apply, export, install, or uninstall packages
   caps [subcmd]       Query capabilities, /safe leases, templates & policy
   run <target>        Run built-in package, PIE ELF, or .wasm module
 
 Storage & Sync (Lore):
-  lore <subcmd>       Branches, commit/discard, fork, handoff, trash & sync
+  lore <subcmd>       Branches, commit/discard, trash, sync & OCI ingest
   snapshot <name>     Create a CoW snapshot branch of /
   rollback <branch>   Switch / back to an existing Lore branch
 
@@ -1201,6 +1205,7 @@ Files & Text:
 
 Shell Builtins:
   cd [path | -]       Change dir (bare -> /data; '-' -> previous dir)
+  mount / umount      Manage dynamic /mnt ramfs, bind & /mnt/disk mounts
   jobs / fg [job]     List background jobs or bring a job to foreground
   export / unset      Manage session overlay env (printenv / env commit)
   alias / unalias     List, define, or remove service aliases (with call)
@@ -1611,6 +1616,12 @@ Sync, Archives & Shadows:
   archive import <src> <branch> Verify & import .sosa archive
   shadow list|mount|drop        Manage read-only remote /shadow views
 
+OCI Container Images (E3):
+  oci pack-tar <dir> <dst.tar>  Pack VFS directory into USTAR layer tar
+  oci ingest <dst.ocim> <tars>  Stitch OCI tar layers into Lore CAS + EROFS
+  oci inspect <ocim> [path]     Inspect .ocim superblock, chunks or dir
+  oci cat <ocim> <inner_path>   Stream file from .ocim via sparse checkout
+
 Examples:
   lore status                   Inspect branch & dirty overlay state
   lore commit                   Persist edits under /data
@@ -1734,12 +1745,33 @@ Subcommands:
   list                     List visible catalog packages & active realms
   apply <graph-file>       Atomically apply a package graph to this ws
   export <dest-path>       Export active multi-realm graph to a file
+  install <bin> <spec> <ver> [prov|-] [deps|-] [caps|-]
+                           Install ELF/WASM binary into persistent Lore CAS
+  uninstall <spec[@ver]>   Remove an inactive dynamic package from Lore CAS
   action [subcmd]          Manage /bin ActionView (list|bind|unbind|clear)
 
 Examples:
   pkg list                   Show available & active packages in /pkg
   pkg apply /mnt/disk/app.graph  Activate packages declared in app.graph
-  pkg export /tmp/env.graph  Save current package selection
+  pkg install /mnt/disk/sdk.elf dyn-sdk 1.0 - - fs_read
+";
+
+    /// Shell `mount` 内建帮助菜单。
+    pub const MOUNT_HELP: &str = "\
+mount - Manage runtime dynamic VFS mounts under /mnt
+
+Usage:
+  mount                                List active dynamic & /mnt/disk mounts
+  mount ramfs /mnt/<name> [ro|rw]      Mount ephemeral ramfs at /mnt/<name>
+  mount bind <src> /mnt/<name> [ro|rw] Bind-mount directory at /mnt/<name>
+  mount disk [ro|rw]                   Mount or remount /mnt/disk (FAT32)
+";
+
+    /// Shell `umount` 内建帮助菜单。
+    pub const UMOUNT_HELP: &str = "\
+umount - Unmount a dynamic /mnt/<name> or /mnt/disk mount
+
+Usage: umount </mnt/name | /mnt/disk>
 ";
 
     /// `/bin/run` 80 列分组帮助菜单。
@@ -3357,7 +3389,12 @@ Options:
                     || (sub == b"sync" && matches!(sub2, b"mark" | b"class" | b"import-delta") && idx == 2)
                     || (sub == b"sync" && sub2 == b"export-delta" && idx == 4)
                     || (sub == b"archive" && matches!(sub2, b"export" | b"import") && idx == 2)
-                    || (sub == b"shadow" && sub2 == b"mount" && idx == 2);
+                    || (sub == b"shadow" && sub2 == b"mount" && idx == 2)
+                    || (sub == b"oci"
+                        && !word.starts_with(b"-")
+                        && ((sub2 == b"pack-tar" && (idx == 2 || idx == 3))
+                            || (sub2 == b"ingest" && idx >= 2)
+                            || (matches!(sub2, b"inspect" | b"cat") && idx == 2)));
                 if is_path_arg {
                     let mut path = [0u8; SHELL_PATH_MAX];
                     let n = resolve_path(cwd, word, &mut path);

@@ -24,10 +24,12 @@ pub mod backend;
 pub mod blueprint_store;
 pub mod chan_sync;
 pub mod chunker;
+pub mod dyn_pkg_store;
 pub mod fs;
 pub mod gc;
 pub mod hash;
 pub mod object;
+pub mod oci_meta;
 pub mod overlay;
 pub mod policy_store;
 pub mod segment;
@@ -64,11 +66,22 @@ pub use overlay::{
     init_branch_from_template, InitMode, InitSummary, MergeConflict, OverlayDelta,
     WorkspaceOverlay, DEFAULT_SEED_PREFIX,
 };
+pub use dyn_pkg_store::{
+    decode_dyn_packages, encode_dyn_packages, PersistedDynPackage, DYN_PKG_MAGIC,
+    MAX_DYN_NAME_LEN, MAX_DYN_PACKAGES, MAX_DYN_SOURCE_LEN, MAX_DYN_VERSION_LEN,
+};
+pub use oci_meta::{
+    compute_oci_manifest_mac, has_oci_manifest_magic, parse_oci_manifest_chunk_hashes,
+    OCI_EXTENT_WIRE_LEN, OCI_MANIFEST_HEADER_LEN, OCI_MANIFEST_MAC_DOMAIN, OCI_MANIFEST_MAGIC,
+    OCI_MANIFEST_TAIL_MAC_LEN,
+};
 pub use policy_store::{
     decode_policy, encode_policy, is_valid_template_name, PersistedPolicy, PersistedTemplate,
     MAX_PERSISTED_TEMPLATES, MAX_TEMPLATE_NAME_LEN, POLICY_FORMAT_VERSION, POLICY_HEADER_LEN,
 };
-pub use segment::{RecordKind, RootHeader, MIN_ARENA_SECTORS, RECORD_BLUEPRINT, RECORD_POLICY};
+pub use segment::{
+    RecordKind, RootHeader, MIN_ARENA_SECTORS, RECORD_BLUEPRINT, RECORD_DYN_PACKAGES, RECORD_POLICY,
+};
 pub use store::{
     is_valid_branch_name, is_valid_import_branch, is_valid_shadow_branch, BranchTip, Commit,
     CommitOutcome, Error, Error as StoreError, Repo, DEFAULT_BRANCH, MAX_BRANCH_NAME,

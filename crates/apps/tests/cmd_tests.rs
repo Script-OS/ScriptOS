@@ -2673,3 +2673,75 @@ fn adr_t7_pie_aslr_proc_maps_and_commitment_help_widths() {
     encode_proc_maps_reply(&mut payload, shared::Error::Success, Some(&info));
     assert_eq!(decode_proc_maps_reply(&payload), Ok(info));
 }
+
+#[test]
+fn mount_builtins_help_widths_and_lore_oci_argv_path_resolution() {
+    use apps::cmd::{
+        classify, encode_exec_argv, ShellCmd, HELP_LINES, LORE_HELP, MOUNT_HELP, PKG_HELP,
+        UMOUNT_HELP,
+    };
+
+    assert_eq!(classify(b"mount"), ShellCmd::Mount);
+    assert_eq!(classify(b"umount"), ShellCmd::Umount);
+
+    for (label, help) in [
+        ("HELP_LINES[0]", HELP_LINES[0]),
+        ("LORE_HELP", LORE_HELP),
+        ("PKG_HELP", PKG_HELP),
+        ("MOUNT_HELP", MOUNT_HELP),
+        ("UMOUNT_HELP", UMOUNT_HELP),
+    ] {
+        for line in help.lines() {
+            assert!(
+                line.chars().count() <= 78,
+                "{label} line exceeds 78 columns: {line:?}"
+            );
+        }
+    }
+
+    let mut out = [0u8; 512];
+    let n1 = encode_exec_argv(
+        b"lore",
+        b"oci pack-tar l1 out/layer1.tar --symlink bin=usr/bin --whiteout etc/secret.conf",
+        b"/tmp/work",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        &out[..n1],
+        b"oci\0pack-tar\0/tmp/work/l1\0/tmp/work/out/layer1.tar\0--symlink\0bin=usr/bin\0--whiteout\0etc/secret.conf\0"
+    );
+
+    let n2 = encode_exec_argv(
+        b"lore",
+        b"oci ingest img.ocim l1.tar sub/l2.tar --inject-etc --fallback-sh",
+        b"/data/oci",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        &out[..n2],
+        b"oci\0ingest\0/data/oci/img.ocim\0/data/oci/l1.tar\0/data/oci/sub/l2.tar\0--inject-etc\0--fallback-sh\0"
+    );
+
+    let n3 = encode_exec_argv(
+        b"lore",
+        b"oci inspect img.ocim usr/bin -l",
+        b"/data/oci",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(&out[..n3], b"oci\0inspect\0/data/oci/img.ocim\0usr/bin\0-l\0");
+
+    let n4 = encode_exec_argv(
+        b"lore",
+        b"oci cat img.ocim etc/sos-oci-release",
+        b"/data/oci",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        &out[..n4],
+        b"oci\0cat\0/data/oci/img.ocim\0etc/sos-oci-release\0"
+    );
+}

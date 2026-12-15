@@ -1610,6 +1610,118 @@ test -f /tmp/ro-nope || echo vfs-ro-no-pollute
 rm /tmp/xdev-shell.elf
 echo vfs-decouple-end
 SOS
+    cat > "$FAT_ROOT/track12-boot1.sos" <<'SOS'
+echo track12-b1-begin
+run /mnt/disk/wasi_demo.wasm stream40k tmp/wasi40k.bin
+wc -c /tmp/wasi40k.bin
+rm /tmp/wasi40k.bin
+mount ramfs /mnt/work
+echo "dyn-ramfs-ok" > /mnt/work/note.txt
+cat /mnt/work/note.txt
+mkdir /tmp/bind-src
+echo "ro-bind-payload" > /tmp/bind-src/ro.txt
+mount bind /tmp/bind-src /mnt/roview ro
+cat /mnt/roview/ro.txt
+write /mnt/roview/nope.txt x || echo ro-bind-write-denied
+mount bind / /mnt/badroot || echo bind-root-denied
+mount bind /safe /mnt/badsafe || echo bind-safe-denied
+mount bind /pkg /mnt/badpkg || echo bind-pkg-denied
+mount disk ro
+write /mnt/disk/ro-deny.txt x || echo disk-ro-denied
+df
+mount | wc -l
+mount disk rw
+umount /mnt/work
+umount /mnt/roview
+rm -r /tmp/bind-src
+pkg install /mnt/disk/sdk.elf dyn-sdk 1.0 dsdk sum fs_read
+pkg install /mnt/disk/wasi_demo.wasm community/dyn-wasi 2.0 - dsdk fs_read,fs_write
+echo "dyn-sdk 1.0" > /tmp/dyn-bad.graph
+pkg apply /tmp/dyn-bad.graph || echo dyn-missing-dep-rejected
+echo "count 1.0" > /tmp/dyn-ok.graph
+echo "sum 2.0" >> /tmp/dyn-ok.graph
+echo "dyn-sdk 1.0" >> /tmp/dyn-ok.graph
+echo "community/dyn-wasi 2.0 @2" >> /tmp/dyn-ok.graph
+pkg apply /tmp/dyn-ok.graph
+pkg list
+/pkg/dyn-sdk
+pkg action bind-pkg dyn-hi /pkg/dyn-sdk
+which dyn-hi dyn-sdk @2/community/dyn-wasi
+dyn-hi
+run /pkg/@2/community/dyn-wasi stream40k tmp/forbidden.bin
+run /pkg/@2/community/dyn-wasi stream40k tmp/community/dyn-wasi/pkg-wasi40k.bin
+test -f /tmp/community/dyn-wasi/pkg-wasi40k.bin || echo dyn-pkg-tmp-isolated
+pkg action clear
+pkg apply /mnt/disk/multi-realm.graph
+rm /tmp/dyn-bad.graph
+rm /tmp/dyn-ok.graph
+lore fork oci-e3
+lore checkout oci-e3
+mkdir /tmp/oci-l1
+mkdir /tmp/oci-l1/usr
+mkdir /tmp/oci-l1/usr/bin
+mkdir /tmp/oci-l1/etc
+mkdir /tmp/oci-l1/var
+mkdir /tmp/oci-l1/var/cache
+cp /mnt/disk/long30.txt /tmp/oci-l1/usr/bin/base-tool
+echo "base-keep-v1" > /tmp/oci-l1/etc/keep.conf
+echo "must-be-whited-out" > /tmp/oci-l1/etc/secret.conf
+echo "stale-cache-1" > /tmp/oci-l1/var/cache/old1.dat
+lore oci pack-tar /tmp/oci-l1 /tmp/layer1.tar --symlink bin=usr/bin --symlink etc/rel-link=/etc/sos-oci-release
+mkdir /tmp/oci-l2
+mkdir /tmp/oci-l2/bin
+mkdir /tmp/oci-l2/var
+mkdir /tmp/oci-l2/var/cache
+cp /mnt/disk/long30.txt /tmp/oci-l2/bin/merged-tool
+echo "fresh-after-opaque" > /tmp/oci-l2/var/cache/fresh.dat
+lore oci pack-tar /tmp/oci-l2 /tmp/layer2.tar --whiteout etc/secret.conf --opaque var/cache
+lore oci ingest /data/app.ocim /tmp/layer1.tar /tmp/layer2.tar --inject-etc --fallback-sh
+lore oci inspect /data/app.ocim
+lore oci inspect /data/app.ocim usr/bin -l
+lore oci cat /data/app.ocim /etc/keep.conf
+lore oci cat /data/app.ocim /etc/secret.conf || echo oci-wh-gone-ok
+lore oci cat /data/app.ocim /var/cache/old1.dat || echo oci-opq-gone-ok
+lore oci cat /data/app.ocim /var/cache/fresh.dat
+lore oci cat /data/app.ocim /bin/merged-tool | head -n 1
+lore oci cat /data/app.ocim /etc/rel-link | head -n 1
+lore oci cat /data/app.ocim /bin/sh
+echo "dead-gc-bait" > /data/gc-bait.tmp
+lore commit
+rm /data/gc-bait.tmp
+lore commit
+lore gc
+lore gc
+lore oci cat /data/app.ocim /bin/merged-tool | tail -n 1
+rm -r /tmp/oci-l1
+rm -r /tmp/oci-l2
+rm /tmp/layer1.tar
+rm /tmp/layer2.tar
+lore checkout keep
+echo track12-b1-end
+SOS
+    cat > "$FAT_ROOT/track12-boot2.sos" <<'SOS'
+echo track12-b2-begin
+pkg list
+echo "count 1.0" > /tmp/dyn-rb.graph
+echo "sum 2.0" >> /tmp/dyn-rb.graph
+echo "dyn-sdk 1.0" >> /tmp/dyn-rb.graph
+echo "community/dyn-wasi 2.0 @2" >> /tmp/dyn-rb.graph
+pkg apply /tmp/dyn-rb.graph
+/pkg/dyn-sdk
+run /pkg/@2/community/dyn-wasi stream40k tmp/community/dyn-wasi/rb-wasi40k.bin
+pkg uninstall dyn-sdk || echo dyn-uninstall-active-denied
+pkg apply /mnt/disk/multi-realm.graph
+pkg uninstall sum || echo static-uninstall-denied
+pkg uninstall dyn-sdk@1.0
+pkg uninstall community/dyn-wasi
+rm /tmp/dyn-rb.graph
+lore checkout oci-e3
+lore oci inspect /data/app.ocim
+lore oci cat /data/app.ocim /bin/merged-tool | wc -l
+lore oci cat /data/app.ocim /bin/sh
+lore checkout keep
+echo track12-b2-end
+SOS
     awk 'BEGIN { for (i = 1; i <= 30; i++) printf "line %02d payload\n", i }' > "$FAT_ROOT/long30.txt"
 fi
 MEDIA_DIR=target
@@ -2386,6 +2498,7 @@ inject_regression() {
     send_cmd "ws switch 1" 0.2 "[ws1] /tmp "
     send_cmd "/mnt/disk/t8-ws1.sos" 0.2 "[ws1] /tmp "
     send_cmd "ws switch 0" 0.2 "[ws0] / "
+    send_cmd "/mnt/disk/track12-boot1.sos" 0.5 "[ws0] / "
     send_cmd "shell" 0.1 "[ws0] / "
     send_cmd "echo interactive-subshell-ok" 0.1 "[ws0] / "
     send_cmd "exit" 0.1 "[ws0] / "
@@ -2417,6 +2530,7 @@ inject_recovery() {
     send_cmd "/mnt/disk/expand-reboot.sos" 0.2 "[ws0] / "
     send_cmd "/mnt/disk/env-net-reboot.sos" 0.2 "[ws0] / "
     send_cmd "/mnt/disk/vfs-decouple.sos" 0.3 "[ws0] / "
+    send_cmd "/mnt/disk/track12-boot2.sos" 0.4 "[ws0] / "
     send_cmd "lsdev" 0.1 "[ws0] / "
     send_cmd "sleep 30 &" 0.1 "[ws0] / "
     send_cmd "shutdown" 0.1
@@ -4213,6 +4327,52 @@ require(r"^running: applied_rev=0 exp=off max_safe_ttl_ms=60000 user_caps=0x03 p
 require(r"^pending_next_boot: rev=2 flags=0x07 exp=on max_safe_ttl_ms=42000 packages=\[\]$", "ADR-T8 待生效 rev=2 空包图蓝图记录准确", st8_w1, "ADR-T8-WS1-Boot1")
 require(r"^ws1-boot1-xdbg-blocked$", "ADR-T8 暂存 exp=on 在本次启动内未提前打开实验性 RPC 门控", st8_w1, "ADR-T8-WS1-Boot1")
 print("[ADR-T2 & ADR-T3 & ADR-T8 Boot1] 7-root namespace (/app, direct-only /deps, gated /mnt), 0-wrapper ActionView RPC & Next-Boot Blueprint staging verified OK")
+
+st12_b1 = section_plain("track12-b1-begin", "track12-b1-end", "Track12-Boot1")
+for pat, desc in [
+    (r"^wasi-stream40k: ok 40960B EEFF$", "WASI 40KiB 有状态 VFS FD 流式写读/seek/tell/stat 闭环"),
+    (r"^40960$", "WASI 40KiB 输出文件字节数精确为 40960"),
+    (r"^mount ramfs /mnt/work -> ok \(rw\)$", "动态挂载 /mnt/work ramfs 成功"),
+    (r"^dyn-ramfs-ok$", "/mnt/work ramfs 读写闭环"),
+    (r"^mount bind /tmp/bind-src -> /mnt/roview ok \(ro\)$", "只读 SubtreeFs bind-mount 成功"),
+    (r"^ro-bind-payload$", "只读 bind-mount 读取源目录内容成功"),
+    (r"^ro-bind-write-denied$", "只读 bind-mount 写入被 EROFS 拒绝"),
+    (r"^bind-root-denied$", "禁止 bind-mount 根目录 / 防环护栏生效"),
+    (r"^bind-safe-denied$", "禁止 bind-mount /safe 越权护栏生效"),
+    (r"^bind-pkg-denied$", "禁止 bind-mount /pkg 护栏生效"),
+    (r"^mount /mnt/disk -> ok \(ro\)$", "/mnt/disk 在线只读重挂成功"),
+    (r"^disk-ro-denied$", "/mnt/disk 只读重挂后拒绝写入"),
+    (r"^/mnt/disk\s+fat32\s+ro\s+[1-9]\d* KiB$", "df 实时反映 /mnt/disk ro 状态"),
+    (r"^/mnt/work\s+ramfs\s+rw\s+source=ramfs \(\d+ files\)$", "df 实时展示动态 ramfs 挂载与文件计数"),
+    (r"^/mnt/roview\s+bind\s+ro\s+source=/tmp/bind-src \(\d+ files\)$", "df 实时展示动态只读 bind 挂载"),
+    (r"^3$", "mount 列出 3 个活跃动态与外部挂载项"),
+    (r"^mount /mnt/disk -> ok \(rw\)$", "/mnt/disk 恢复读写重挂成功"),
+    (r"^umount /mnt/work -> ok$", "动态卸载 /mnt/work 成功"),
+    (r"^umount /mnt/roview -> ok$", "动态卸载 /mnt/roview 成功"),
+    (r"^pkg install dyn-sdk@1\.0 -> ok \(slot 16 \[dyn\]\)$", "在线安装 ELF 动态包至 Lore CAS slot 16"),
+    (r"^pkg install community/dyn-wasi@2\.0 -> ok \(slot 17 \[dyn\]\)$", "在线安装 WASM 动态包至 Lore CAS slot 17"),
+    (r"^dyn-missing-dep-rejected$", "Cordis 依赖图校验拦截缺失静态依赖的动态包图"),
+    (r"^dyn-sdk 1\.0 elf active \[dyn\]$", "pkg list 展示 [dyn] 活跃 ELF 动态包"),
+    (r"^community/dyn-wasi 2\.0 wasm active @2 \[dyn\]$", "pkg list 展示 [dyn] 活跃 WASM 动态包"),
+    (r"^hello from sos-app$", "从 Lore CAS 直接检出并执行在线 ELF 动态包"),
+    (r"^/bin/dyn-hi  \(action -> package\)$", "which 识别绑定至在线动态包的 ActionView 命令"),
+    (r"^wasi-stream40k: open err=2$", "ADR-T2 7 根围栏拒绝第三方动态 WASM 包越界写入全局 /tmp"),
+    (r"^dyn-pkg-tmp-isolated$", "在线动态 WASM 包严格隔离在专属 PackageTemps 7 根命名空间内"),
+    (r"^lore oci pack-tar /tmp/layer1\.tar -> ok \(files=4, dirs=5, markers=2\)$", "零分配 USTAR pack-tar 打包 Layer 1 成功"),
+    (r"^lore oci pack-tar /tmp/layer2\.tar -> ok \(files=2, dirs=3, markers=2\)$", "零分配 USTAR pack-tar 打包 Layer 2 (含 whiteout/opaque) 成功"),
+    (r"^lore oci ingest /data/app\.ocim -> ok \(inodes=\d+, unique_clusters=[1-9]\d*, dedup_clusters=[1-9]\d*, raw_bytes=[1-9]\d*, manifest_bytes=[1-9]\d*\)$", "多层 OCI Tar 拼接生成 EROFS v1 + Lore CAS 簇级去重成功"),
+    (r"^format: SOSOCI/v1 \(EROFS 0xe0f5e1e2,", "lore oci inspect 验证 EROFS v1 超级块魔数 0xe0f5e1e2"),
+    (r"^base-keep-v1$", "lore oci cat 稀疏读取下层保留文件"),
+    (r"^oci-wh-gone-ok$", "OCI 单条目 .wh.secret.conf 成功遮蔽下层敏感文件"),
+    (r"^oci-opq-gone-ok$", "OCI 不透明目录 .wh..wh..opq 成功清空下层旧缓存"),
+    (r"^fresh-after-opaque$", "OCI 不透明目录保留上层新增文件"),
+    (r"^line 01 payload$", "OCI usrmerge (bin -> usr/bin) 跨层软链路径拼接与稀疏读取成功"),
+    (r"^RUNTIME=ScriptOS-oci-erofs$", "OCI 合成期无侵入虚拟文件注入与跨目录软链解析成功"),
+    (r"^SOS-DISTROLESS-FALLBACK-SH$", "OCI Distroless /bin/sh 自动兜底垫片注入成功"),
+    (r"^line 30 payload$", "lore gc 双区段压缩后 OCI 共享数据簇仍完整存活可读"),
+]:
+    require(pat, desc, st12_b1, "Track12-Boot1")
+print("[Track1 & Track2 Boot1] WASI 40KiB FD streaming, dynamic mount/umount, online Lore CAS ELF/WASM packages & E3 oci-erofs->Lore CAS verified OK")
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
 assert_log "[hivebase] system shutdown (SBI SRST)" "HiveBase SBI SRST 整机关机"
@@ -4456,6 +4616,27 @@ for pat, desc in [
     if not re.search(pat, vfs_dec, re.M):
         sys.exit(f"VFS 解耦验收失败 [{desc}]: 未匹配 {pat!r}\n--- vfs-decouple ---\n{vfs_dec}")
 print(f"[VFS-Decouple Boot2] >48KiB FD streaming ({m_dd_big.group(1)}B), 512KiB Store DMA CAS commit/checkout, atomic dir rename & EXDEV mv verified OK")
+
+m_t12_b2 = re.search(r"^track12-b2-begin\n(.*?)^track12-b2-end\n", log, re.M | re.S)
+if not m_t12_b2:
+    sys.exit("Track1&2 冷重启验收失败: reboot.log 缺少 track12-b2-begin..track12-b2-end 区间")
+t12_b2 = m_t12_b2.group(1)
+for pat, desc in [
+    (r"^dyn-sdk 1\.0 elf available \[dyn\]$", "冷重启及 48MiB 扩容 GC 后在线 ELF 动态包元数据持久化存活"),
+    (r"^community/dyn-wasi 2\.0 wasm available \[dyn\]$", "冷重启及 48MiB 扩容 GC 后在线 WASM 动态包元数据持久化存活"),
+    (r"^hello from sos-app$", "冷重启后激活并执行在线 Lore CAS ELF 动态包成功"),
+    (r"^wasi-stream40k: ok 40960B EEFF$", "冷重启后激活并执行在线 Lore CAS WASM 动态包 40KiB 流式 I/O 成功"),
+    (r"^dyn-uninstall-active-denied$", "拒绝卸载处于激活态的动态包"),
+    (r"^static-uninstall-denied$", "拒绝卸载只读启动静态包"),
+    (r"^pkg uninstall dyn-sdk@1\.0 -> ok \(slot 16 freed\)$", "去激活后在线卸载 dyn-sdk@1.0 释放 slot 16"),
+    (r"^pkg uninstall community/dyn-wasi -> ok \(slot 17 freed\)$", "去激活后在线卸载 community/dyn-wasi 释放 slot 17"),
+    (r"^format: SOSOCI/v1 \(EROFS 0xe0f5e1e2,", "冷重启及 48MiB 扩容 GC 后 .ocim EROFS v1 镜像头仍完整可读"),
+    (r"^30$", "冷重启及 GC 后从 Lore CAS 稀疏流式检出 OCI 镜像文件行数精确为 30"),
+    (r"^SOS-DISTROLESS-FALLBACK-SH$", "冷重启后 OCI Distroless 兜底 /bin/sh 仍完整可读"),
+]:
+    if not re.search(pat, t12_b2, re.M):
+        sys.exit(f"Track1&2 冷重启验收失败 [{desc}]: 未匹配 {pat!r}\n--- track12-b2 ---\n{t12_b2}")
+print("[Track1 & Track2 Boot2] Cold-reboot persistence of online Lore CAS packages, safe uninstall & E3 OCI-EROFS CAS clusters verified OK")
 PYR2REBOOT
 python3 - "$FIRST_LOG" "$LOG" <<'PY'
 from pathlib import Path

@@ -102,7 +102,15 @@ community/sum 2.0 @3
 
 `pkg export <目标路径>` 经 `ASM_PID::CMD_PKG_EXPORT` 将当前 Workspace 已装配的多版本选择按规范 `(realm, slot)` 顺序导出为可确定性往返的图快照文件，随后可随时经 `pkg apply <目标路径>` 完整还原。
 
-assembler 只接收受信任 Shell 的图变更与导出请求。注册表在一次调用内完成多 Realm Cordis 条目、提供键和依赖订阅的原子校验，随后请求存储服务保存修订摘要（`@1` 保持 `pkg.revision`，`@2..=@15` 采用 `sos-realm-v1\0` 域分离 BLAKE3 摘要 `revision_for_realm`），存储确认后再提交新绑定。冷启动或 `service-ipc-reg` / `service-assembler` 监督重生时均自动还原当前活动包图，无需改动 Lore 存储段格式。
+### 运行期在线可写 `Lore CAS` 动态包体系（`UnifiedCatalog`，槽位 `16..31`）
+
+除引导期只读共享包缓存（静态槽 `0..15`）外，每个 Workspace 还拥有持久化在本地 Lore 卷中的**在线可写动态包表（动态槽 `16..31`，`DYN_PKG_SLOT_BASE = 16`，最多 16 个动态候选）**，由 `UnifiedCatalog` 在 `service-pm`、`service-ipc-reg`、`service-assembler` 与 `service-vfs` 中与静态目录无差别统一编址（总槽位 `0..31`）：
+
+- **在线安装（`pkg install <vfs-bin> <[source/]name> <version> [provides|-] [deps|-] [caps|-] [tenants=...]`）**：`service-assembler`（`CMD_PKG_INSTALL = 0xB4`）以 `READ_FOR_PID_OFF = caller` 委托 `service-vfs` 按**发起者真实 `CAP_FS_READ` 与 `/safe` 租约**流式读取候选二进制（杜绝代理越权读取），自动校验 4 KiB W^X PIE ELF（`ElfPlan::parse`）或合法 WebAssembly 模块（`wasm::parse`），经 `service-store`（`CMD_DYN_PKG_INSTALL = 40`）将二进制载荷存入 `Lore CAS` 并把元数据追加持久化为 `RecordKind::DynPackages = 8`（`SDPK` 记录）。
+- **GC 根保护、跨层依赖与冷重启持久化**：所有已安装动态包的 `payload_rev` 在 `lore gc` 双区乒乓压缩中均作为一等存活根保护（即使当前未激活也不会被误回收），跨冷重启与 `32 MiB -> 48 MiB` 在线扩容自动恢复；动态包与静态包共享同一套 4 字节 `text_tag` 契约键空间，支持动态包依赖静态包契约、多 Realm（`@1..=@15`）并存、`pkg list` `[dyn]` 标识、`pkg action bind-pkg` `/bin` 投影以及完整的 `ADR-T2` 七根命名空间隔离；执行时由 `service-pm` 按需从 `service-store`（`CMD_CHECKOUT`）检出至瞬态块完成 4 KiB W^X PIE 装载或交由 `service-exec` 运行。
+- **安全卸载（`pkg uninstall <[source/]name[@version]>`）**：严格拒绝卸载只读静态包、当前处于激活态的动态包，以及卸载后会导致更高槽位同名活跃包 `stable_name_id` 漂移的锚点槽位（返回 `Error::CapDenied`）；去激活并卸载后，无主载荷对象在下次 `lore gc` 时自动回收。
+
+assembler 只接收受信任 Shell 的图变更、在线安装卸载与导出请求。注册表在一次调用内完成多 Realm Cordis 条目、提供键和依赖订阅的原子校验，随后请求存储服务保存修订摘要（`@1` 保持 `pkg.revision`，`@2..=@15` 采用 `sos-realm-v1\0` 域分离 BLAKE3 摘要 `revision_for_realm`），存储确认后再提交新绑定。冷启动或 `service-ipc-reg` / `service-assembler` 监督重生时均自动还原当前活动包图，无需改动静态包镜像格式。
 
 ### 包的文件空间与授权
 

@@ -92,8 +92,8 @@ use sos_services::net_protocol::{
     NET_W_VA,
 };
 use sos_services::package_image::{
-    boot_catalog, ActiveSelection, Carrier, Package, CACHE_GPA as PKG_CACHE_GPA,
-    CACHE_VA as PKG_CACHE_VA,
+    boot_catalog, ActiveSelection, Carrier, CatalogEntry, DynPkgTable, UnifiedCatalog,
+    CACHE_GPA as PKG_CACHE_GPA, CACHE_VA as PKG_CACHE_VA, DYN_PKG_SLOT_BASE,
 };
 use sos_services::pm_caps::{AppPackage, ProcessCaps};
 use sos_services::pm_protocol::{
@@ -125,9 +125,10 @@ use sos_services::shell_protocol::{
     SHELL_W_VA, STDOUT_OFF, WHICH_CRASH, WHICH_HELLO,
 };
 use sos_services::store_protocol::{
-    ASM_PID, CMD_GO, CMD_LOAD_BLUEPRINT, CMD_LOAD_PACKAGES, CMD_LOAD_POLICY, CMD_SAVE_BLUEPRINT,
-    CMD_SAVE_PACKAGES, CMD_SAVE_POLICY, CMD_SHUTDOWN as CMD_ST_SHUTDOWN, IMAGE_VA, MAGIC_GO,
-    MAGIC_GO_F1, MAGIC_PREP_READY, MAGIC_STORE_READY, MEGAPAGE, NAME_STOR, STORE_SECTOR_VA, ST_PID,
+    ASM_PID, CMD_CHECKOUT, CMD_GO, CMD_LOAD_BLUEPRINT, CMD_LOAD_PACKAGES, CMD_LOAD_POLICY,
+    CMD_SAVE_BLUEPRINT, CMD_SAVE_PACKAGES, CMD_SAVE_POLICY, CMD_SHUTDOWN as CMD_ST_SHUTDOWN,
+    IMAGE_VA, MAGIC_GO, MAGIC_GO_F1, MAGIC_PREP_READY, MAGIC_STORE_READY, MEGAPAGE, NAME_STOR,
+    STORE_SECTOR_VA, ST_PID,
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
@@ -1168,8 +1169,21 @@ fn supervised_service_name(pid: usize) -> Option<&'static str> {
     }
 }
 
+fn query_unified_catalog_pm() -> Option<UnifiedCatalog<'static>> {
+    let boot = boot_catalog().filter(|c| c.verify())?;
+    let dyn_table = DynPkgTable::query_with(|req| {
+        if syscall::ipc_send(ST_PID, req) != Error::Success {
+            return None;
+        }
+        Some(j_wait_msg(|m| {
+            m.sender as usize == ST_PID && m.payload[0] == req.payload[0]
+        }))
+    });
+    Some(UnifiedCatalog::new(Some(boot), dyn_table))
+}
+
 fn restore_cordis_graph_in_ip() {
-    if let Some(catalog) = boot_catalog().filter(|c| c.verify()) {
+    if let Some(catalog) = query_unified_catalog_pm() {
         let mut req = Message::new();
         req.payload[0] = CMD_LOAD_PACKAGES;
         let sel = if syscall::ipc_send(ST_PID, &req) == Error::Success {
@@ -3052,7 +3066,7 @@ fn apply_staged_boot_blueprint() {
     }
     let ws_id = syscall::my_ws_id();
     if (bp.flags & BP_FLAG_HAS_PACKAGES) != 0 {
-        if let Some(catalog) = boot_catalog().filter(|c| c.verify()) {
+        if let Some(catalog) = query_unified_catalog_pm() {
             if let Ok(sel) =
                 catalog.selection_from_revisions(bp.pkg_revisions[..bp.pkg_count as usize].iter(), ws_id)
             {
@@ -3145,7 +3159,7 @@ fn push_bp_hex8(dst: &mut [u8], pos: &mut usize, v: u8) {
 
 fn push_bp_selection(dst: &mut [u8], pos: &mut usize, sel: ActiveSelection) {
     push_bp_str(dst, pos, "[");
-    if let Some(catalog) = boot_catalog() {
+    if let Some(catalog) = query_unified_catalog_pm() {
         let mut first = true;
         for (slot, realm) in sel.iter() {
             if let Some(pkg) = catalog.get(slot) {
@@ -3241,7 +3255,7 @@ fn handle_blueprint(sender: usize, msg: &Message) {
                         let _ = syscall::unmap_block(PM_PID, BLUEPRINT_CLIENT_VA_PM);
                     }
                     let ws_id = syscall::my_ws_id();
-                    let catalog = boot_catalog().filter(|c| c.verify()).ok_or(Error::InvalidArg)?;
+                    let catalog = query_unified_catalog_pm().ok_or(Error::InvalidArg)?;
                     let sel = catalog.parse_graph_for_ws(&graph_buf[..graph_len], ws_id)?;
                     let mut vreq = Message::new();
                     vreq.payload[0] = CMD_VALIDATE_GRAPH;
@@ -3356,7 +3370,7 @@ fn handle_blueprint(sender: usize, msg: &Message) {
                 }
                 if (bp.flags & BP_FLAG_HAS_PACKAGES) != 0 {
                     push_bp_str(&mut text, &mut pos, " packages=");
-                    let staged_sel = boot_catalog()
+                    let staged_sel = query_unified_catalog_pm()
                         .and_then(|c| {
                             c.selection_from_revisions(
                                 bp.pkg_revisions[..bp.pkg_count as usize].iter(),
@@ -3514,7 +3528,7 @@ fn handle_pkg_safe(msg: &Message) {
     } else if let Ok(spec) = core::str::from_utf8(&raw[8..8 + name_len]) {
         let ws_id = syscall::my_ws_id();
         if let Some(id) =
-            boot_catalog().and_then(|catalog| catalog.find_visible_name_id(spec, ws_id))
+            query_unified_catalog_pm().and_then(|catalog| catalog.find_visible_name_id(spec, ws_id))
         {
             let deadline = if op == PKG_SAFE_GRANT {
                 syscall::time().saturating_add(ms_to_ticks(ttl_ms))
@@ -4601,27 +4615,11 @@ fn load_elf_image_for(
         }
     }
     if let Some(name) = path.strip_prefix("/pkg/") {
-        let (slot, realm, id, package) = active_package(sender, name)?;
-        if package.carrier != Carrier::Elf {
-            return Err(Error::InvalidArg);
-        }
-        return Ok((
-            APP_PATH,
-            0,
-            package.image,
-            Some(AppPackage::new(id, package.caps, slot as u8, realm as u8)),
-        ));
+        let pkg = active_package(sender, name)?;
+        return materialize_elf_pkg_for_load(pkg);
     }
-    if let Some((slot, realm, id, package)) = resolve_bin_action_package(sender, path)? {
-        if package.carrier != Carrier::Elf {
-            return Err(Error::InvalidArg);
-        }
-        return Ok((
-            APP_PATH,
-            0,
-            package.image,
-            Some(AppPackage::new(id, package.caps, slot as u8, realm as u8)),
-        ));
+    if let Some(pkg) = resolve_bin_action_package(sender, path)? {
+        return materialize_elf_pkg_for_load(pkg);
     }
     let stage = try_mm_alloc(APP_VA_PM)?;
     let len = match fs_read_exec_image(APP_VA_PM, stage, path, sender) {
@@ -5791,7 +5789,7 @@ fn run_wasm_with_block(
         "wasm exec W map",
     );
     mm_bind_lease(exec_w, pid, EXEC_W_VA);
-    if package_id != 0 {
+    if package_id != 0 && ((package_id - 1) as usize) < DYN_PKG_SLOT_BASE {
         assert_ok(
             syscall::map_block(pid, PKG_CACHE_VA, PKG_CACHE_GPA, PERM_R),
             "wasm exec catalog map",
@@ -5969,10 +5967,116 @@ fn exec_read_error(code: u32) -> Error {
     }
 }
 
-fn active_package(
-    sender: usize,
-    rel: &str,
-) -> Result<(usize, u32, u32, Package<'static>), Error> {
+enum ResolvedPkgPayload {
+    Static(&'static [u8]),
+    Dynamic { rev: [u8; 32] },
+}
+
+struct ResolvedPkgExec {
+    slot: usize,
+    realm: u32,
+    id: u32,
+    carrier: Carrier,
+    caps: u32,
+    payload: ResolvedPkgPayload,
+}
+
+fn resolved_pkg_exec(
+    catalog: &UnifiedCatalog<'static>,
+    slot: usize,
+    realm: u32,
+    entry: &CatalogEntry<'_>,
+) -> Result<ResolvedPkgExec, Error> {
+    let id = catalog
+        .stable_name_id(entry.source, entry.name)
+        .ok_or(Error::NotFound)?;
+    let payload = if entry.is_dynamic() {
+        let rev = entry.dyn_payload_rev.ok_or(Error::NotFound)?;
+        ResolvedPkgPayload::Dynamic { rev }
+    } else {
+        let bytes = catalog
+            .static_catalog()
+            .and_then(|c| c.get(slot))
+            .map(|p| p.image)
+            .ok_or(Error::NotFound)?;
+        ResolvedPkgPayload::Static(bytes)
+    };
+    Ok(ResolvedPkgExec {
+        slot,
+        realm,
+        id,
+        carrier: entry.carrier,
+        caps: entry.caps,
+        payload,
+    })
+}
+
+fn pm_store_checkout(
+    va: usize,
+    hpa: usize,
+    io_off: usize,
+    max_len: usize,
+    rev: &[u8; 32],
+) -> Result<usize, Error> {
+    for (i, &b) in rev.iter().enumerate() {
+        vwrite8(va + io_off + i, b);
+    }
+    let mut req = Message::new();
+    req.payload[0] = CMD_CHECKOUT;
+    req.payload[4..12].copy_from_slice(&(hpa as u64).to_le_bytes());
+    req.payload[12..16].copy_from_slice(&(max_len as u32).to_le_bytes());
+    req.payload[20..24].copy_from_slice(&(io_off as u32).to_le_bytes());
+    let err = syscall::ipc_send(ST_PID, &req);
+    if err != Error::Success {
+        return Err(err);
+    }
+    let rep = j_wait_msg(|m| m.sender as usize == ST_PID && m.payload[0] == CMD_CHECKOUT);
+    let status = payload_u32(&rep, 4);
+    if status != 0 {
+        return Err(syscall::err_of(status as usize));
+    }
+    let got = payload_u64(&rep, 8) as usize;
+    if got == 0 || got > max_len {
+        return Err(Error::InvalidArg);
+    }
+    Ok(got)
+}
+
+fn materialize_elf_pkg_for_load(
+    pkg: ResolvedPkgExec,
+) -> Result<(u32, usize, &'static [u8], Option<AppPackage>), Error> {
+    if pkg.carrier != Carrier::Elf {
+        return Err(Error::InvalidArg);
+    }
+    let app_pkg = Some(AppPackage::new(
+        pkg.id,
+        pkg.caps,
+        pkg.slot as u8,
+        pkg.realm as u8,
+    ));
+    match pkg.payload {
+        ResolvedPkgPayload::Static(bytes) => Ok((APP_PATH, 0, bytes, app_pkg)),
+        ResolvedPkgPayload::Dynamic { rev } => {
+            let stage = try_mm_alloc(APP_VA_PM)?;
+            let got = match pm_store_checkout(APP_VA_PM, stage, DATA_OFF, IMAGE_CAP, &rev) {
+                Ok(n) => n,
+                Err(err) => {
+                    let _ = mm_free(stage);
+                    return Err(err);
+                }
+            };
+            let file =
+                unsafe { core::slice::from_raw_parts((APP_VA_PM + DATA_OFF) as *const u8, got) };
+            if detect_format("", file) != BinaryFormat::Elf64 {
+                let _ = mm_free(stage);
+                return Err(Error::InvalidArg);
+            }
+            Ok((APP_PATH, stage, file, app_pkg))
+        }
+    }
+}
+
+fn active_package(sender: usize, rel: &str) -> Result<ResolvedPkgExec, Error> {
     let mut pkg_path = [0u8; 64];
     pkg_path[..5].copy_from_slice(b"/pkg/");
     let copy_n = rel.len().min(pkg_path.len() - 5);
@@ -5994,20 +6098,17 @@ fn active_package(
     let reply = j_wait_msg(|m| m.sender as usize == IP_PID && m.payload[0] == CMD_ACTIVE_PACKAGES);
     let sel = ActiveSelection::from_u64(payload_u64(&reply, 8));
     let ws_id = syscall::my_ws_id();
-    let catalog = boot_catalog().ok_or(Error::NotFound)?;
-    let (slot, realm, package) = catalog
+    let catalog = query_unified_catalog_pm().ok_or(Error::NotFound)?;
+    let (slot, realm, entry) = catalog
         .find_active_path(rel, sel, ws_id)
         .ok_or(Error::NotFound)?;
-    let id = catalog
-        .stable_name_id(package.source, package.name)
-        .ok_or(Error::NotFound)?;
-    Ok((slot, realm, id, package))
+    resolved_pkg_exec(&catalog, slot, realm, &entry)
 }
 
 fn resolve_bin_action_package(
     sender: usize,
     path: &str,
-) -> Result<Option<(usize, u32, u32, Package<'static>)>, Error> {
+) -> Result<Option<ResolvedPkgExec>, Error> {
     let Some(action) = path.strip_prefix("/bin/") else {
         return Ok(None);
     };
@@ -6035,8 +6136,8 @@ fn resolve_bin_action_package(
         return Err(access);
     }
     let ws_id = syscall::my_ws_id();
-    let catalog = boot_catalog().ok_or(Error::NotFound)?;
-    let package = catalog
+    let catalog = query_unified_catalog_pm().ok_or(Error::NotFound)?;
+    let entry = catalog
         .get(slot as usize)
         .filter(|p| p.visible_to(ws_id))
         .ok_or(Error::NotFound)?;
@@ -6055,15 +6156,15 @@ fn resolve_bin_action_package(
         pkg_path[ppos] = b'/';
         ppos += 1;
     }
-    if !package.is_official() {
-        let sb = package.source.as_bytes();
+    if !entry.is_official() {
+        let sb = entry.source.as_bytes();
         let sn = sb.len().min(pkg_path.len().saturating_sub(ppos + 1));
         pkg_path[ppos..ppos + sn].copy_from_slice(&sb[..sn]);
         ppos += sn;
         pkg_path[ppos] = b'/';
         ppos += 1;
     }
-    let nb = package.name.as_bytes();
+    let nb = entry.name.as_bytes();
     let nn = nb.len().min(pkg_path.len().saturating_sub(ppos));
     pkg_path[ppos..ppos + nn].copy_from_slice(&nb[..nn]);
     ppos += nn;
@@ -6072,10 +6173,12 @@ fn resolve_bin_action_package(
     if pkg_access != Error::Success {
         return Err(pkg_access);
     }
-    let id = catalog
-        .stable_name_id(package.source, package.name)
-        .ok_or(Error::NotFound)?;
-    Ok(Some((slot as usize, u32::from(realm), id, package)))
+    Ok(Some(resolved_pkg_exec(
+        &catalog,
+        slot as usize,
+        u32::from(realm),
+        &entry,
+    )?))
 }
 
 fn launch_path(
@@ -6135,22 +6238,112 @@ fn launch_path(
             }
         }
     };
-    let package_wasm = if let Some((i, realm, id, package)) = resolved_pkg {
-        context.package = Some(AppPackage::new(id, package.caps, i as u8, realm as u8));
-        match package.carrier {
-            Carrier::Elf => {
+    if let Some(pkg) = resolved_pkg {
+        context.package = Some(AppPackage::new(
+            pkg.id,
+            pkg.caps,
+            pkg.slot as u8,
+            pkg.realm as u8,
+        ));
+        match (pkg.carrier, pkg.payload) {
+            (Carrier::Elf, ResolvedPkgPayload::Static(bytes)) => {
                 if wrapper_w != 0 {
                     let (hpa, _) = take_or_alloc_w_block(si, wrapper_w, exec_va);
                     assert!(mm_free(hpa), "package wrapper W free failed");
                 }
-                launch_native(si, sender, cmd, APP_PATH, 0, package.image, context);
+                launch_native(si, sender, cmd, APP_PATH, 0, bytes, context);
                 return;
             }
-            Carrier::Wasm => Some((i as u32 + 1, package.image.len())),
+            (Carrier::Elf, ResolvedPkgPayload::Dynamic { rev }) => {
+                let (stage, va) = if wrapper_w != 0 {
+                    take_or_alloc_w_block(si, wrapper_w, exec_va)
+                } else {
+                    match try_mm_alloc(APP_VA_PM) {
+                        Ok(stage) => (stage, APP_VA_PM),
+                        Err(err) => {
+                            launch_reply(sender, cmd, err, 0);
+                            return;
+                        }
+                    }
+                };
+                let got = match pm_store_checkout(va, stage, DATA_OFF, IMAGE_CAP, &rev) {
+                    Ok(n) => n,
+                    Err(err) => {
+                        let _ = mm_free(stage);
+                        launch_reply(sender, cmd, err, 0);
+                        return;
+                    }
+                };
+                let file =
+                    unsafe { core::slice::from_raw_parts((va + DATA_OFF) as *const u8, got) };
+                if detect_format(path, file) != BinaryFormat::Elf64 {
+                    let _ = mm_free(stage);
+                    launch_reply(sender, cmd, Error::InvalidArg, 0);
+                    return;
+                }
+                launch_native(si, sender, cmd, APP_PATH, stage, file, context);
+                return;
+            }
+            (Carrier::Wasm, ResolvedPkgPayload::Static(bytes)) => {
+                let (stage, va) = if wrapper_w != 0 {
+                    take_or_alloc_w_block(si, wrapper_w, exec_va)
+                } else {
+                    match try_mm_alloc(APP_VA_PM) {
+                        Ok(stage) => (stage, APP_VA_PM),
+                        Err(err) => {
+                            launch_reply(sender, cmd, err, 0);
+                            return;
+                        }
+                    }
+                };
+                let result = run_wasm_with_block(
+                    si,
+                    sender,
+                    stage,
+                    va,
+                    bytes.len(),
+                    pkg.slot as u32 + 1,
+                    context,
+                );
+                reply_wasm(si, sender, cmd, result);
+                return;
+            }
+            (Carrier::Wasm, ResolvedPkgPayload::Dynamic { rev }) => {
+                let (stage, va) = if wrapper_w != 0 {
+                    take_or_alloc_w_block(si, wrapper_w, exec_va)
+                } else {
+                    match try_mm_alloc(APP_VA_PM) {
+                        Ok(stage) => (stage, APP_VA_PM),
+                        Err(err) => {
+                            launch_reply(sender, cmd, err, 0);
+                            return;
+                        }
+                    }
+                };
+                let got =
+                    match pm_store_checkout(va, stage, EXEC_MODULE_OFF, EXEC_MODULE_MAX, &rev) {
+                        Ok(n) => n,
+                        Err(err) => {
+                            let _ = mm_free(stage);
+                            launch_reply(sender, cmd, err, 0);
+                            return;
+                        }
+                    };
+                let file = unsafe {
+                    core::slice::from_raw_parts((va + EXEC_MODULE_OFF) as *const u8, got)
+                };
+                if detect_format(path, file) != BinaryFormat::Wasm {
+                    let _ = mm_free(stage);
+                    launch_reply(sender, cmd, Error::InvalidArg, 0);
+                    return;
+                }
+                let result =
+                    run_wasm_with_block(si, sender, stage, va, got, pkg.slot as u32 + 1, context);
+                reply_wasm(si, sender, cmd, result);
+                return;
+            }
         }
-    } else {
-        None
-    };
+    }
     let (stage, va) = if wrapper_w != 0 {
         take_or_alloc_w_block(si, wrapper_w, exec_va)
     } else {
@@ -6162,11 +6355,6 @@ fn launch_path(
             }
         }
     };
-    if let Some((id, len)) = package_wasm {
-        let result = run_wasm_with_block(si, sender, stage, va, len, id, context);
-        reply_wasm(si, sender, cmd, result);
-        return;
-    }
     let len = match fs_read_exec_image(va, stage, path, sender) {
         Ok(n) => n,
         Err(err) => {
@@ -6709,6 +6897,7 @@ fn take_or_alloc_w_block(si: usize, argv_src: usize, fallback_va: usize) -> (usi
             syscall::unmap_block(exec_pid, sos_services::bin_protocol::APP_W_VA),
             "handoff unmap",
         );
+        mm_bind_lease(exec_w, 0, 0);
         unsafe { (*SESSIONS.0.get())[si].fg_w_hpa = 0 };
         (exec_w, shell_sess_exec_va(si))
     } else {

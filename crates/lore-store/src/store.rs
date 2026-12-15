@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 use crate::backend::{BackendError, CompactSnapshot, StoreBackend};
 use crate::blueprint_store::{decode_blueprint, encode_blueprint, NextBootBlueprint};
 use crate::chunker;
+use crate::dyn_pkg_store::{decode_dyn_packages, encode_dyn_packages, PersistedDynPackage};
 use crate::gc::{GcMode, GcStats, VolumeUsage};
 use crate::hash::Hash;
 use crate::object::{self, chunk_address};
@@ -157,9 +158,13 @@ pub struct Repo<B: StoreBackend> {
     sync_markers: SyncMarkerMap,
     policy: Option<PersistedPolicy>,
     blueprint: Option<NextBootBlueprint>,
+    dyn_packages: Vec<PersistedDynPackage>,
     /// Uncommitted detached revisions staged via `put_detached` (kept alive across
     /// transparent auto-compaction until a branch FS root publishes or explicit GC runs).
     staged_roots: Vec<Hash>,
+    /// Uncommitted raw `KIND_CHUNK` clusters staged via `put_raw_chunk` (kept alive across
+    /// transparent auto-compaction until a referencing manifest is committed or explicit GC runs).
+    staged_chunks: Vec<Hash>,
 }
 
 impl<B: StoreBackend> Repo<B> {
@@ -171,6 +176,10 @@ impl<B: StoreBackend> Repo<B> {
         let blueprint = backend
             .persisted_blueprint()
             .and_then(|raw| decode_blueprint(raw).ok());
+        let dyn_packages = backend
+            .persisted_dyn_packages()
+            .and_then(|raw| decode_dyn_packages(raw).ok())
+            .unwrap_or_default();
         Repo {
             backend,
             branches: vec![(
@@ -185,7 +194,9 @@ impl<B: StoreBackend> Repo<B> {
             sync_markers: SyncMarkerMap::new(),
             policy,
             blueprint,
+            dyn_packages,
             staged_roots: Vec::new(),
+            staged_chunks: Vec::new(),
         }
     }
 
@@ -201,8 +212,9 @@ impl<B: StoreBackend> Repo<B> {
 
     /// Run reachable root-set mark-and-sweep GC and compaction under an explicit [`GcMode`].
     pub fn gc_and_compact_with_mode(&mut self, mode: GcMode) -> Result<GcStats, Error> {
-        let stats = self.compact_internal(mode, None, &[], &[])?;
+        let stats = self.compact_internal(mode, None, &[], &[], &[])?;
         self.staged_roots.clear();
+        self.staged_chunks.clear();
         Ok(stats)
     }
 
@@ -284,6 +296,30 @@ impl<B: StoreBackend> Repo<B> {
         self.blueprint.as_ref()
     }
 
+    /// 崩溃安全地保存或清空在线 Lore CAS 动态包注册表（`pkgs` 为空时写入空墓碑清空）。
+    pub fn save_dyn_packages(&mut self, pkgs: &[PersistedDynPackage]) -> Result<(), Error> {
+        let encoded = encode_dyn_packages(pkgs)?;
+        let canonical = decode_dyn_packages(&encoded)?;
+        match self.backend.put_dyn_packages(&encoded) {
+            Ok(()) => {}
+            Err(BackendError::NoSpace) => {
+                if !self.auto_gc_and_compact(&[], &[])? {
+                    return Err(Error::Backend(BackendError::NoSpace));
+                }
+                self.backend.put_dyn_packages(&encoded)?;
+            }
+            Err(err) => return Err(err.into()),
+        }
+        self.dyn_packages = canonical;
+        self.staged_roots.clear();
+        Ok(())
+    }
+
+    /// 返回当前已持久化的在线 Lore CAS 动态包切片（按 `slot_offset` 严格升序）。
+    pub fn dyn_packages(&self) -> &[PersistedDynPackage] {
+        &self.dyn_packages
+    }
+
     /// 设置路径的同步分类标记（崩溃安全顺序：先落盘后端日志，成功后再更新内存表）。
     pub fn set_sync_class(&mut self, path: &str, class: SyncClass) -> Result<(), Error> {
         let norm = normalize_marker_path(path)?;
@@ -358,6 +394,38 @@ impl<B: StoreBackend> Repo<B> {
         Ok(rev)
     }
 
+    /// Store a raw `KIND_CHUNK` content-addressed cluster (used by OCI-EROFS 4 KiB / LZ4 cluster
+    /// ingestion), returning `(chunk_hash, was_newly_written)`.
+    pub fn put_raw_chunk(&mut self, bytes: &[u8]) -> Result<(Hash, bool), Error> {
+        let addr = chunk_address(bytes);
+        let is_new = match self.backend.put(&addr, bytes) {
+            Ok(n) => n,
+            Err(BackendError::NoSpace) => {
+                if !self.auto_gc_and_compact(&[], &[])? {
+                    return Err(Error::Backend(BackendError::NoSpace));
+                }
+                self.backend.put(&addr, bytes)?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if !self.staged_chunks.contains(&addr) {
+            self.staged_chunks.push(addr);
+        }
+        Ok((addr, is_new))
+    }
+
+    /// Read and BLAKE3-verify a raw `KIND_CHUNK` content-addressed cluster.
+    pub fn get_raw_chunk(&self, addr: &Hash) -> Result<Vec<u8>, Error> {
+        let bytes = self
+            .backend
+            .get(addr)?
+            .ok_or(Error::ObjectNotFound { address: *addr })?;
+        if chunk_address(&bytes) != *addr {
+            return Err(Error::HashMismatch { address: *addr });
+        }
+        Ok(bytes)
+    }
+
     fn commit_on_branch(&mut self, content: &[u8], fs_root: bool) -> Result<CommitOutcome, Error> {
         let index = self
             .branch_index(&self.current)
@@ -375,6 +443,7 @@ impl<B: StoreBackend> Repo<B> {
         self.branches[index].1 = next;
         if fs_root {
             self.staged_roots.clear();
+            self.staged_chunks.clear();
         }
         Ok(outcome)
     }
@@ -754,6 +823,20 @@ impl<B: StoreBackend> Repo<B> {
         self.blueprint = None;
     }
 
+    pub(crate) fn recover_dyn_packages(&mut self, encoded: &[u8]) -> bool {
+        match decode_dyn_packages(encoded) {
+            Ok(parsed) => {
+                self.dyn_packages = parsed;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub(crate) fn recover_clear_dyn_packages(&mut self) {
+        self.dyn_packages.clear();
+    }
+
     /// 创建或更新导入目标分支（允许普通活动分支或只读 `shadow/<name>`，严禁 `trash/*`）。
     pub(crate) fn publish_imported_branch(
         &mut self,
@@ -774,6 +857,7 @@ impl<B: StoreBackend> Repo<B> {
             self.branches.push((String::from(name), tip));
         }
         self.staged_roots.clear();
+        self.staged_chunks.clear();
         Ok(())
     }
 
@@ -801,6 +885,7 @@ impl<B: StoreBackend> Repo<B> {
         self.publish_branch_with_retry(dst, next, is_current)?;
         self.branches[index].1 = next;
         self.staged_roots.clear();
+        self.staged_chunks.clear();
         Ok(outcome)
     }
 
@@ -823,7 +908,14 @@ impl<B: StoreBackend> Repo<B> {
     ) -> Result<bool, Error> {
         let mut pinned = self.staged_roots.clone();
         pinned.extend_from_slice(extra_revisions);
-        let stats = self.compact_internal(GcMode::ReachableTips, None, &pinned, extra_fs_roots)?;
+        let pinned_chunks = self.staged_chunks.clone();
+        let stats = self.compact_internal(
+            GcMode::ReachableTips,
+            None,
+            &pinned,
+            extra_fs_roots,
+            &pinned_chunks,
+        )?;
         Ok(stats.compacted)
     }
 
@@ -833,6 +925,7 @@ impl<B: StoreBackend> Repo<B> {
         exclude_branch: Option<&str>,
         extra_revisions: &[Hash],
         extra_fs_roots: &[Hash],
+        extra_chunks: &[Hash],
     ) -> Result<GcStats, Error> {
         let live_objects = crate::gc::collect_live_objects_internal(
             self,
@@ -840,6 +933,7 @@ impl<B: StoreBackend> Repo<B> {
             exclude_branch,
             extra_revisions,
             extra_fs_roots,
+            extra_chunks,
         )?;
 
         let mut sorted_branches: Vec<(&str, BranchTip, bool)> = self
@@ -860,6 +954,10 @@ impl<B: StoreBackend> Repo<B> {
         let policy_owned: Option<Vec<u8>> = self.backend.persisted_policy().map(|raw| raw.to_vec());
         let blueprint_owned: Option<Vec<u8>> =
             self.backend.persisted_blueprint().map(|raw| raw.to_vec());
+        let dyn_packages_owned: Option<Vec<u8>> = self
+            .backend
+            .persisted_dyn_packages()
+            .map(|raw| raw.to_vec());
 
         let snapshot = CompactSnapshot {
             live_objects: &live_objects,
@@ -867,6 +965,7 @@ impl<B: StoreBackend> Repo<B> {
             sync_markers: &sync_markers,
             policy: policy_owned.as_deref(),
             blueprint: blueprint_owned.as_deref(),
+            dyn_packages: dyn_packages_owned.as_deref(),
         };
         Ok(self.backend.compact_snapshot(&snapshot)?)
     }
@@ -905,7 +1004,14 @@ impl<B: StoreBackend> Repo<B> {
             Ok(()) => Ok(()),
             Err(BackendError::NoSpace) => {
                 let pinned = self.staged_roots.clone();
-                let stats = self.compact_internal(GcMode::ReachableTips, Some(name), &pinned, &[])?;
+                let pinned_chunks = self.staged_chunks.clone();
+                let stats = self.compact_internal(
+                    GcMode::ReachableTips,
+                    Some(name),
+                    &pinned,
+                    &[],
+                    &pinned_chunks,
+                )?;
                 if !stats.compacted {
                     return Err(Error::Backend(BackendError::NoSpace));
                 }

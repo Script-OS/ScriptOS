@@ -11,6 +11,7 @@ members = [
     "crates/lore-store",
     "crates/mem",
     "crates/net",
+    "crates/oci-erofs",
     "crates/shared",
     "crates/sos-app",
     "crates/sos-kernel",

@@ -8,6 +8,7 @@ description = "ScriptOS userland system services (VU mode, per-process Sv39 root
 blake3 = { version = "1.8.6", default-features = false }
 shared = { path = "../shared" }
 lore-store = { path = "../lore-store" }
+oci-erofs = { path = "../oci-erofs" }
 mem = { path = "../mem" }
 fs = { path = "../fs", features = ["disk"] }
 net = { path = "../net" }

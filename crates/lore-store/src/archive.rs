@@ -89,8 +89,29 @@ pub(crate) fn collect_revision_objects<B: StoreBackend>(
         })?;
         out.insert(manifest_addr, KIND_MANIFEST);
 
-        for chunk_addr in chunk_addrs {
-            if !out.contains_key(&chunk_addr) {
+        let mut maybe_oci = false;
+        let mut full_oci = Vec::new();
+        for (idx, chunk_addr) in chunk_addrs.into_iter().enumerate() {
+            if idx == 0 {
+                let first_bytes = repo
+                    .backend
+                    .get(&chunk_addr)?
+                    .ok_or(Error::ObjectNotFound {
+                        address: chunk_addr,
+                    })?;
+                if object::chunk_address(&first_bytes) != chunk_addr {
+                    return Err(Error::HashMismatch {
+                        address: chunk_addr,
+                    });
+                }
+                out.insert(chunk_addr, KIND_CHUNK);
+                if crate::oci_meta::has_oci_manifest_magic(&first_bytes) {
+                    maybe_oci = true;
+                    full_oci.extend_from_slice(&first_bytes);
+                }
+                continue;
+            }
+            if maybe_oci || !out.contains_key(&chunk_addr) {
                 let chunk_bytes = repo
                     .backend
                     .get(&chunk_addr)?
@@ -103,6 +124,25 @@ pub(crate) fn collect_revision_objects<B: StoreBackend>(
                     });
                 }
                 out.insert(chunk_addr, KIND_CHUNK);
+                if maybe_oci {
+                    full_oci.extend_from_slice(&chunk_bytes);
+                }
+            }
+        }
+        if maybe_oci {
+            if let Some(ext_hashes) = crate::oci_meta::parse_oci_manifest_chunk_hashes(&full_oci) {
+                for ext_hash in ext_hashes {
+                    if !out.contains_key(&ext_hash) {
+                        let ext_bytes = repo
+                            .backend
+                            .get(&ext_hash)?
+                            .ok_or(Error::ObjectNotFound { address: ext_hash })?;
+                        if object::chunk_address(&ext_bytes) != ext_hash {
+                            return Err(Error::HashMismatch { address: ext_hash });
+                        }
+                        out.insert(ext_hash, KIND_CHUNK);
+                    }
+                }
             }
         }
     }

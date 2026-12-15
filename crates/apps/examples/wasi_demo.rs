@@ -40,8 +40,11 @@ mod wasi_guest {
         fn environ_get(env: *mut u32, env_buf: *mut u8) -> u32;
         fn fd_write(fd: u32, iovs: *const Iovec, iovs_len: u32, nwritten: *mut u32) -> u32;
         fn fd_read(fd: u32, iovs: *const MutIovec, iovs_len: u32, nread: *mut u32) -> u32;
+        fn fd_seek(fd: u32, offset: i64, whence: u32, newoffset: *mut u64) -> u32;
+        fn fd_tell(fd: u32, offset: *mut u64) -> u32;
         fn fd_close(fd: u32) -> u32;
         fn fd_fdstat_get(fd: u32, stat: *mut u8) -> u32;
+        fn fd_filestat_get(fd: u32, buf: *mut u8) -> u32;
         fn fd_prestat_get(fd: u32, buf: *mut u8) -> u32;
         fn fd_prestat_dir_name(fd: u32, path: *mut u8, path_len: u32) -> u32;
         fn path_open(
@@ -315,6 +318,86 @@ mod wasi_guest {
         0
     }
 
+    fn mode_stream40k(rel_path: &[u8], scratch: &mut Scratch) -> u32 {
+        let dirfd = match verify_preopen() {
+            Ok(fd) => fd,
+            Err(err) => {
+                write_stdout(b"wasi-stream40k: err=");
+                write_dec(err);
+                write_stdout(b"\n");
+                return 1;
+            }
+        };
+        let mut fd = 0u32;
+        let err = unsafe {
+            path_open(
+                dirfd,
+                0,
+                rel_path.as_ptr(),
+                rel_path.len() as u32,
+                OFLAGS_CREAT | OFLAGS_TRUNC,
+                RIGHT_FD_WRITE | RIGHT_FD_READ,
+                0,
+                0,
+                &mut fd,
+            )
+        };
+        if err != 0 {
+            write_stdout(b"wasi-stream40k: open err=");
+            write_dec(err);
+            write_stdout(b"\n");
+            return 1;
+        }
+        for chunk in 0..10u8 {
+            scratch.io_buf.fill(b'A' + chunk);
+            let iov = Iovec {
+                ptr: scratch.io_buf.as_ptr(),
+                len: 4096,
+            };
+            let mut nw = 0u32;
+            let werr = unsafe { fd_write(fd, &iov, 1, &mut nw) };
+            if werr != 0 || nw != 4096 {
+                let _ = unsafe { fd_close(fd) };
+                write_stdout(b"wasi-stream40k: write err\n");
+                return 1;
+            }
+        }
+        let mut fstat = [0u8; 64];
+        if unsafe { fd_filestat_get(fd, fstat.as_mut_ptr()) } != 0 {
+            let _ = unsafe { fd_close(fd) };
+            write_stdout(b"wasi-stream40k: filestat err\n");
+            return 1;
+        }
+        let sz = u64::from_le_bytes([
+            fstat[32], fstat[33], fstat[34], fstat[35], fstat[36], fstat[37], fstat[38], fstat[39],
+        ]);
+        let mut new_off = 0u64;
+        let mut told = 0u64;
+        if sz != 40_960
+            || unsafe { fd_seek(fd, 5 * 4096 - 2, 0, &mut new_off) } != 0
+            || new_off != 20_478
+            || unsafe { fd_tell(fd, &mut told) } != 0
+            || told != 20_478
+        {
+            let _ = unsafe { fd_close(fd) };
+            write_stdout(b"wasi-stream40k: seek/size err\n");
+            return 1;
+        }
+        let riov = MutIovec {
+            ptr: scratch.io_buf.as_mut_ptr(),
+            len: 4,
+        };
+        let mut nr = 0u32;
+        let rerr = unsafe { fd_read(fd, &riov, 1, &mut nr) };
+        let cerr = unsafe { fd_close(fd) };
+        if rerr != 0 || cerr != 0 || nr != 4 || &scratch.io_buf[..4] != b"EEFF" {
+            write_stdout(b"wasi-stream40k: verify err\n");
+            return 1;
+        }
+        write_stdout(b"wasi-stream40k: ok 40960B EEFF\n");
+        0
+    }
+
     #[no_mangle]
     pub extern "C" fn _start() -> ! {
         // SAFETY: 单线程 WASI 来宾实例独占静态暂存缓冲。
@@ -367,10 +450,18 @@ mod wasi_guest {
             } else {
                 mode_write(path, payload)
             }
+        } else if mode == b"stream40k" {
+            let path = arg(2, scratch);
+            if path.is_empty() {
+                write_stdout(b"wasi-stream40k: usage: stream40k <rel-path>\n");
+                2
+            } else {
+                mode_stream40k(path, scratch)
+            }
         } else if mode == b"exit" {
             parse_u32(arg(2, scratch)).unwrap_or(1)
         } else {
-            write_stdout(b"wasi_demo: usage: greet|stdin|cat|write|exit\n");
+            write_stdout(b"wasi_demo: usage: greet|stdin|cat|write|stream40k|exit\n");
             2
         };
 

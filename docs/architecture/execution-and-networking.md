@@ -23,10 +23,10 @@ Shell 将选中的完整路径交给 `service-pm`，VFS 根据发起进程的权
 
 `service-exec`（4 KiB W^X PIE）在完整保留原生 `env.*` 双轨 ABI 的同时，经 `crates/sos-services/src/wasm_wasi.rs` 提供纯 `no_std` 零堆分配的 **`wasi_snapshot_preview1`** 适配层，作为可选用户态兼容能力（不向 `sos-kernel`、`hivebase`、`lore-store` 或 `service-vfs` 引入 POSIX 语义）：
 
-- **标准入口与导入**：自动识别 `_start`（`() -> ()`）与 14 项 WASI Preview 1 导入（`args_sizes_get` / `args_get` / `environ_sizes_get` / `environ_get` / `fd_write` / `fd_read` / `fd_close` / `fd_fdstat_get` / `fd_prestat_get` / `fd_prestat_dir_name` / `path_open` / `clock_time_get` / `sched_yield` / `proc_exit`）。其中 `proc_exit(code)` 在刷新所有脏可写句柄后以正常退出状态码 `code` 终止解释器循环（不视为执行陷阱）。
-- **零栈膨胀内存布局**：WASI 打开文件暂存区 `WasiScratch`（4 槽 × 4 KiB = ~17 KiB）与解析后的 `wasm::Module` 均驻留于 `service-exec` 的 2 MiB MM 可写区块（`EXEC_WASI_SCRATCH_VA` / `EXEC_PARSED_MODULE_VA`），维持代码页只读与弹性栈安全余量。
-- **能力与路径沙盒**：所有文件操作严格限定在预打开根目录句柄 `fd = 3`（`"/"`）之下；`normalize_wasi_path` 拒绝空路径、NUL 字节、超长路径、前导 `/` 与任意 `..` 目录穿越（返回 `WASI_EACCES` / `WASI_EINVAL`），所有 VFS 权限与只读挂载拦截无损映射为标准 WASI errno（如 `ERR_CAP_DENIED -> EACCES(2)`、`ERR_ROFS -> EROFS(69)`、`ERR_NOENT -> ENOENT(44)`）。
-- **按需装配示例**：`crates/apps/examples/wasi_demo.rs` 为零 `sos-app` 依赖的纯标准 WASI Preview 1 来宾，以 `community/wasi-demo 1.0` 可选包形式登记于 `packages.manifest`（默认不激活），亦置于测试盘 `/mnt/disk/wasi_demo.wasm`。
+- **标准入口与导入**：自动识别 `_start`（`() -> ()`）与 **17 项** WASI Preview 1 导入（`args_sizes_get` / `args_get` / `environ_sizes_get` / `environ_get` / `fd_write` / `fd_read` / `fd_seek` / `fd_tell` / `fd_filestat_get` / `fd_close` / `fd_fdstat_get` / `fd_prestat_get` / `fd_prestat_dir_name` / `path_open` / `clock_time_get` / `sched_yield` / `proc_exit`，完整支持 `WASI_FDFLAGS_APPEND` 及标准流 `fd_seek/fd_tell -> WASI_ESPIPE`）。其中 `proc_exit(code)` 在确定性关闭全部活跃 VFS 文件描述符后以正常退出状态码 `code` 终止解释器循环（不视为执行陷阱）。
+- **直连 VFS 有状态 `OpenFile` FD 流式架构（零 4 KiB 缓冲上限）**：`WasiScratch`（8 个轻量级描述符槽位，驻留于 `EXEC_WASI_SCRATCH_VA`）通过 `WasiFdOps` 直接桥接 `service-vfs` 的有状态 `OpenFile` / `FdTable`（`CMD_OPEN`、`CMD_FD_READ`、`CMD_FD_WRITE`、`CMD_FD_SEEK`、`CMD_FD_STAT`、`CMD_CLOSE`），彻底解除单文件 4 KiB 暂存上限，支持任意尺寸（实测 `40,960 B` 多轮随机 `seek/tell/stat`）流式文件读写；每次 FD 读写/定位/状态查询均由 `service-vfs` 实时重验限时 `/safe` 租约，且无论正常返回、`proc_exit` 或 WASM 陷阱均无条件触发 `close_all` 与 `CMD_PROC_EXIT` 双重确定性回收。
+- **能力与路径沙盒**：所有文件操作严格限定在预打开根目录句柄 `fd = 3`（`"/"`）之下；`normalize_wasi_path` 拒绝空路径、NUL 字节、超长路径、前导 `/` 与任意 `..` 目录穿越（返回 `WASI_EACCES` / `WASI_EINVAL`），所有 VFS 权限、七根命名空间围栏与只读挂载拦截无损映射为标准 WASI errno（如 `ERR_CAP_DENIED -> EACCES(2)`、`ERR_ROFS -> EROFS(69)`、`ERR_NOENT -> ENOENT(44)`）。
+- **按需装配与在线动态安装示例**：`crates/apps/examples/wasi_demo.rs` 为零 `sos-app` 依赖的纯标准 WASI Preview 1 来宾（含 `stream40k` 40 KiB 流式校验模式），既以 `community/wasi-demo 1.0` 可选包形式登记于 `packages.manifest`，亦支持经 `pkg install` 在线安装至持久 `Lore CAS` 动态包槽并激活执行。
 
 ### ANSI/VT100 帧缓冲、`/bin/top`、`/bin/more` 与 `/bin/edit`（A5 + UX-3）
 

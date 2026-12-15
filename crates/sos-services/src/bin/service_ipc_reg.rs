@@ -30,7 +30,7 @@ use sos_services::cordis::{self, PkgDesc, EMPTY_ENTRY};
 use sos_services::endpoint::{encode_lookup_reply, LOOKUP_FLAG_GRANT_HANDLE};
 use sos_services::grant::{decode_scoped_query_reply, encode_scoped_query_req, QueryScope};
 use sos_services::net_protocol::{NAME_NET, NET_PID};
-use sos_services::package_image::{boot_catalog, ActiveSelection};
+use sos_services::package_image::{boot_catalog, ActiveSelection, DynPkgTable, UnifiedCatalog};
 use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, MM_PID, PM_PID};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::reg_protocol::{
@@ -130,6 +130,20 @@ impl Inbox {
         } else {
             Err(shared::error_from_code(code as usize))
         }
+    }
+
+    fn query_unified_catalog(&mut self) -> Result<UnifiedCatalog<'static>, Error> {
+        let boot = boot_catalog().filter(|c| c.verify());
+        if boot.is_none() {
+            return Err(Error::InvalidArg);
+        }
+        let dyn_table = DynPkgTable::query_with(|req| {
+            if syscall::ipc_send(ST_PID, req) != Error::Success {
+                return None;
+            }
+            self.wait_peer(ST_PID, req.payload[0]).ok()
+        });
+        Ok(UnifiedCatalog::new(boot, dyn_table))
     }
 
     fn query_pm_service_cap(&mut self, caller: usize, rights: u32, tag: [u8; 4]) -> Result<(), Error> {
@@ -241,7 +255,7 @@ fn dispatch(msg: &Message, inbox: &mut Inbox) {
         CMD_ACTION_SET => handle_action_set(msg),
         CMD_ACTION_QUERY => handle_action_query(msg),
         CMD_QUERY_PKG_DEPS => handle_query_pkg_deps(msg),
-        CMD_VALIDATE_GRAPH => handle_validate_graph(msg),
+        CMD_VALIDATE_GRAPH => handle_validate_graph(msg, inbox),
         other => {
             klog("[service-ipc-reg] unknown command ");
             klog_dec(other as usize);
@@ -250,9 +264,12 @@ fn dispatch(msg: &Message, inbox: &mut Inbox) {
     }
 }
 
-fn build_desired_descs(sel: ActiveSelection) -> Result<(usize, [PkgDesc; MAX_ENTRIES]), Error> {
+fn build_desired_descs(
+    sel: ActiveSelection,
+    inbox: &mut Inbox,
+) -> Result<(usize, [PkgDesc; MAX_ENTRIES]), Error> {
     let ws_id = syscall::my_ws_id();
-    let catalog = boot_catalog().ok_or(Error::InvalidArg)?;
+    let catalog = inbox.query_unified_catalog()?;
     catalog.validate_selection(sel, ws_id)?;
     let mut desired = [PkgDesc::default(); MAX_ENTRIES];
     let mut n = 0;
@@ -280,7 +297,7 @@ fn apply_selection(
     strict: bool,
     inbox: &mut Inbox,
 ) -> Result<ActiveSelection, Error> {
-    let (n, desired) = build_desired_descs(sel)?;
+    let (n, desired) = build_desired_descs(sel, inbox)?;
     // 磁盘确认前，两张新表都只在当前调用内可见。
     let active = unsafe {
         cordis::publish_graph(
@@ -297,7 +314,7 @@ fn apply_selection(
     Ok(active)
 }
 
-fn handle_validate_graph(msg: &Message) {
+fn handle_validate_graph(msg: &Message, inbox: &mut Inbox) {
     let sender = msg.sender as usize;
     if sender != PM_PID {
         reply_to(sender, CMD_VALIDATE_GRAPH, Error::CapDenied, 0, 0);
@@ -306,7 +323,7 @@ fn handle_validate_graph(msg: &Message) {
     let sel = ActiveSelection::from_u64(u64::from_le_bytes(
         msg.payload[8..16].try_into().unwrap(),
     ));
-    let result = build_desired_descs(sel).and_then(|(n, desired)| {
+    let result = build_desired_descs(sel, inbox).and_then(|(n, desired)| {
         let mut scratch_entries = [EMPTY_ENTRY; MAX_ENTRIES];
         let mut scratch_regs = [Entry::EMPTY; REG_CAP];
         unsafe {

@@ -605,3 +605,79 @@ pub fn store_volume_usage() -> Option<VolumeUsageInfo> {
     let rep = wait_service_reply(ST_PID, STORE_CMD_VOLUME_USAGE);
     decode_volume_usage_reply(&rep.payload, STORE_CMD_VOLUME_USAGE).ok()
 }
+
+pub fn query_unified_catalog() -> sos_services::package_image::UnifiedCatalog<'static> {
+    let dyn_table = sos_services::package_image::DynPkgTable::query_with(|req| {
+        let msg = send_msg_mut();
+        *msg = *req;
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return None;
+        }
+        Some(wait_service_reply(ST_PID, req.payload[0]))
+    });
+    sos_services::package_image::UnifiedCatalog::new(
+        sos_services::package_image::boot_catalog(),
+        dyn_table,
+    )
+}
+
+pub fn store_checkout_bytes(rev: &[u8; 32]) -> Result<Vec<u8>, fs::vfs::VfsError> {
+    StoreIpc::new()
+        .checkout_content(&Hash::from(*rev))
+        .map_err(|_| fs::vfs::VfsError::Backend)
+}
+
+impl oci_erofs::CasClusterStore for StoreIpc {
+    fn put_cluster(&mut self, data: &[u8]) -> Result<(Hash, bool), oci_erofs::OciError> {
+        let max_cluster = oci_erofs::MAX_PCLUSTER_BLKS * oci_erofs::EROFS_BLKSIZ;
+        if data.is_empty() || data.len() > max_cluster || data.len() > VFS_STORE_IO_CAP {
+            return Err(oci_erofs::OciError::QuotaExceeded(
+                "CAS raw cluster exceeds 64 KiB cap",
+            ));
+        }
+        io_write(0, data);
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = sos_services::store_protocol::CMD_PUT_RAW_CHUNK;
+        set_store_hpa_and_off(msg, data.len());
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(oci_erofs::OciError::CasBackend);
+        }
+        let rep = wait_service_reply(ST_PID, sos_services::store_protocol::CMD_PUT_RAW_CHUNK);
+        let code = payload_u32(&rep, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(if code == STORE_ERR_NO_SPACE {
+                oci_erofs::OciError::QuotaExceeded("Lore CAS volume out of space")
+            } else {
+                oci_erofs::OciError::CasBackend
+            });
+        }
+        let mut raw = [0u8; 32];
+        io_read(0, &mut raw);
+        Ok((Hash::from(raw), payload_u64(&rep, 8) != 0))
+    }
+
+    fn get_cluster(&self, hash: &Hash) -> Result<Vec<u8>, oci_erofs::OciError> {
+        let max_cluster = oci_erofs::MAX_PCLUSTER_BLKS * oci_erofs::EROFS_BLKSIZ;
+        io_write(0, hash.as_bytes());
+        let msg = send_msg_mut();
+        *msg = Message::new();
+        msg.payload[0] = sos_services::store_protocol::CMD_GET_RAW_CHUNK;
+        set_store_hpa_and_off(msg, max_cluster);
+        if syscall::ipc_send(ST_PID, msg) != Error::Success {
+            return Err(oci_erofs::OciError::CasBackend);
+        }
+        let rep = wait_service_reply(ST_PID, sos_services::store_protocol::CMD_GET_RAW_CHUNK);
+        let code = payload_u32(&rep, 4);
+        if code != STORE_ERR_SUCCESS {
+            return Err(oci_erofs::OciError::CasBackend);
+        }
+        let len = payload_u64(&rep, 8) as usize;
+        if len == 0 || len > max_cluster || len > VFS_STORE_IO_CAP {
+            return Err(oci_erofs::OciError::CorruptManifest);
+        }
+        let mut out = vec![0u8; len];
+        io_read(0, &mut out);
+        Ok(out)
+    }
+}

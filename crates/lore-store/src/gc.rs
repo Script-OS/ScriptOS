@@ -64,7 +64,7 @@ pub fn collect_live_objects_with_mode<B: StoreBackend>(
     repo: &Repo<B>,
     mode: GcMode,
 ) -> Result<Vec<(u8, Hash)>, Error> {
-    collect_live_objects_internal(repo, mode, None, &[], &[])
+    collect_live_objects_internal(repo, mode, None, &[], &[], &[])
 }
 
 /// Internal root-set collector supporting optional branch exclusion (for full-arena
@@ -75,6 +75,7 @@ pub(crate) fn collect_live_objects_internal<B: StoreBackend>(
     exclude_branch: Option<&str>,
     extra_revisions: &[Hash],
     extra_fs_roots: &[Hash],
+    extra_chunks: &[Hash],
 ) -> Result<Vec<(u8, Hash)>, Error> {
     let mut visited: BTreeMap<Hash, u8> = BTreeMap::new();
     let walk_parents = mode == GcMode::ReachableWithHistory;
@@ -100,7 +101,23 @@ pub(crate) fn collect_live_objects_internal<B: StoreBackend>(
         }
     }
 
-    // 3. Preserve in-flight staged detached revisions (auto-compaction only).
+    // 2b. Preserve all online Lore CAS dynamic package executable payloads.
+    for pkg in repo.dyn_packages() {
+        if !pkg.payload_rev.is_zero() {
+            collect_revision_objects(repo, pkg.payload_rev, &mut visited)?;
+        }
+    }
+
+    // 3. Preserve in-flight staged detached revisions & raw chunks (auto-compaction only).
+    for &chunk_addr in extra_chunks {
+        if !chunk_addr.is_zero() && !visited.contains_key(&chunk_addr) {
+            if let Some(bytes) = repo.backend().get(&chunk_addr)? {
+                if object::chunk_address(&bytes) == chunk_addr {
+                    visited.insert(chunk_addr, KIND_CHUNK);
+                }
+            }
+        }
+    }
     for &rev in extra_revisions {
         if rev.is_zero() {
             continue;

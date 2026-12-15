@@ -22,6 +22,7 @@
 #![no_std]
 #![no_main]
 
+use core::cell::RefCell;
 use core::panic::PanicInfo;
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
@@ -37,8 +38,8 @@ use sos_services::exec_protocol::{
     EXEC_VALUE_STACK_VA, EXEC_WASI_SCRATCH_VA, EXEC_W_VA, GO_MAGIC, MODULE_CACHE_VA, MODULE_LEN,
     RESULT_EXEC_ERROR, RESULT_LOAD_ERROR, RESULT_MAGIC, RESULT_OK,
 };
+use sos_services::package_image::{boot_catalog, Carrier, DYN_PKG_SLOT_BASE, MAX_CANDIDATES};
 use sos_services::pm_protocol::PM_PID;
-use sos_services::package_image::{boot_catalog, Carrier};
 use sos_services::protocol::CMD_EXIT_REQUEST;
 use sos_services::shell_protocol::LAST_STATUS_FAULT;
 use sos_services::{quiet, syscall, wasm, wasm_wasi};
@@ -89,10 +90,19 @@ pub extern "C" fn rust_main() -> ! {
     }
 
     let module_buf = if package_id != 0 {
-        boot_catalog()
-            .and_then(|catalog| catalog.get((package_id - 1) as usize))
-            .filter(|pkg| matches!(pkg.carrier, Carrier::Wasm) && pkg.image.len() == custom_len)
-            .map(|pkg| pkg.image)
+        let slot = (package_id - 1) as usize;
+        if slot < DYN_PKG_SLOT_BASE {
+            boot_catalog()
+                .and_then(|catalog| catalog.get(slot))
+                .filter(|pkg| matches!(pkg.carrier, Carrier::Wasm) && pkg.image.len() == custom_len)
+                .map(|pkg| pkg.image)
+        } else if slot < MAX_CANDIDATES && custom_len > 0 && custom_len <= EXEC_MODULE_MAX {
+            Some(unsafe {
+                core::slice::from_raw_parts((EXEC_W_VA + EXEC_MODULE_OFF) as *const u8, custom_len)
+            })
+        } else {
+            None
+        }
     } else if custom_len == 0 {
         Some(unsafe { core::slice::from_raw_parts(MODULE_CACHE_VA as *const u8, MODULE_LEN) })
     } else if custom_len <= EXEC_MODULE_MAX {
@@ -196,26 +206,37 @@ fn execute_module(
     let input = unsafe {
         core::slice::from_raw_parts((EXEC_W_VA + shared::stdin::BLOCK_OFF) as *const u8, input_len)
     };
-    let mut client = sos_services::app_vfs::Client::new();
+    let client = RefCell::new(sos_services::app_vfs::Client::new());
+    let mut wasi_fds = &client;
     let result = wasm::run_app_with_wasi(
-        module, module_buf, value_stack, linear_mem, startup, input, wasi_scratch,
+        module,
+        module_buf,
+        value_stack,
+        linear_mem,
+        startup,
+        input,
+        wasi_scratch,
+        &mut wasi_fds,
         wasm::AppHost {
-            vfs: &mut |op, path, data| match op {
-                shared::app_fs::READ => client.read(path, data),
-                shared::app_fs::WRITE => client.write(path, data),
-                shared::app_fs::LIST => client.list(path, data),
-                shared::app_fs::SET_SYNC_CLASS => {
-                    let Some(&class) = data.first() else {
-                        return Err(shared::app_fs::INVALID);
-                    };
-                    if data.len() != 1 || class > shared::app_fs::SYNC_CLASS_LOCAL_ONLY as u8 {
-                        Err(shared::app_fs::INVALID)
-                    } else {
-                        client.set_sync_class(path, class != 0).map(|()| 0)
+            vfs: &mut |op, path, data| {
+                let mut c = client.borrow_mut();
+                match op {
+                    shared::app_fs::READ => c.read(path, data),
+                    shared::app_fs::WRITE => c.write(path, data),
+                    shared::app_fs::LIST => c.list(path, data),
+                    shared::app_fs::SET_SYNC_CLASS => {
+                        let Some(&class) = data.first() else {
+                            return Err(shared::app_fs::INVALID);
+                        };
+                        if data.len() != 1 || class > shared::app_fs::SYNC_CLASS_LOCAL_ONLY as u8 {
+                            Err(shared::app_fs::INVALID)
+                        } else {
+                            c.set_sync_class(path, class != 0).map(|()| 0)
+                        }
                     }
+                    shared::app_fs::GET_SYNC_CLASS => c.get_sync_class(path).map(usize::from),
+                    _ => Err(shared::app_fs::INVALID),
                 }
-                shared::app_fs::GET_SYNC_CLASS => client.get_sync_class(path).map(usize::from),
-                _ => Err(shared::app_fs::INVALID),
             },
             print: &mut |byte| {
                 print_count += 1;

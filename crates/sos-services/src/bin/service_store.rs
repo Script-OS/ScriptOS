@@ -22,9 +22,10 @@ use lore_store::{
     decode_advertisement, decode_blueprint, decode_policy, decode_want_list, encode_advertisement,
     encode_blueprint, encode_delta, encode_policy, encode_want_list, export_archive,
     import_archive, init_branch_from_template, normalize_marker_path, Error as LoreError, Hash,
-    InitMode, Repo, SyncClass, BLUEPRINT_HEADER_LEN, POLICY_HEADER_LEN,
+    InitMode, PersistedDynPackage, Repo, SyncClass, BLUEPRINT_HEADER_LEN, POLICY_HEADER_LEN,
 };
 use shared::{Error, Message};
+use sos_services::bin_protocol::IMAGE_CAP;
 use sos_services::blk_protocol::{
     BLK_PID, CMD_READ as BLK_READ, CMD_SIZE as BLK_SIZE, CMD_WRITE as BLK_WRITE,
     DISK_ID_OFF_RW, DISK_ID_OFF_SIZE, DISK_STORE,
@@ -32,8 +33,15 @@ use sos_services::blk_protocol::{
 use sos_services::bump::BumpAllocator;
 use sos_services::cap_protocol::{CAP_STORE_READ, CMD_CAP_QUERY_SCOPED};
 use sos_services::console::{klog, klog_dec, putdec, putstr};
+use sos_services::elf::{detect_format, BinaryFormat, ElfPlan, PIE_DEFAULT_BASE};
+use sos_services::exec_protocol::EXEC_MODULE_MAX;
 use sos_services::grant::{decode_scoped_query_reply, encode_scoped_query_req, QueryScope};
 use sos_services::mm_protocol::{CMD_MAP, MM_MAP_OWNER_VERIFIED_PROXY, PERM_R, PERM_RW};
+use sos_services::package_image::{
+    boot_catalog, compute_content_digest, compute_dyn_pkg_revision, Carrier, DynPkgInstallHeader,
+    DynPkgMeta, DynPkgTable, UnifiedCatalog, DYN_PKG_INSTALL_HDR_LEN, DYN_PKG_META_PARTS,
+    DYN_PKG_SLOT_BASE, MAX_DYN_PACKAGES,
+};
 use sos_services::pm_protocol::{CMD_INJECT_FAULT, IP_PID, MM_PID, PM_PID};
 
 #[cfg(all(target_arch = "riscv64", target_os = "none"))]
@@ -47,11 +55,12 @@ use sos_services::store_protocol::{
     encode_gc_compact_reply, encode_volume_usage_reply, GcCompactInfo, VolumeUsageInfo,
     ASM_PID, BRANCH_CREATE, BRANCH_SWITCH, CMD_BRANCH, CMD_BRANCH_TIP, CMD_CHECKOUT, CMD_COMMIT,
     CMD_COMMIT_FS_ROOT, CMD_CREATE_BRANCH_ROOT, CMD_CURRENT_BRANCH, CMD_DELETE_BRANCH,
-    CMD_EXPORT_ARCHIVE, CMD_FS_ROOT, CMD_GC_COMPACT, CMD_GET_SYNC_CLASS, CMD_GO, CMD_HISTORY,
+    CMD_DYN_PKG_INSTALL, CMD_DYN_PKG_QUERY, CMD_DYN_PKG_REMOVE, CMD_EXPORT_ARCHIVE, CMD_FS_ROOT,
+    CMD_GC_COMPACT, CMD_GET_RAW_CHUNK, CMD_GET_SYNC_CLASS, CMD_GO, CMD_HISTORY,
     CMD_IMPORT_ARCHIVE, CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS,
     CMD_LOAD_BLUEPRINT, CMD_LOAD_PACKAGES, CMD_LOAD_POLICY, CMD_PURGE_TRASH, CMD_PUT_DETACHED,
-    CMD_RESTORE_TRASH, CMD_SAVE_BLUEPRINT, CMD_SAVE_PACKAGES, CMD_SAVE_POLICY, CMD_SET_SYNC_CLASS,
-    CMD_SHUTDOWN, CMD_SYNC_ADV_BUILD,
+    CMD_PUT_RAW_CHUNK, CMD_RESTORE_TRASH, CMD_SAVE_BLUEPRINT, CMD_SAVE_PACKAGES, CMD_SAVE_POLICY,
+    CMD_SET_SYNC_CLASS, CMD_SHUTDOWN, CMD_SYNC_ADV_BUILD,
     CMD_SYNC_APPLY_DELTA, CMD_SYNC_DELTA_FROM_WANT, CMD_SYNC_EXPORT_DELTA, CMD_SYNC_WANT_BUILD,
     CMD_TRASH_BRANCH, CMD_VOLUME_USAGE, ERR_BACKEND, ERR_BRANCH_EXISTS, ERR_BRANCH_NOT_FOUND,
     ERR_BRANCH_TIP_EMPTY, ERR_CAP_DENIED, ERR_CAP_EXPIRED, ERR_HASH_MISMATCH, ERR_INVALID_ARG,
@@ -237,6 +246,11 @@ fn dispatch_store_cmd(repo: &mut StoreRepo, msg: &Message) -> bool {
         CMD_SYNC_DELTA_FROM_WANT => handle_sync_delta_from_want(repo, msg),
         CMD_GC_COMPACT => handle_gc_compact(repo, msg),
         CMD_VOLUME_USAGE => handle_volume_usage(repo, msg),
+        CMD_PUT_RAW_CHUNK => handle_put_raw_chunk(repo, msg),
+        CMD_GET_RAW_CHUNK => handle_get_raw_chunk(&*repo, msg),
+        CMD_DYN_PKG_INSTALL => handle_dyn_pkg_install(repo, msg),
+        CMD_DYN_PKG_REMOVE => handle_dyn_pkg_remove(repo, msg),
+        CMD_DYN_PKG_QUERY => handle_dyn_pkg_query(&*repo, msg),
         _ => return false,
     }
     true
@@ -1563,6 +1577,358 @@ fn handle_volume_usage(repo: &mut StoreRepo, msg: &Message) {
     let out = unsafe { &mut *REPLY.0.get() };
     *out = Message::new();
     encode_volume_usage_reply(&mut out.payload, CMD_VOLUME_USAGE, ERR_SUCCESS, Some(&info));
+    let _ = syscall::ipc_send(sender, out);
+}
+
+pub(crate) fn persisted_to_dyn_meta(p: &PersistedDynPackage) -> Option<DynPkgMeta> {
+    let carrier = match p.carrier {
+        1 => Carrier::Elf,
+        2 => Carrier::Wasm,
+        _ => return None,
+    };
+    let mut m = DynPkgMeta::EMPTY;
+    m.active = true;
+    m.slot_offset = p.slot_offset;
+    m.carrier = carrier;
+    m.p_count = p.p_count;
+    m.d_count = p.d_count;
+    m.source_len = p.source.len() as u8;
+    m.name_len = p.name.len() as u8;
+    m.version_len = p.version.len() as u8;
+    m.caps = p.caps;
+    m.tenant_mask = p.tenant_mask;
+    m.payload_len = p.payload_len;
+    m.p_keys = p.p_keys;
+    m.d_keys = p.d_keys;
+    m.payload_rev = *p.payload_rev.as_bytes();
+    m.digest = p.digest;
+    m.revision = p.pkg_rev;
+    m.source[..p.source.len()].copy_from_slice(p.source.as_bytes());
+    m.name[..p.name.len()].copy_from_slice(p.name.as_bytes());
+    m.version[..p.version.len()].copy_from_slice(p.version.as_bytes());
+    Some(m)
+}
+
+pub(crate) fn dyn_table_from_repo(repo: &StoreRepo) -> DynPkgTable {
+    let mut table = DynPkgTable::EMPTY;
+    for p in repo.dyn_packages() {
+        if let Some(meta) = persisted_to_dyn_meta(p) {
+            table.insert(meta);
+        }
+    }
+    table
+}
+
+fn handle_put_raw_chunk(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != VFS_PID {
+        reply(CMD_PUT_RAW_CHUNK, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let io_off = payload_io_off(msg);
+    let max_cluster = oci_erofs::MAX_PCLUSTER_BLKS * oci_erofs::EROFS_BLKSIZ;
+    if len == 0 || len > max_cluster || !check_window(io_off, len.max(32)) {
+        reply(CMD_PUT_RAW_CHUNK, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_PUT_RAW_CHUNK, code, 0, 0);
+        return;
+    }
+    let data = unsafe { core::slice::from_raw_parts((SCRATCH_VA + io_off) as *const u8, len) };
+    let res = repo.put_raw_chunk(data);
+    match res {
+        Ok((hash, inserted_new)) => {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    hash.as_bytes().as_ptr(),
+                    (SCRATCH_VA + io_off) as *mut u8,
+                    32,
+                );
+            }
+            syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+            reply(CMD_PUT_RAW_CHUNK, ERR_SUCCESS, u64::from(inserted_new), 0);
+        }
+        Err(e) => {
+            syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+            reply(CMD_PUT_RAW_CHUNK, lore_err_to_code(&e), 0, 0);
+        }
+    }
+}
+
+fn handle_get_raw_chunk(repo: &StoreRepo, msg: &Message) {
+    let requester = msg.sender as usize;
+    let cap_err = pm_cap_query(requester, CAP_STORE_READ);
+    if cap_err != shared::Error::Success as u32 {
+        let code = if cap_err == shared::Error::CapExpired as u32 {
+            ERR_CAP_EXPIRED
+        } else {
+            ERR_CAP_DENIED
+        };
+        reply(CMD_GET_RAW_CHUNK, code, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let caller_max = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let io_off = payload_io_off(msg);
+    if !check_window(io_off, 32) {
+        reply(CMD_GET_RAW_CHUNK, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_R) {
+        reply(CMD_GET_RAW_CHUNK, code, 0, 0);
+        return;
+    }
+    let mut hash_raw = [0u8; 32];
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            (SCRATCH_VA + io_off) as *const u8,
+            hash_raw.as_mut_ptr(),
+            32,
+        );
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    let bytes = match repo.get_raw_chunk(&Hash::from(hash_raw)) {
+        Ok(b) => b,
+        Err(e) => {
+            reply(CMD_GET_RAW_CHUNK, lore_err_to_code(&e), 0, 0);
+            return;
+        }
+    };
+    let max_cluster = oci_erofs::MAX_PCLUSTER_BLKS * oci_erofs::EROFS_BLKSIZ;
+    if bytes.len() > max_cluster
+        || (caller_max != 0 && bytes.len() > caller_max)
+        || !check_window(io_off, bytes.len())
+    {
+        reply(CMD_GET_RAW_CHUNK, ERR_NO_SPACE, 0, 0);
+        return;
+    }
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_GET_RAW_CHUNK, code, 0, 0);
+        return;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            (SCRATCH_VA + io_off) as *mut u8,
+            bytes.len(),
+        );
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    reply(CMD_GET_RAW_CHUNK, ERR_SUCCESS, bytes.len() as u64, 0);
+}
+
+fn handle_dyn_pkg_install(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != ASM_PID {
+        reply(CMD_DYN_PKG_INSTALL, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let hpa = u64::from_le_bytes(msg.payload[4..12].try_into().unwrap()) as usize;
+    let total_len = u32::from_le_bytes(msg.payload[12..16].try_into().unwrap()) as usize;
+    let io_off = payload_io_off(msg);
+    if total_len <= DYN_PKG_INSTALL_HDR_LEN
+        || total_len > DYN_PKG_INSTALL_HDR_LEN + IMAGE_CAP
+        || !check_window(io_off, total_len)
+    {
+        reply(CMD_DYN_PKG_INSTALL, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    if let Err(code) = mm_map(msg, hpa, SCRATCH_VA, PERM_RW) {
+        reply(CMD_DYN_PKG_INSTALL, code, 0, 0);
+        return;
+    }
+    let raw = unsafe { core::slice::from_raw_parts((SCRATCH_VA + io_off) as *const u8, total_len) };
+    let Some(hdr) = DynPkgInstallHeader::decode(&raw[..DYN_PKG_INSTALL_HDR_LEN]) else {
+        syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+        reply(CMD_DYN_PKG_INSTALL, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+    let payload = &raw[DYN_PKG_INSTALL_HDR_LEN..];
+    if payload.is_empty() || payload.len() != hdr.payload_len as usize || payload.len() > IMAGE_CAP {
+        syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+        reply(CMD_DYN_PKG_INSTALL, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let carrier = match detect_format("", payload) {
+        BinaryFormat::Elf64 if ElfPlan::parse(payload, PIE_DEFAULT_BASE).is_ok() => Carrier::Elf,
+        BinaryFormat::Wasm
+            if payload.len() <= EXEC_MODULE_MAX && sos_services::wasm::parse(payload).is_ok() =>
+        {
+            Carrier::Wasm
+        }
+        _ => {
+            syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+            reply(CMD_DYN_PKG_INSTALL, ERR_INVALID_ARG, 0, 0);
+            return;
+        }
+    };
+    let (Some(src_s), Some(name_s), Some(ver_s)) = (
+        hdr.source_str(),
+        hdr.name_str(),
+        hdr.version_str(),
+    ) else {
+        syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+        reply(CMD_DYN_PKG_INSTALL, ERR_INVALID_ARG, 0, 0);
+        return;
+    };
+
+    let unified = UnifiedCatalog::new(boot_catalog(), dyn_table_from_repo(repo));
+    if unified.find_version(src_s, name_s, ver_s).is_some() {
+        syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+        reply(CMD_DYN_PKG_INSTALL, ERR_BRANCH_EXISTS, 0, 0);
+        return;
+    }
+    let Some(slot_off) = (0..MAX_DYN_PACKAGES)
+        .find(|&i| (unified.dyn_table().active_bitmap & (1u16 << i)) == 0)
+    else {
+        syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+        reply(CMD_DYN_PKG_INSTALL, ERR_NO_SPACE, 0, 0);
+        return;
+    };
+
+    let payload_rev = match repo.put_detached(payload) {
+        Ok(r) => r,
+        Err(e) => {
+            syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+            reply(CMD_DYN_PKG_INSTALL, lore_err_to_code(&e), 0, 0);
+            return;
+        }
+    };
+    let digest = compute_content_digest(payload);
+    let payload_len = payload.len() as u32;
+    let mut meta = DynPkgMeta {
+        active: true,
+        slot_offset: slot_off as u8,
+        carrier,
+        p_count: hdr.p_count,
+        d_count: hdr.d_count,
+        source_len: hdr.source_len,
+        name_len: hdr.name_len,
+        version_len: hdr.version_len,
+        caps: hdr.caps,
+        tenant_mask: hdr.tenant_mask,
+        payload_len,
+        p_keys: hdr.p_keys,
+        d_keys: hdr.d_keys,
+        payload_rev: *payload_rev.as_bytes(),
+        digest,
+        revision: [0; 32],
+        source: hdr.source,
+        name: hdr.name,
+        version: hdr.version,
+    };
+    meta.revision = compute_dyn_pkg_revision(&meta);
+
+    let persisted = PersistedDynPackage {
+        slot_offset: slot_off as u8,
+        carrier: carrier as u8,
+        p_count: hdr.p_count,
+        d_count: hdr.d_count,
+        caps: hdr.caps,
+        tenant_mask: hdr.tenant_mask,
+        payload_len,
+        p_keys: hdr.p_keys,
+        d_keys: hdr.d_keys,
+        payload_rev,
+        digest,
+        pkg_rev: meta.revision,
+        source: alloc::string::String::from(src_s),
+        name: alloc::string::String::from(name_s),
+        version: alloc::string::String::from(ver_s),
+    };
+    let mut list = repo.dyn_packages().to_vec();
+    list.push(persisted);
+    if let Err(e) = repo.save_dyn_packages(&list) {
+        syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+        reply(CMD_DYN_PKG_INSTALL, lore_err_to_code(&e), 0, 0);
+        return;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            meta.revision.as_ptr(),
+            (SCRATCH_VA + io_off) as *mut u8,
+            32,
+        );
+    }
+    syscall::unmap_block(own_pid(msg), SCRATCH_VA);
+    reply(
+        CMD_DYN_PKG_INSTALL,
+        ERR_SUCCESS,
+        (DYN_PKG_SLOT_BASE + slot_off) as u64,
+        u64::from(payload_len),
+    );
+}
+
+fn handle_dyn_pkg_remove(repo: &mut StoreRepo, msg: &Message) {
+    if msg.sender as usize != ASM_PID {
+        reply(CMD_DYN_PKG_REMOVE, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let slot_off = msg.payload[1];
+    if usize::from(slot_off) >= MAX_DYN_PACKAGES {
+        reply(CMD_DYN_PKG_REMOVE, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let mut list = repo.dyn_packages().to_vec();
+    let Some(idx) = list.iter().position(|p| p.slot_offset == slot_off) else {
+        reply(CMD_DYN_PKG_REMOVE, ERR_OBJECT_NOT_FOUND, 0, 0);
+        return;
+    };
+    list.remove(idx);
+    match repo.save_dyn_packages(&list) {
+        Ok(()) => reply(
+            CMD_DYN_PKG_REMOVE,
+            ERR_SUCCESS,
+            (DYN_PKG_SLOT_BASE + usize::from(slot_off)) as u64,
+            0,
+        ),
+        Err(e) => reply(CMD_DYN_PKG_REMOVE, lore_err_to_code(&e), 0, 0),
+    }
+}
+
+fn handle_dyn_pkg_query(repo: &StoreRepo, msg: &Message) {
+    let sender = msg.sender as usize;
+    if !matches!(sender, PM_PID | IP_PID | VFS_PID | ASM_PID) {
+        reply(CMD_DYN_PKG_QUERY, ERR_CAP_DENIED, 0, 0);
+        return;
+    }
+    let op = msg.payload[1];
+    if op == 0xFF {
+        let mut bitmap = 0u16;
+        for p in repo.dyn_packages() {
+            if usize::from(p.slot_offset) < MAX_DYN_PACKAGES {
+                bitmap |= 1u16 << p.slot_offset;
+            }
+        }
+        reply(
+            CMD_DYN_PKG_QUERY,
+            ERR_SUCCESS,
+            u64::from(bitmap),
+            repo.dyn_packages().len() as u64,
+        );
+        return;
+    }
+    let slot_off = op;
+    let part = msg.payload[2] as usize;
+    if usize::from(slot_off) >= MAX_DYN_PACKAGES || part >= DYN_PKG_META_PARTS {
+        reply(CMD_DYN_PKG_QUERY, ERR_INVALID_ARG, 0, 0);
+        return;
+    }
+    let Some(persisted) = repo.dyn_packages().iter().find(|p| p.slot_offset == slot_off) else {
+        reply(CMD_DYN_PKG_QUERY, ERR_OBJECT_NOT_FOUND, 0, 0);
+        return;
+    };
+    let Some(meta) = persisted_to_dyn_meta(persisted) else {
+        reply(CMD_DYN_PKG_QUERY, ERR_MALFORMED_OBJECT, 0, 0);
+        return;
+    };
+    let wire = meta.encode_wire();
+    let out = unsafe { &mut *REPLY.0.get() };
+    *out = Message::new();
+    out.payload[0] = CMD_DYN_PKG_QUERY;
+    out.payload[4..8].copy_from_slice(&ERR_SUCCESS.to_le_bytes());
+    out.payload[8..32].copy_from_slice(&wire[part * 24..(part + 1) * 24]);
     let _ = syscall::ipc_send(sender, out);
 }
 

@@ -68,26 +68,29 @@ use sos_services::cap_protocol::{CAP_FS_READ, CAP_FS_WRITE, CAP_SAFE_ACCESS};
 use sos_services::clean;
 use sos_services::console::{audit_dec, audit_str, klog as putstr, klog_dec as putdec};
 use sos_services::grant::QueryScope;
-use sos_services::package_image::boot_catalog;
 use sos_services::pm_protocol::{CMD_INJECT_FAULT, PM_PID};
+use sos_services::store_protocol::ASM_PID;
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
     read_buffer_len, VfsStatFsWire, CMD_ARCHIVE_EXPORT, CMD_ARCHIVE_IMPORT, CMD_CLOSE,
     CMD_COMMIT_OVERLAY, CMD_DISCARD_OVERLAY, CMD_DROP_SHADOW, CMD_FD_READ, CMD_FD_SEEK,
     CMD_FD_STAT, CMD_FD_TRUNCATE, CMD_FD_WRITE, CMD_FORK_CHILD, CMD_GC_COMPACT, CMD_GET_SYNC_CLASS,
-    CMD_HANDOFF_FILE, CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_SYNC_MARKERS, CMD_LS,
-    CMD_MERGE_BRANCH, CMD_MKDIR, CMD_MOUNTS, CMD_OPEN, CMD_OVERLAY_STATUS, CMD_PROC_EXIT,
+    CMD_HANDOFF_FILE, CMD_INIT_TEMPLATE, CMD_LIST_BRANCHES, CMD_LIST_MOUNTS,
+    CMD_LIST_SYNC_MARKERS, CMD_LS, CMD_MERGE_BRANCH, CMD_MKDIR, CMD_MOUNT, CMD_MOUNTS,
+    CMD_OCI_CAT, CMD_OCI_INGEST, CMD_OCI_INSPECT, CMD_OPEN, CMD_OVERLAY_STATUS, CMD_PROC_EXIT,
     CMD_PURGE_TRASH, CMD_READ, CMD_RENAME, CMD_RESTORE_TRASH, CMD_RM, CMD_RMDIR, CMD_ROLLBACK,
     CMD_SET_SYNC_CLASS, CMD_SHUTDOWN, CMD_SNAPSHOT, CMD_STAT, CMD_STATFS, CMD_SYNC_ADV_BUILD,
     CMD_SYNC_APPLY_RAW_DELTA, CMD_SYNC_DELTA_FROM_WANT, CMD_SYNC_EXPORT_DELTA,
-    CMD_SYNC_IMPORT_DELTA, CMD_SYNC_WANT_BUILD, CMD_TRASH_BRANCH, CMD_TRUNCATE, CMD_UNLINK,
-    CMD_VOLUME_USAGE, CMD_WRITE, CMD_WS_ENV_COMMIT, CMD_WS_ENV_LOAD, DATA_OFF, ERR_BADPATH,
-    ERR_CAP_DENIED, ERR_INVALID_ARG, ERR_NAMETOOLONG, ERR_NOSPC, ERR_SUCCESS, FS_CONTENT_MAX,
-    GO_MAGIC, NAME_VFS, PATH2_OFF, PATH_OFF, READ_FOR_PID_OFF, SCRATCH_VA, STATFS_WIRE_LEN,
-    VFS_PID, WRITE_APPEND,
+    CMD_SYNC_IMPORT_DELTA, CMD_SYNC_WANT_BUILD, CMD_TRASH_BRANCH, CMD_TRUNCATE, CMD_UMOUNT,
+    CMD_UNLINK, CMD_VOLUME_USAGE, CMD_WRITE, CMD_WS_ENV_COMMIT, CMD_WS_ENV_LOAD, DATA_OFF,
+    ERR_BADPATH, ERR_CAP_DENIED, ERR_INVALID_ARG, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC,
+    ERR_NOTDIR, ERR_SUCCESS, FS_CONTENT_MAX, GO_MAGIC, MOUNT_OPT_BIND, MOUNT_OPT_DISK,
+    MOUNT_OPT_RDONLY, NAME_VFS, PATH2_OFF, PATH_OFF, READ_FOR_PID_OFF, SCRATCH_VA,
+    STATFS_WIRE_LEN, VFS_PID, WRITE_APPEND,
 };
 use spaces::{
-    build_principal_namespace, safe_lease_scope, NamespaceInputs, PackageOwner, PackageTemps,
+    build_principal_namespace, is_forbidden_bind_source, safe_lease_scope, DynamicMountTable,
+    NamespaceInputs, PackageOwner, PackageTemps,
 };
 
 #[global_allocator]
@@ -101,9 +104,23 @@ struct FdTableCell(UnsafeCell<FdTable>);
 unsafe impl Sync for FdTableCell {}
 static FD_TABLE: FdTableCell = FdTableCell(UnsafeCell::new(FdTable::new()));
 
+struct DynMountsCell(UnsafeCell<DynamicMountTable>);
+unsafe impl Sync for DynMountsCell {}
+static DYN_MOUNTS: DynMountsCell = DynMountsCell(UnsafeCell::new(DynamicMountTable::new()));
+
 #[inline]
 fn fds_mut() -> &'static mut FdTable {
     unsafe { &mut *FD_TABLE.0.get() }
+}
+
+#[inline]
+fn dyn_mounts() -> &'static DynamicMountTable {
+    unsafe { &*DYN_MOUNTS.0.get() }
+}
+
+#[inline]
+fn dyn_mounts_mut() -> &'static mut DynamicMountTable {
+    unsafe { &mut *DYN_MOUNTS.0.get() }
 }
 
 fn handle_proc_exit(sender: usize, exited_pid: usize, released_pkg_id: u32, send_ack: bool) {
@@ -229,7 +246,13 @@ pub extern "C" fn rust_main() -> ! {
             | CMD_GC_COMPACT
             | CMD_VOLUME_USAGE
             | CMD_WS_ENV_LOAD
-            | CMD_WS_ENV_COMMIT => {
+            | CMD_WS_ENV_COMMIT
+            | CMD_OCI_INGEST
+            | CMD_OCI_INSPECT
+            | CMD_OCI_CAT
+            | CMD_MOUNT
+            | CMD_UMOUNT
+            | CMD_LIST_MOUNTS => {
                 handle_path_or_lorectl(cmd, &msg, &workspace_tmp);
             }
             CMD_SHUTDOWN => {
@@ -275,10 +298,18 @@ fn make_namespace_for(
     pkg_realm: u8,
     workspace_tmp: &FsRef,
 ) -> Result<MountNamespace, u32> {
+    let unified_opt = if package_id != 0 {
+        Some(store_ipc::query_unified_catalog())
+    } else {
+        None
+    };
     let owner = if package_id == 0 {
         None
     } else {
-        let Some(pkg) = boot_catalog().and_then(|c| c.get(package_id as usize - 1)) else {
+        let Some(pkg) = unified_opt
+            .as_ref()
+            .and_then(|c| c.get(package_id as usize - 1))
+        else {
             return Err(ERR_CAP_DENIED);
         };
         Some(PackageOwner {
@@ -318,6 +349,7 @@ fn make_namespace_for(
         fat_fs,
         trash_fs: Rc::new(LoreBranchViewFs::new(TRASH_PREFIX, 0x6_0000)),
         shadow_fs: Rc::new(LoreBranchViewFs::new(SHADOW_PREFIX, 0x7_0000)),
+        dyn_mounts: Some(dyn_mounts()),
     })
     .map_err(|e| vfs_err_code(&e))
 }
@@ -554,7 +586,7 @@ fn handle_rename(msg: &Message, workspace_tmp: &FsRef) {
 fn handle_path_or_lorectl(cmd: u8, msg: &Message, workspace_tmp: &FsRef) {
     let sender = msg.sender as usize;
     let read_for = msg.payload[READ_FOR_PID_OFF] as usize;
-    let requester = if sender == PM_PID && cmd == CMD_READ && read_for != 0 {
+    let requester = if matches!(sender, PM_PID | ASM_PID) && cmd == CMD_READ && read_for != 0 {
         read_for
     } else {
         sender
@@ -605,7 +637,10 @@ fn handle_path_or_lorectl(cmd: u8, msg: &Message, workspace_tmp: &FsRef) {
         | CMD_SYNC_WANT_BUILD
         | CMD_SYNC_DELTA_FROM_WANT
         | CMD_VOLUME_USAGE
-        | CMD_WS_ENV_LOAD => (true, false),
+        | CMD_WS_ENV_LOAD
+        | CMD_OCI_INSPECT
+        | CMD_OCI_CAT
+        | CMD_LIST_MOUNTS => (true, false),
         CMD_ARCHIVE_EXPORT
         | CMD_ARCHIVE_IMPORT
         | CMD_SYNC_EXPORT_DELTA
@@ -627,6 +662,11 @@ fn handle_path_or_lorectl(cmd: u8, msg: &Message, workspace_tmp: &FsRef) {
             | CMD_TRUNCATE
             | CMD_SET_SYNC_CLASS
             | CMD_GET_SYNC_CLASS
+            | CMD_OCI_INGEST
+            | CMD_OCI_INSPECT
+            | CMD_OCI_CAT
+            | CMD_MOUNT
+            | CMD_UMOUNT
     );
     let cap_scope = if is_path_scoped {
         QueryScope::path_from_raw(&path_buf[..path_len])
@@ -671,12 +711,24 @@ fn handle_path_or_lorectl(cmd: u8, msg: &Message, workspace_tmp: &FsRef) {
         }
     };
 
+    if matches!(cmd, CMD_MOUNT | CMD_UMOUNT | CMD_LIST_MOUNTS) {
+        if package_id != 0 {
+            syscall::unmap_block(own_pid(), SCRATCH_VA);
+            reply(cmd, ERR_CAP_DENIED, 0, 0);
+            return;
+        }
+        dispatch_dyn_mount_cmd(requester, cmd, path, data_off, data_len, io_off, &ns);
+        syscall::unmap_block(own_pid(), SCRATCH_VA);
+        return;
+    }
+
     if is_lorectl_cmd(cmd) {
         dispatch_lorectl(
             requester,
             package_id != 0,
             cmd,
             path,
+            msg.payload[2] as usize,
             data_off,
             data_len,
             io_off,
@@ -835,6 +887,131 @@ fn handle_path_or_lorectl(cmd: u8, msg: &Message, workspace_tmp: &FsRef) {
     }
 
     syscall::unmap_block(own_pid(), SCRATCH_VA);
+}
+
+fn dispatch_dyn_mount_cmd(
+    requester: usize,
+    cmd: u8,
+    path: &str,
+    data_off: usize,
+    data_len: usize,
+    flags: u32,
+    ns: &MountNamespace,
+) {
+    match cmd {
+        CMD_LIST_MOUNTS => {
+            let has_fat = ensure_fat_fs().ok().flatten().is_some();
+            let (text, count) = dyn_mounts().format_active_mounts(has_fat);
+            let bytes = text.as_bytes();
+            if bytes.len() > FS_CONTENT_MAX
+                || data_off > sos_services::store_protocol::MEGAPAGE - bytes.len()
+            {
+                reply(CMD_LIST_MOUNTS, ERR_NOSPC, 0, 0);
+            } else {
+                if !bytes.is_empty() {
+                    block_write(data_off, bytes);
+                }
+                reply(
+                    CMD_LIST_MOUNTS,
+                    ERR_SUCCESS,
+                    bytes.len() as u64,
+                    count as u64,
+                );
+            }
+        }
+        CMD_UMOUNT => {
+            let busy = fds_mut().has_open_under(path);
+            match dyn_mounts_mut().umount(path, busy) {
+                Ok(()) => reply(CMD_UMOUNT, ERR_SUCCESS, 0, 0),
+                Err(e) => reply(CMD_UMOUNT, vfs_err_code(&e), 0, 0),
+            }
+        }
+        CMD_MOUNT => {
+            if requester != PM_PID
+                && pm_cap_query(
+                    requester,
+                    CAP_FS_WRITE,
+                    QueryScope::path_from_raw(path.as_bytes()),
+                )
+                .0 != Error::Success as u32
+            {
+                reply(CMD_MOUNT, ERR_CAP_DENIED, 0, 0);
+                return;
+            }
+            let readonly = (flags & MOUNT_OPT_RDONLY) != 0;
+            if (flags & MOUNT_OPT_DISK) != 0 || path == "/mnt/disk" {
+                if path != "/mnt/disk" || (flags & MOUNT_OPT_BIND) != 0 {
+                    reply(CMD_MOUNT, ERR_CAP_DENIED, 0, 0);
+                    return;
+                }
+                if ensure_fat_fs().ok().flatten().is_none() {
+                    reply(CMD_MOUNT, ERR_NOENT, 0, 0);
+                    return;
+                }
+                let has_writable = fds_mut().has_open_writable_under("/mnt/disk");
+                match dyn_mounts_mut().set_disk_state(readonly, has_writable) {
+                    Ok(()) => reply(CMD_MOUNT, ERR_SUCCESS, 0, 0),
+                    Err(e) => reply(CMD_MOUNT, vfs_err_code(&e), 0, 0),
+                }
+                return;
+            }
+            if (flags & MOUNT_OPT_BIND) != 0 {
+                if data_len == 0
+                    || data_len > shared::app_fs::PATH_MAX
+                    || data_off > sos_services::store_protocol::MEGAPAGE - data_len
+                {
+                    reply(CMD_MOUNT, ERR_INVALID_ARG, 0, 0);
+                    return;
+                }
+                let mut src_buf = [0u8; 129];
+                block_read(data_off, &mut src_buf[..data_len]);
+                let Ok(src_path) = core::str::from_utf8(&src_buf[..data_len]) else {
+                    reply(CMD_MOUNT, ERR_BADPATH, 0, 0);
+                    return;
+                };
+                if is_forbidden_bind_source(src_path) {
+                    reply(CMD_MOUNT, ERR_CAP_DENIED, 0, 0);
+                    return;
+                }
+                if requester != PM_PID
+                    && pm_cap_query(
+                        requester,
+                        CAP_FS_READ,
+                        QueryScope::path_from_raw(src_path.as_bytes()),
+                    )
+                    .0 != Error::Success as u32
+                {
+                    reply(CMD_MOUNT, ERR_CAP_DENIED, 0, 0);
+                    return;
+                }
+                if !check_safe_lease(requester, src_path) {
+                    reply(CMD_MOUNT, ERR_CAP_DENIED, 0, 0);
+                    return;
+                }
+                match ns.stat(src_path) {
+                    Ok(meta) if meta.kind == NodeKind::Dir => {}
+                    Ok(_) => {
+                        reply(CMD_MOUNT, ERR_NOTDIR, 0, 0);
+                        return;
+                    }
+                    Err(e) => {
+                        reply(CMD_MOUNT, vfs_err_code(&e), 0, 0);
+                        return;
+                    }
+                }
+                match dyn_mounts_mut().mount_bind(src_path, path, readonly) {
+                    Ok(()) => reply(CMD_MOUNT, ERR_SUCCESS, 0, 0),
+                    Err(e) => reply(CMD_MOUNT, vfs_err_code(&e), 0, 0),
+                }
+            } else {
+                match dyn_mounts_mut().mount_ramfs(path, readonly) {
+                    Ok(()) => reply(CMD_MOUNT, ERR_SUCCESS, 0, 0),
+                    Err(e) => reply(CMD_MOUNT, vfs_err_code(&e), 0, 0),
+                }
+            }
+        }
+        _ => reply(cmd, ERR_INVALID_ARG, 0, 0),
+    }
 }
 
 #[panic_handler]

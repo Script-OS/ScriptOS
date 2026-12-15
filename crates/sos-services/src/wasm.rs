@@ -968,7 +968,7 @@ enum ImportAction {
 }
 
 /// 执行 ScriptOS 应用（`env.*` 或 `wasi_snapshot_preview1.*`），使用默认栈上 WASI 暂存区。
-/// 在栈受限环境（如 `service-exec`）请使用 [`run_app_with_wasi`] 传入外部暂存区。
+/// 在栈受限环境（如 `service-exec`）请使用 [`run_app_with_wasi`] 传入外部暂存区与有状态 FD 后端。
 pub fn run_app(
     module: &Module,
     buf: &[u8],
@@ -979,11 +979,23 @@ pub fn run_app(
     host: AppHost<'_>,
 ) -> Result<Execution, RunError> {
     let mut wasi_scratch = crate::wasm_wasi::WasiScratch::new();
-    run_app_with_wasi(module, buf, vs, mem, startup, input, &mut wasi_scratch, host)
+    let mut no_fds = crate::wasm_wasi::NoWasiFds;
+    run_app_with_wasi(
+        module,
+        buf,
+        vs,
+        mem,
+        startup,
+        input,
+        &mut wasi_scratch,
+        &mut no_fds,
+        host,
+    )
 }
 
 /// 执行 ScriptOS 应用，同时支持原生 `env.*` 双轨 ABI 与可选 `wasi_snapshot_preview1.*` 适配器。
 /// 所有 import 签名在第一条来宾指令执行前校验绑定。
+#[allow(clippy::too_many_arguments)]
 pub fn run_app_with_wasi(
     module: &Module,
     buf: &[u8],
@@ -992,6 +1004,7 @@ pub fn run_app_with_wasi(
     startup: &[u8; shared::startup::SIZE],
     mut input: &[u8],
     wasi_scratch: &mut crate::wasm_wasi::WasiScratch,
+    wasi_fds: &mut dyn crate::wasm_wasi::WasiFdOps,
     mut host: AppHost<'_>,
 ) -> Result<Execution, RunError> {
     #[derive(Clone, Copy)]
@@ -1041,7 +1054,7 @@ pub fn run_app_with_wasi(
         wasi_scratch.reset();
     }
     let (entry, mem) = instantiate(module, buf, mem).map_err(RunError::Load)?;
-    let exec = execute_inner(module, buf, vs, mem, entry, |i, args, memory| {
+    let exec_res = execute_inner(module, buf, vs, mem, entry, |i, args, memory| {
         match imports[i] {
             HostFn::Print => (host.print)(args[0] as u8),
             HostFn::MonotonicTicks => return Ok(ImportAction::Continue(Some((host.monotonic_ticks)()))),
@@ -1116,6 +1129,7 @@ pub fn run_app_with_wasi(
                     startup,
                     &mut input,
                     wasi_scratch,
+                    wasi_fds,
                     &mut host,
                 )? {
                     crate::wasm_wasi::WasiOutcome::Continue(v) => Ok(ImportAction::Continue(v)),
@@ -1125,11 +1139,11 @@ pub fn run_app_with_wasi(
         }
         Ok(ImportAction::Continue(None))
     })
-    .map_err(RunError::Execution)?;
+    .map_err(RunError::Execution);
     if uses_wasi {
-        crate::wasm_wasi::flush_all(wasi_scratch, host.vfs);
+        crate::wasm_wasi::close_all(wasi_scratch, wasi_fds);
     }
-    Ok(exec)
+    exec_res
 }
 
 fn channel_result(result: Result<u32, shared::Error>) -> u64 {

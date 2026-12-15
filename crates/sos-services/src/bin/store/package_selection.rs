@@ -1,9 +1,9 @@
-use super::{reply, StoreRepo};
+use super::{dyn_table_from_repo, reply, StoreRepo};
 use lore_store::Hash;
 use shared::{Error, Message};
 use sos_services::{
     asm_protocol::MAX_ENTRIES,
-    package_image::{boot_catalog, ActiveSelection},
+    package_image::{boot_catalog, ActiveSelection, UnifiedCatalog},
     pm_protocol::{IP_PID, PM_PID},
     store_protocol::{ASM_PID, CMD_LOAD_PACKAGES, CMD_SAVE_PACKAGES},
     syscall,
@@ -13,7 +13,8 @@ pub(super) fn package_selection(repo: &mut StoreRepo, msg: &Message) {
     let cmd = msg.payload[0];
     let result = (|| {
         let ws_id = syscall::my_ws_id();
-        let catalog = boot_catalog().ok_or(Error::InvalidArg)?;
+        let static_cat = boot_catalog().ok_or(Error::InvalidArg)?;
+        let catalog = UnifiedCatalog::new(Some(static_cat), dyn_table_from_repo(repo));
         match (cmd, msg.sender as usize) {
             (CMD_LOAD_PACKAGES, ASM_PID | PM_PID) => match repo.backend().package_revisions() {
                 None => Ok((0, 0)),

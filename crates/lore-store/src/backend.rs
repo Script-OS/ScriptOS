@@ -64,6 +64,8 @@ pub struct CompactSnapshot<'a> {
     pub policy: Option<&'a [u8]>,
     /// Latest canonical encoded staged Next-Boot Blueprint bytes (`ADR-T8`), if staged.
     pub blueprint: Option<&'a [u8]>,
+    /// Latest canonical encoded online Lore CAS dynamic package table bytes, if any.
+    pub dyn_packages: Option<&'a [u8]>,
 }
 
 /// 对象存储后端语义接口。
@@ -123,6 +125,16 @@ pub trait StoreBackend {
         None
     }
 
+    /// Persist (non-empty `encoded`) or clear (empty `encoded`) the online dynamic package table.
+    fn put_dyn_packages(&mut self, _encoded: &[u8]) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Return the latest persisted dynamic package table bytes replayed from storage, if any.
+    fn persisted_dyn_packages(&self) -> Option<&[u8]> {
+        None
+    }
+
     /// Return the latest persisted package selection revision hashes, if tracked by the backend.
     fn persisted_package_revisions(&self) -> Option<&[Hash]> {
         None
@@ -175,6 +187,7 @@ pub struct MemBackend {
     objects: Vec<(Hash, Vec<u8>)>,
     policy: Option<Vec<u8>>,
     blueprint: Option<Vec<u8>>,
+    dyn_packages: Option<Vec<u8>>,
     objects_count: u64,
     bytes: u64,
     puts: u64,
@@ -244,6 +257,22 @@ impl StoreBackend for MemBackend {
 
     fn persisted_blueprint(&self) -> Option<&[u8]> {
         self.blueprint.as_deref()
+    }
+
+    fn put_dyn_packages(&mut self, encoded: &[u8]) -> Result<(), BackendError> {
+        if encoded.is_empty() {
+            self.dyn_packages = None;
+            return Ok(());
+        }
+        if self.dyn_packages.as_deref() == Some(encoded) {
+            return Ok(());
+        }
+        self.dyn_packages = Some(encoded.to_vec());
+        Ok(())
+    }
+
+    fn persisted_dyn_packages(&self) -> Option<&[u8]> {
+        self.dyn_packages.as_deref()
     }
 
     fn volume_usage(&self) -> crate::VolumeUsage {

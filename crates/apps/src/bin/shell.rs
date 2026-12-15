@@ -31,25 +31,37 @@ use apps::cmd::{
     parse_fg_arg, parse_jobs_arg, parse_shell_args, parse_stage, path_next, plan_cd, resolve_path,
     split_background, split_cmd, split_pipes, unquote_single, vfs_err_msg, CdErr, CdPlan,
     CommandStage, FgCmd, ShellArgErr, ShellCliMode, ShellCmd, ABOUT_BODY, ABOUT_TAIL, ARGC_MAX,
-    ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES, NORMAL_BANNER, PIPELINE_MAX,
-    PIPE_BUF_OFF, PKG_HELP, SHELL_HELP, SHELL_PATH_MAX,
+    ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES, MOUNT_HELP, NORMAL_BANNER,
+    PIPELINE_MAX, PIPE_BUF_OFF, PKG_HELP, SHELL_HELP, SHELL_PATH_MAX, UMOUNT_HELP,
 };
 #[cfg(target_arch = "riscv64")]
 use apps::line_edit::{self, decode, Esc, Key, HIST_CAP};
 #[cfg(target_arch = "riscv64")]
 use shared::{Error, Message, WS_OP_FG_EPOCH, WS_OP_SELF};
 #[cfg(target_arch = "riscv64")]
-use sos_services::asm_protocol::{CMD_PKG_APPLY, CMD_PKG_EXPORT, CMD_PKG_LIST};
+use sos_services::asm_protocol::{
+    CMD_PKG_APPLY, CMD_PKG_EXPORT, CMD_PKG_INSTALL, CMD_PKG_LIST, CMD_PKG_UNINSTALL, MAX_KEYS,
+};
 #[cfg(target_arch = "riscv64")]
 use sos_services::bin_protocol::{sealed_bin_app, CMD_EXEC};
 #[cfg(target_arch = "riscv64")]
+use sos_services::cap_protocol::{
+    CAP_FS_READ, CAP_FS_WRITE, CAP_IPC_USE, CAP_SAFE_ACCESS, CAP_STORE_READ,
+};
+#[cfg(target_arch = "riscv64")]
 use sos_services::console::{decimal_bytes, putdec, putstr};
+#[cfg(target_arch = "riscv64")]
+use sos_services::package_image::{
+    parse_package_spec, DynPkgInstallHeader, DYN_PKG_INSTALL_HDR_LEN,
+};
 #[cfg(target_arch = "riscv64")]
 use sos_services::pm_protocol::{
     decode_job_info_reply, JobInfo, CMD_EXEC_BG, CMD_LIST_JOBS, CMD_PIPE_GO, CMD_PIPE_STAGE,
     CMD_SHELL_INIT, CMD_WAIT_JOB, JOB_STATE_DONE, JOB_STATE_RUNNING, LIST_JOBS_OP_GET,
     LIST_JOBS_OP_REAP, MAX_JOBS, PM_PID, SHELL_INIT_FLAG_FIRST_BOOT, SHELL_INIT_FLAG_TOP_LEVEL,
 };
+#[cfg(target_arch = "riscv64")]
+use sos_services::schema::text_tag;
 #[cfg(target_arch = "riscv64")]
 use sos_services::shell_protocol::{
     script_offset, LAST_STATUS_OFF, SCRIPT_DEPTH_MAX, SHELL_ARGV_MAX, SHELL_ARGV_OFF,
@@ -61,8 +73,9 @@ use sos_services::store_protocol::ASM_PID;
 use sos_services::syscall;
 #[cfg(target_arch = "riscv64")]
 use sos_services::vfs_protocol::{
-    CMD_LS, CMD_READ, CMD_RM, CMD_STAT, CMD_WRITE, CMD_WS_ENV_LOAD, DATA_OFF, ERR_ISDIR,
-    ERR_NAMETOOLONG, ERR_NOENT, ERR_NOTDIR, PATH_OFF, VFS_PID, WRITE_APPEND,
+    CMD_LIST_MOUNTS, CMD_LS, CMD_MOUNT, CMD_READ, CMD_RM, CMD_STAT, CMD_UMOUNT, CMD_WRITE,
+    CMD_WS_ENV_LOAD, DATA_OFF, ERR_ISDIR, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOTDIR, MOUNT_OPT_BIND,
+    MOUNT_OPT_DISK, MOUNT_OPT_RDONLY, PATH_OFF, VFS_PID, WRITE_APPEND,
 };
 #[cfg(target_arch = "riscv64")]
 use sos_services::ws_env::{
@@ -1164,7 +1177,8 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
                 | ShellCmd::Alias
                 | ShellCmd::Jobs
         ) || (kind == ShellCmd::Pkg
-            && (arg == b"list" || arg == b"action" || arg == b"action list"));
+            && (arg == b"list" || arg == b"action" || arg == b"action list"))
+            || (kind == ShellCmd::Mount && arg.is_empty());
         if explicit_capture && !can_capture_to_pipe_buf {
             putstr("shell: builtin output capture unsupported\n");
             set_last_status(2);
@@ -1224,6 +1238,30 @@ fn eval_pipeline(raw: &[u8], depth: usize, args: &[u8]) -> bool {
             ShellCmd::History => set_last_status(history_cmd(arg, capture)),
             ShellCmd::Jobs => set_last_status(jobs_cmd(arg, capture)),
             ShellCmd::Fg => set_last_status(fg_cmd(arg)),
+            ShellCmd::Mount => {
+                let status = if input.is_some() {
+                    putstr("mount: unexpected standard input\n");
+                    2
+                } else {
+                    mount_cmd(arg, capture)
+                };
+                set_last_status(status);
+                if status != 0 {
+                    break;
+                }
+            }
+            ShellCmd::Umount => {
+                let status = if input.is_some() {
+                    putstr("umount: unexpected standard input\n");
+                    2
+                } else {
+                    umount_cmd(arg)
+                };
+                set_last_status(status);
+                if status != 0 {
+                    break;
+                }
+            }
             ShellCmd::Pkg => {
                 let status = if input.is_some() {
                     putstr("pkg: unexpected standard input\n");
@@ -2396,6 +2434,409 @@ fn pkg_action_cmd(operands: &[u8], capture: bool) -> u32 {
 }
 
 #[cfg(target_arch = "riscv64")]
+fn parse_pkg_key_list(field: &str, out: &mut [u32; MAX_KEYS]) -> Option<usize> {
+    if field.is_empty() || field == "-" {
+        return Some(0);
+    }
+    let mut count = 0usize;
+    for item in field.split(',') {
+        let tag = text_tag(item.as_bytes())?;
+        let key = u32::from_le_bytes(tag);
+        if count >= MAX_KEYS || out[..count].contains(&key) {
+            return None;
+        }
+        out[count] = key;
+        count += 1;
+    }
+    Some(count)
+}
+
+#[cfg(target_arch = "riscv64")]
+fn parse_pkg_caps_field(field: &str) -> Option<u32> {
+    if field.is_empty() || field == "-" {
+        return Some(0);
+    }
+    let mut mask = 0u32;
+    for name in field.split(',') {
+        let bit = match name {
+            "store_read" => CAP_STORE_READ,
+            "ipc_use" => CAP_IPC_USE,
+            "fs_read" => CAP_FS_READ,
+            "fs_write" => CAP_FS_WRITE,
+            "safe_access" => CAP_SAFE_ACCESS,
+            _ => return None,
+        };
+        mask |= bit;
+    }
+    Some(mask)
+}
+
+#[cfg(target_arch = "riscv64")]
+fn parse_pkg_tenants_attr(spec: &str) -> Option<u32> {
+    let val = spec.strip_prefix("tenants=")?;
+    if val == "all" {
+        return Some(u32::MAX);
+    }
+    let mut mask = 0u32;
+    for tok in val.split(',') {
+        let id_str = tok.strip_prefix("ws:")?;
+        let ws_id: u32 = id_str.parse().ok()?;
+        if ws_id >= 32 {
+            return None;
+        }
+        mask |= 1u32 << ws_id;
+    }
+    (mask != 0).then_some(mask)
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn pkg_install_cmd(operands: &[u8]) -> u32 {
+    let (bin_tok, r1) = split_cmd(operands);
+    let (spec_tok, r2) = split_cmd(r1);
+    let (ver_tok, r3) = split_cmd(r2);
+    if bin_tok.is_empty() || spec_tok.is_empty() || ver_tok.is_empty() {
+        put_bytes(b"pkg: usage: pkg install <bin-path> <[source/]name> <version> [provides|-] [deps|-] [caps|-]\n");
+        return 2;
+    }
+    let (prov_tok, r4) = split_cmd(r3);
+    let (deps_tok, r5) = split_cmd(r4);
+    let (caps_tok, r6) = split_cmd(r5);
+    let (extra_tok, r7) = split_cmd(r6);
+    if !r7.is_empty() {
+        put_bytes(b"pkg: too many arguments to pkg install\n");
+        return 2;
+    }
+    let (Ok(spec_s), Ok(ver_s), Ok(prov_s), Ok(deps_s), Ok(caps_s), Ok(extra_s)) = (
+        core::str::from_utf8(spec_tok),
+        core::str::from_utf8(ver_tok),
+        core::str::from_utf8(prov_tok),
+        core::str::from_utf8(deps_tok),
+        core::str::from_utf8(caps_tok),
+        core::str::from_utf8(extra_tok),
+    ) else {
+        put_bytes(b"pkg: invalid utf-8 argument\n");
+        return 1;
+    };
+    let Some((source, name)) = parse_package_spec(spec_s) else {
+        put_bytes(b"pkg: invalid package identity\n");
+        return 1;
+    };
+    let mut p_keys = [0u32; MAX_KEYS];
+    let mut d_keys = [0u32; MAX_KEYS];
+    let Some(p_len) = parse_pkg_key_list(prov_s, &mut p_keys) else {
+        put_bytes(b"pkg: invalid provides contract keys\n");
+        return 1;
+    };
+    let Some(d_len) = parse_pkg_key_list(deps_s, &mut d_keys) else {
+        put_bytes(b"pkg: invalid dependency contract keys\n");
+        return 1;
+    };
+    let Some(caps_mask) = parse_pkg_caps_field(caps_s) else {
+        put_bytes(b"pkg: invalid capability list\n");
+        return 1;
+    };
+    let tenant_mask = if extra_s.is_empty() {
+        u32::MAX
+    } else {
+        let Some(m) = parse_pkg_tenants_attr(extra_s) else {
+            put_bytes(b"pkg: invalid tenants attribute\n");
+            return 1;
+        };
+        m
+    };
+
+    let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
+    let cn = cwd_copy(&mut scratch.cwd);
+    let Some(path_n) = command_path(&scratch.cwd[..cn], b"", bin_tok, &mut scratch.binpath) else {
+        put_bytes(b"pkg: binary path too long\n");
+        return 1;
+    };
+    let Ok(mut hdr) = DynPkgInstallHeader::from_spec(
+        source,
+        name,
+        ver_s,
+        &p_keys[..p_len],
+        &d_keys[..d_len],
+        caps_mask,
+        tenant_mask,
+    ) else {
+        put_bytes(b"pkg: invalid package specification\n");
+        return 1;
+    };
+    hdr.path_len = path_n as u16;
+    let mut hdr_wire = [0u8; DYN_PKG_INSTALL_HDR_LEN];
+    hdr.encode(&mut hdr_wire);
+    let req_len = DYN_PKG_INSTALL_HDR_LEN + path_n;
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            hdr_wire.as_ptr(),
+            (SELF_BASE + DATA_OFF) as *mut u8,
+            DYN_PKG_INSTALL_HDR_LEN,
+        );
+        core::ptr::copy_nonoverlapping(
+            scratch.binpath.as_ptr(),
+            (SELF_BASE + DATA_OFF + DYN_PKG_INSTALL_HDR_LEN) as *mut u8,
+            path_n,
+        );
+    }
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_PKG_INSTALL;
+    msg.payload[4..12].copy_from_slice(&(client::w_hpa() as u64).to_le_bytes());
+    msg.payload[12..16].copy_from_slice(&(req_len as u32).to_le_bytes());
+    let send = syscall::ipc_send(ASM_PID, msg);
+    let (status, slot) = if send == Error::Success {
+        let reply = client::wait_reply(ASM_PID, CMD_PKG_INSTALL);
+        (client::vu32(&reply, 4), client::vu32(&reply, 8) as usize)
+    } else {
+        (send as u32, 0)
+    };
+    if status != 0 {
+        put_bytes(b"pkg: install failed (");
+        put_bytes(match shared::error_from_code(status as usize) {
+            Error::InvalidArg => b"invalid carrier, duplicate version, or bad spec",
+            Error::NotFound => b"binary path not found",
+            Error::CapDenied => b"permission denied",
+            Error::NoSpace | Error::NoFreeSlot => b"dynamic catalog or CAS full",
+            _ => b"storage I/O failed",
+        });
+        put_bytes(b")\n");
+        return 1;
+    }
+    put_bytes(b"pkg install ");
+    put_bytes(spec_tok);
+    put_bytes(b"@");
+    put_bytes(ver_tok);
+    put_bytes(b" -> ok (slot ");
+    putdec(slot);
+    put_bytes(b" [dyn])\n");
+    0
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn pkg_uninstall_cmd(operands: &[u8]) -> u32 {
+    let (spec_tok, rest) = split_cmd(operands);
+    if spec_tok.is_empty() || !rest.is_empty() || spec_tok.len() > 96 {
+        put_bytes(b"pkg: usage: pkg uninstall <[source/]name[@version]>\n");
+        return 2;
+    }
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            spec_tok.as_ptr(),
+            (SELF_BASE + DATA_OFF) as *mut u8,
+            spec_tok.len(),
+        );
+    }
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_PKG_UNINSTALL;
+    msg.payload[4..12].copy_from_slice(&(client::w_hpa() as u64).to_le_bytes());
+    msg.payload[12..16].copy_from_slice(&(spec_tok.len() as u32).to_le_bytes());
+    let send = syscall::ipc_send(ASM_PID, msg);
+    let (status, slot) = if send == Error::Success {
+        let reply = client::wait_reply(ASM_PID, CMD_PKG_UNINSTALL);
+        (client::vu32(&reply, 4), client::vu32(&reply, 8) as usize)
+    } else {
+        (send as u32, 0)
+    };
+    if status != 0 {
+        put_bytes(b"pkg: uninstall failed (");
+        put_bytes(match shared::error_from_code(status as usize) {
+            Error::NotFound => b"dynamic package not found",
+            Error::CapDenied => b"package is active or static",
+            Error::InvalidArg => b"ambiguous version or invalid spec",
+            _ => b"storage I/O failed",
+        });
+        put_bytes(b")\n");
+        return 1;
+    }
+    put_bytes(b"pkg uninstall ");
+    put_bytes(spec_tok);
+    put_bytes(b" -> ok (slot ");
+    putdec(slot);
+    put_bytes(b" freed)\n");
+    0
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn mount_cmd(arg: &[u8], capture: bool) -> u32 {
+    let (sub, r1) = split_cmd(arg);
+    if sub.is_empty() {
+        let (err, len, _) = vfs_request(CMD_LIST_MOUNTS, b"/", DATA_OFF, 0, 0);
+        if err != 0 {
+            put_bytes(b"mount: ");
+            put_bytes(vfs_err_msg(err).as_bytes());
+            syscall::putchar(b'\n');
+            return 1;
+        }
+        emit_data_va(len as usize, capture);
+        return 0;
+    }
+    if matches!(sub, b"help" | b"-h" | b"--help") {
+        putstr(MOUNT_HELP);
+        return 0;
+    }
+    match sub {
+        b"ramfs" => {
+            let (tgt_tok, r2) = split_cmd(r1);
+            let (mode_tok, r3) = split_cmd(r2);
+            if tgt_tok.is_empty() || !r3.is_empty() {
+                putstr(MOUNT_HELP);
+                return 2;
+            }
+            let (flags, mode_label) = match mode_tok {
+                b"" | b"rw" => (0u32, &b"rw"[..]),
+                b"ro" => (MOUNT_OPT_RDONLY, &b"ro"[..]),
+                _ => {
+                    putstr(MOUNT_HELP);
+                    return 2;
+                }
+            };
+            let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
+            let cn = cwd_copy(&mut scratch.cwd);
+            let dn = resolve_path(&scratch.cwd[..cn], tgt_tok, &mut scratch.binpath);
+            if dn == 0 {
+                put_bytes(b"mount: invalid target path\n");
+                return 1;
+            }
+            let (err, _, _) = vfs_request(CMD_MOUNT, &scratch.binpath[..dn], DATA_OFF, 0, flags);
+            if err != 0 {
+                put_bytes(b"mount: ");
+                put_bytes(vfs_err_msg(err).as_bytes());
+                syscall::putchar(b'\n');
+                return 1;
+            }
+            put_bytes(b"mount ramfs ");
+            put_bytes(&scratch.binpath[..dn]);
+            put_bytes(b" -> ok (");
+            put_bytes(mode_label);
+            put_bytes(b")\n");
+            0
+        }
+        b"bind" => {
+            let (src_tok, r2) = split_cmd(r1);
+            let (tgt_tok, r3) = split_cmd(r2);
+            let (mode_tok, r4) = split_cmd(r3);
+            if src_tok.is_empty() || tgt_tok.is_empty() || !r4.is_empty() {
+                putstr(MOUNT_HELP);
+                return 2;
+            }
+            let (flags, mode_label) = match mode_tok {
+                b"" | b"rw" => (MOUNT_OPT_BIND, &b"rw"[..]),
+                b"ro" => (MOUNT_OPT_BIND | MOUNT_OPT_RDONLY, &b"ro"[..]),
+                _ => {
+                    putstr(MOUNT_HELP);
+                    return 2;
+                }
+            };
+            let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
+            let cn = cwd_copy(&mut scratch.cwd);
+            let mut src_path = [0u8; SHELL_PATH_MAX];
+            let sn = resolve_path(&scratch.cwd[..cn], src_tok, &mut src_path);
+            let dn = resolve_path(&scratch.cwd[..cn], tgt_tok, &mut scratch.binpath);
+            if sn == 0 || dn == 0 {
+                put_bytes(b"mount: invalid path\n");
+                return 1;
+            }
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    src_path.as_ptr(),
+                    (SELF_BASE + DATA_OFF) as *mut u8,
+                    sn,
+                );
+            }
+            let (err, _, _) =
+                vfs_request(CMD_MOUNT, &scratch.binpath[..dn], DATA_OFF, sn as u32, flags);
+            if err != 0 {
+                put_bytes(b"mount: ");
+                put_bytes(vfs_err_msg(err).as_bytes());
+                syscall::putchar(b'\n');
+                return 1;
+            }
+            put_bytes(b"mount bind ");
+            put_bytes(&src_path[..sn]);
+            put_bytes(b" -> ");
+            put_bytes(&scratch.binpath[..dn]);
+            put_bytes(b" ok (");
+            put_bytes(mode_label);
+            put_bytes(b")\n");
+            0
+        }
+        b"disk" | b"/mnt/disk" => {
+            let (mode_tok, r2) = split_cmd(r1);
+            if !r2.is_empty() {
+                putstr(MOUNT_HELP);
+                return 2;
+            }
+            let (flags, mode_label) = match mode_tok {
+                b"" | b"rw" => (MOUNT_OPT_DISK, &b"rw"[..]),
+                b"ro" => (MOUNT_OPT_DISK | MOUNT_OPT_RDONLY, &b"ro"[..]),
+                _ => {
+                    putstr(MOUNT_HELP);
+                    return 2;
+                }
+            };
+            let (err, _, _) = vfs_request(CMD_MOUNT, b"/mnt/disk", DATA_OFF, 0, flags);
+            if err != 0 {
+                put_bytes(b"mount: ");
+                put_bytes(vfs_err_msg(err).as_bytes());
+                syscall::putchar(b'\n');
+                return 1;
+            }
+            put_bytes(b"mount /mnt/disk -> ok (");
+            put_bytes(mode_label);
+            put_bytes(b")\n");
+            0
+        }
+        _ => {
+            putstr(MOUNT_HELP);
+            2
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline(never)]
+fn umount_cmd(arg: &[u8]) -> u32 {
+    let (tgt_tok, rest) = split_cmd(arg);
+    if tgt_tok.is_empty() || !rest.is_empty() {
+        putstr(UMOUNT_HELP);
+        return 2;
+    }
+    if matches!(tgt_tok, b"help" | b"-h" | b"--help") {
+        putstr(UMOUNT_HELP);
+        return 0;
+    }
+    let mut dst_buf = [0u8; SHELL_PATH_MAX];
+    let target: &[u8] = if tgt_tok == b"disk" {
+        b"/mnt/disk"
+    } else {
+        let scratch = unsafe { &mut *EXEC_SCRATCH.0.get() };
+        let cn = cwd_copy(&mut scratch.cwd);
+        let dn = resolve_path(&scratch.cwd[..cn], tgt_tok, &mut dst_buf);
+        if dn == 0 {
+            put_bytes(b"umount: invalid target path\n");
+            return 1;
+        }
+        &dst_buf[..dn]
+    };
+    let (err, _, _) = vfs_request(CMD_UMOUNT, target, DATA_OFF, 0, 0);
+    if err != 0 {
+        put_bytes(b"umount: ");
+        put_bytes(vfs_err_msg(err).as_bytes());
+        syscall::putchar(b'\n');
+        return 1;
+    }
+    put_bytes(b"umount ");
+    put_bytes(target);
+    put_bytes(b" -> ok\n");
+    0
+}
+
+#[cfg(target_arch = "riscv64")]
 #[inline(never)]
 fn pkg_cmd(arg: &[u8], capture: bool) -> u32 {
     let (op, operands) = split_cmd(arg);
@@ -2405,6 +2846,12 @@ fn pkg_cmd(arg: &[u8], capture: bool) -> u32 {
     }
     if op == b"action" {
         return pkg_action_cmd(operands, capture);
+    }
+    if op == b"install" {
+        return pkg_install_cmd(operands);
+    }
+    if op == b"uninstall" {
+        return pkg_uninstall_cmd(operands);
     }
     let (file, rest) = split_cmd(operands);
     let mut export_path_len = 0usize;

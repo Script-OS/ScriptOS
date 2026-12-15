@@ -89,7 +89,12 @@ use sos_services::store_protocol::{
     CMD_VOLUME_USAGE as STORE_CMD_VOLUME_USAGE, ERR_CAP_DENIED as STORE_ERR_CAP_DENIED, ST_PID,
 };
 use sos_services::syscall;
-use sos_services::vfs_protocol::{ERR_CAP_DENIED as VFS_ERR_CAP_DENIED, NAME_VFS};
+use sos_services::vfs_protocol::{
+    ERR_BADPATH as VFS_ERR_BADPATH, ERR_CAP_DENIED as VFS_ERR_CAP_DENIED,
+    ERR_INVALID_ARG as VFS_ERR_INVALID_ARG, ERR_NAMETOOLONG as VFS_ERR_NAMETOOLONG, NAME_VFS,
+    OCI_INGEST_INJECT_ETC, OCI_INGEST_LZ4, OCI_INGEST_SKIP_EXISTING, OCI_INGEST_USRMERGE,
+    VFS_OPEN_CREAT, VFS_OPEN_RDONLY, VFS_OPEN_TRUNC, VFS_OPEN_WRONLY,
+};
 
 /// QEMU virt CLINT 时钟频率：10 MHz => 1 ms = 10_000 ticks。
 const TICKS_PER_MS: u64 = 10_000;
@@ -1752,6 +1757,7 @@ pub fn lore() -> u32 {
         "sync" => lore_sync(),
         "archive" => lore_archive(),
         "shadow" => lore_shadow(),
+        "oci" => lore_oci(),
         "commit" => match Client::new().commit_overlay() {
             Ok((flushed, seq)) => {
                 putstr("lore commit -> ok (flushed ");
@@ -1836,6 +1842,574 @@ pub fn lore() -> u32 {
         }
         _ => {
             putstr(LORE_HELP);
+            1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4b. lore oci (Phase 3 E3: zero-alloc USTAR pack-tar + Lore CAS EROFS ingest/inspect/cat)
+// ---------------------------------------------------------------------------
+
+struct TarPackScratch {
+    hdr: [u8; 512],
+    io: [u8; 4096],
+    files: usize,
+    dirs: usize,
+    specials: usize,
+}
+
+fn write_tar_octal(dst: &mut [u8], val: u64) {
+    let digits = dst.len() - 1;
+    dst[digits] = 0;
+    let mut v = val;
+    for i in (0..digits).rev() {
+        dst[i] = b'0' + ((v & 7) as u8);
+        v >>= 3;
+    }
+}
+
+fn write_all_fd(vfs: &mut Client, fd: u32, mut data: &[u8]) -> Result<(), u32> {
+    while !data.is_empty() {
+        let (n, _) = vfs.write_fd(fd, data)?;
+        if n == 0 {
+            return Err(VFS_ERR_INVALID_ARG);
+        }
+        data = &data[n..];
+    }
+    Ok(())
+}
+
+fn emit_ustar_header(
+    vfs: &mut Client,
+    fd: u32,
+    rel_path: &[u8],
+    mode: u16,
+    size: u64,
+    typeflag: u8,
+    linkname: &[u8],
+    hdr: &mut [u8; 512],
+) -> Result<(), u32> {
+    if rel_path.is_empty() || rel_path.len() > 100 || linkname.len() > 100 {
+        return Err(VFS_ERR_NAMETOOLONG);
+    }
+    hdr.fill(0);
+    hdr[..rel_path.len()].copy_from_slice(rel_path);
+    write_tar_octal(&mut hdr[100..108], u64::from(mode));
+    write_tar_octal(&mut hdr[108..116], 0);
+    write_tar_octal(&mut hdr[116..124], 0);
+    write_tar_octal(&mut hdr[124..136], size);
+    write_tar_octal(&mut hdr[136..148], 0);
+    hdr[148..156].fill(b' ');
+    hdr[156] = typeflag;
+    if !linkname.is_empty() {
+        hdr[157..157 + linkname.len()].copy_from_slice(linkname);
+    }
+    hdr[257..263].copy_from_slice(b"ustar\0");
+    hdr[263..265].copy_from_slice(b"00");
+    let sum: u64 = hdr.iter().map(|&b| u64::from(b)).sum();
+    write_tar_octal(&mut hdr[148..155], sum);
+    hdr[155] = b' ';
+    write_all_fd(vfs, fd, hdr)
+}
+
+fn clean_rel_tar_path(raw: &[u8], out: &mut [u8; 100]) -> Result<usize, u32> {
+    let mut pos = 0usize;
+    for comp in raw.split(|&b| b == b'/') {
+        if comp.is_empty() || comp == b"." {
+            continue;
+        }
+        if comp == b".." || comp.contains(&0) {
+            return Err(VFS_ERR_BADPATH);
+        }
+        let need = comp.len() + usize::from(pos > 0);
+        if pos + need > out.len() {
+            return Err(VFS_ERR_NAMETOOLONG);
+        }
+        if pos > 0 {
+            out[pos] = b'/';
+            pos += 1;
+        }
+        out[pos..pos + comp.len()].copy_from_slice(comp);
+        pos += comp.len();
+    }
+    Ok(pos)
+}
+
+fn pack_tar_walk(
+    vfs: &mut Client,
+    out_fd: u32,
+    host_dir: &[u8],
+    rel_prefix: &[u8],
+    depth: usize,
+    scratch: &mut TarPackScratch,
+) -> Result<(), u32> {
+    if depth > 6 {
+        return Err(VFS_ERR_NAMETOOLONG);
+    }
+    let mut ls_buf = [0u8; 1024];
+    let ls_len = vfs.list(host_dir, &mut ls_buf)?;
+    for line in ls_buf[..ls_len].split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let is_dir = line.ends_with(b"/");
+        let name = if is_dir {
+            &line[..line.len() - 1]
+        } else {
+            line
+        };
+        if name.is_empty() || name == b"." || name == b".." {
+            continue;
+        }
+
+        let mut child_host = [0u8; SHELL_PATH_MAX];
+        let base_slash = host_dir == b"/";
+        let ch_len = host_dir.len() + usize::from(!base_slash) + name.len();
+        if ch_len > child_host.len() {
+            return Err(VFS_ERR_NAMETOOLONG);
+        }
+        child_host[..host_dir.len()].copy_from_slice(host_dir);
+        let mut p = host_dir.len();
+        if !base_slash {
+            child_host[p] = b'/';
+            p += 1;
+        }
+        child_host[p..p + name.len()].copy_from_slice(name);
+
+        let mut child_rel = [0u8; 100];
+        let cr_len = if rel_prefix.is_empty() {
+            if name.len() > child_rel.len() {
+                return Err(VFS_ERR_NAMETOOLONG);
+            }
+            child_rel[..name.len()].copy_from_slice(name);
+            name.len()
+        } else {
+            let total = rel_prefix.len() + 1 + name.len();
+            if total > child_rel.len() {
+                return Err(VFS_ERR_NAMETOOLONG);
+            }
+            child_rel[..rel_prefix.len()].copy_from_slice(rel_prefix);
+            child_rel[rel_prefix.len()] = b'/';
+            child_rel[rel_prefix.len() + 1..total].copy_from_slice(name);
+            total
+        };
+
+        if is_dir {
+            let mut dir_hdr_name = [0u8; 100];
+            let dn = if cr_len < dir_hdr_name.len() {
+                dir_hdr_name[..cr_len].copy_from_slice(&child_rel[..cr_len]);
+                dir_hdr_name[cr_len] = b'/';
+                cr_len + 1
+            } else {
+                dir_hdr_name.copy_from_slice(&child_rel);
+                cr_len
+            };
+            emit_ustar_header(
+                vfs,
+                out_fd,
+                &dir_hdr_name[..dn],
+                0o755,
+                0,
+                b'5',
+                &[],
+                &mut scratch.hdr,
+            )?;
+            scratch.dirs += 1;
+            pack_tar_walk(
+                vfs,
+                out_fd,
+                &child_host[..ch_len],
+                &child_rel[..cr_len],
+                depth + 1,
+                scratch,
+            )?;
+        } else {
+            let st = vfs.stat(&child_host[..ch_len])?;
+            let size = st.size;
+            let rel_slice = &child_rel[..cr_len];
+            let exec_hint = rel_slice.starts_with(b"bin/")
+                || rel_slice.starts_with(b"sbin/")
+                || rel_slice.starts_with(b"usr/bin/")
+                || rel_slice.starts_with(b"usr/sbin/")
+                || rel_slice.ends_with(b".sh")
+                || rel_slice.ends_with(b".elf");
+            let mode = if exec_hint { 0o755 } else { 0o644 };
+            emit_ustar_header(
+                vfs,
+                out_fd,
+                rel_slice,
+                mode,
+                size,
+                b'0',
+                &[],
+                &mut scratch.hdr,
+            )?;
+            if size > 0 {
+                let (in_fd, _) = vfs.open(&child_host[..ch_len], VFS_OPEN_RDONLY)?;
+                let mut copied = 0u64;
+                let copy_res = loop {
+                    if copied >= size {
+                        break Ok(());
+                    }
+                    let want = ((size - copied) as usize).min(scratch.io.len());
+                    match vfs.read_fd(in_fd, &mut scratch.io[..want]) {
+                        Ok((0, _)) => break Err(VFS_ERR_INVALID_ARG),
+                        Ok((got, _)) => {
+                            if let Err(e) = write_all_fd(vfs, out_fd, &scratch.io[..got]) {
+                                break Err(e);
+                            }
+                            copied += got as u64;
+                        }
+                        Err(e) => break Err(e),
+                    }
+                };
+                let _ = vfs.close(in_fd);
+                copy_res?;
+                let rem = (size as usize) % 512;
+                if rem != 0 {
+                    let pad = 512 - rem;
+                    scratch.hdr[..pad].fill(0);
+                    write_all_fd(vfs, out_fd, &scratch.hdr[..pad])?;
+                }
+            }
+            scratch.files += 1;
+        }
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn lore_oci_pack_tar() -> u32 {
+    let (Some(src_dir), Some(dst_tar)) = (
+        arg_str(2).filter(|s| !s.is_empty()),
+        arg_str(3).filter(|s| !s.is_empty()),
+    ) else {
+        putstr("lore: usage: lore oci pack-tar <src_dir> <dst.tar> [--symlink <link>=<target>]... [--whiteout <rel>]... [--opaque <rel_dir>]...\n");
+        return 1;
+    };
+    let mut vfs = Client::new();
+    match vfs.stat(src_dir.as_bytes()) {
+        Ok(st) if st.kind == 2 => {}
+        Ok(_) => {
+            putstr("lore oci pack-tar -> NotDir\n");
+            return 1;
+        }
+        Err(e) => {
+            putstr("lore oci pack-tar -> ");
+            putstr(vfs_err_name(e));
+            putstr("\n");
+            return 1;
+        }
+    }
+    let (out_fd, _) = match vfs.open(
+        dst_tar.as_bytes(),
+        VFS_OPEN_WRONLY | VFS_OPEN_CREAT | VFS_OPEN_TRUNC,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            putstr("lore oci pack-tar -> ");
+            putstr(vfs_err_name(e));
+            putstr("\n");
+            return 1;
+        }
+    };
+
+    let mut scratch = TarPackScratch {
+        hdr: [0u8; 512],
+        io: [0u8; 4096],
+        files: 0,
+        dirs: 0,
+        specials: 0,
+    };
+
+    let res: Result<(), u32> = (|| {
+        pack_tar_walk(&mut vfs, out_fd, src_dir.as_bytes(), &[], 0, &mut scratch)?;
+        let mut idx = 4usize;
+        while let Some(flag) = arg_str(idx) {
+            let Some(val) = arg_str(idx + 1) else {
+                return Err(VFS_ERR_INVALID_ARG);
+            };
+            idx += 2;
+            match flag {
+                "--symlink" => {
+                    let Some((lnk, tgt)) = val.split_once('=') else {
+                        return Err(VFS_ERR_INVALID_ARG);
+                    };
+                    if tgt.is_empty() || tgt.len() > 100 || tgt.as_bytes().contains(&0) {
+                        return Err(VFS_ERR_BADPATH);
+                    }
+                    let mut clean = [0u8; 100];
+                    let cn = clean_rel_tar_path(lnk.as_bytes(), &mut clean)?;
+                    if cn == 0 {
+                        return Err(VFS_ERR_BADPATH);
+                    }
+                    emit_ustar_header(
+                        &mut vfs,
+                        out_fd,
+                        &clean[..cn],
+                        0o777,
+                        0,
+                        b'2',
+                        tgt.as_bytes(),
+                        &mut scratch.hdr,
+                    )?;
+                    scratch.specials += 1;
+                }
+                "--whiteout" => {
+                    let mut clean = [0u8; 100];
+                    let cn = clean_rel_tar_path(val.as_bytes(), &mut clean)?;
+                    if cn == 0 {
+                        return Err(VFS_ERR_BADPATH);
+                    }
+                    let slash_pos = clean[..cn].iter().rposition(|&b| b == b'/');
+                    let base = match slash_pos {
+                        Some(sp) => &clean[sp + 1..cn],
+                        None => &clean[..cn],
+                    };
+                    let mut wh_path = [0u8; 100];
+                    let wn = if base.starts_with(b".wh.") {
+                        wh_path[..cn].copy_from_slice(&clean[..cn]);
+                        cn
+                    } else {
+                        if cn + 4 > wh_path.len() {
+                            return Err(VFS_ERR_NAMETOOLONG);
+                        }
+                        match slash_pos {
+                            Some(sp) => {
+                                wh_path[..sp + 1].copy_from_slice(&clean[..sp + 1]);
+                                wh_path[sp + 1..sp + 5].copy_from_slice(b".wh.");
+                                wh_path[sp + 5..cn + 4].copy_from_slice(base);
+                            }
+                            None => {
+                                wh_path[..4].copy_from_slice(b".wh.");
+                                wh_path[4..cn + 4].copy_from_slice(base);
+                            }
+                        }
+                        cn + 4
+                    };
+                    emit_ustar_header(
+                        &mut vfs,
+                        out_fd,
+                        &wh_path[..wn],
+                        0o600,
+                        0,
+                        b'0',
+                        &[],
+                        &mut scratch.hdr,
+                    )?;
+                    scratch.specials += 1;
+                }
+                "--opaque" => {
+                    let mut clean = [0u8; 100];
+                    let cn = clean_rel_tar_path(val.as_bytes(), &mut clean)?;
+                    const OPQ: &[u8] = b".wh..wh..opq";
+                    let mut opq_path = [0u8; 100];
+                    let on = if cn == 0 {
+                        opq_path[..OPQ.len()].copy_from_slice(OPQ);
+                        OPQ.len()
+                    } else {
+                        if cn + 1 + OPQ.len() > opq_path.len() {
+                            return Err(VFS_ERR_NAMETOOLONG);
+                        }
+                        opq_path[..cn].copy_from_slice(&clean[..cn]);
+                        opq_path[cn] = b'/';
+                        opq_path[cn + 1..cn + 1 + OPQ.len()].copy_from_slice(OPQ);
+                        cn + 1 + OPQ.len()
+                    };
+                    emit_ustar_header(
+                        &mut vfs,
+                        out_fd,
+                        &opq_path[..on],
+                        0o600,
+                        0,
+                        b'0',
+                        &[],
+                        &mut scratch.hdr,
+                    )?;
+                    scratch.specials += 1;
+                }
+                _ => return Err(VFS_ERR_INVALID_ARG),
+            }
+        }
+        scratch.hdr.fill(0);
+        write_all_fd(&mut vfs, out_fd, &scratch.hdr)?;
+        write_all_fd(&mut vfs, out_fd, &scratch.hdr)?;
+        Ok(())
+    })();
+    let _ = vfs.close(out_fd);
+    match res {
+        Ok(()) => {
+            putstr("lore oci pack-tar ");
+            putstr(dst_tar);
+            putstr(" -> ok (files=");
+            putdec(scratch.files);
+            putstr(", dirs=");
+            putdec(scratch.dirs);
+            putstr(", markers=");
+            putdec(scratch.specials);
+            putstr(")\n");
+            0
+        }
+        Err(e) => {
+            let _ = vfs.unlink(dst_tar.as_bytes());
+            putstr("lore oci pack-tar -> ");
+            putstr(vfs_err_name(e));
+            putstr("\n");
+            1
+        }
+    }
+}
+
+#[inline(never)]
+fn lore_oci() -> u32 {
+    let Some(sub) = arg_str(1) else {
+        putstr("lore: usage: lore oci <pack-tar|ingest|inspect|cat> ...\n");
+        return 1;
+    };
+    if is_help_flag(sub) {
+        putstr(LORE_HELP);
+        return 0;
+    }
+    match sub {
+        "pack-tar" => lore_oci_pack_tar(),
+        "ingest" => {
+            let Some(dst) = arg_str(2).filter(|s| !s.is_empty() && !s.starts_with('-')) else {
+                putstr("lore: usage: lore oci ingest <dst.ocim> <layer1.tar> [layer2.tar ...] [--raw] [--inject-etc] [--fallback-sh]\n");
+                return 1;
+            };
+            let mut layers: [&[u8]; 8] = [&[]; 8];
+            let mut n_layers = 0usize;
+            let mut flags = OCI_INGEST_LZ4 | OCI_INGEST_USRMERGE;
+            let mut idx = 3usize;
+            while let Some(tok) = arg_str(idx) {
+                idx += 1;
+                match tok {
+                    "--raw" => flags &= !OCI_INGEST_LZ4,
+                    "--inject-etc" => flags |= OCI_INGEST_INJECT_ETC,
+                    "--fallback-sh" => flags |= OCI_INGEST_SKIP_EXISTING,
+                    _ if tok.starts_with('-') => {
+                        putstr("lore oci ingest: unknown option ");
+                        putstr(tok);
+                        putstr("\n");
+                        return 1;
+                    }
+                    path => {
+                        if n_layers >= layers.len() {
+                            putstr("lore oci ingest: max 8 layers supported\n");
+                            return 1;
+                        }
+                        layers[n_layers] = path.as_bytes();
+                        n_layers += 1;
+                    }
+                }
+            }
+            if n_layers == 0 {
+                putstr("lore: usage: lore oci ingest <dst.ocim> <layer1.tar> [layer2.tar ...] [--raw] [--inject-etc] [--fallback-sh]\n");
+                return 1;
+            }
+            match Client::new().oci_ingest(dst.as_bytes(), &layers[..n_layers], flags) {
+                Ok(info) => {
+                    putstr("lore oci ingest ");
+                    putstr(dst);
+                    putstr(" -> ok (inodes=");
+                    putdec(info.inode_count as usize);
+                    putstr(", unique_clusters=");
+                    putdec(info.unique_clusters as usize);
+                    putstr(", dedup_clusters=");
+                    putdec(info.dedup_clusters as usize);
+                    putstr(", raw_bytes=");
+                    putdec(info.raw_data_bytes as usize);
+                    putstr(", manifest_bytes=");
+                    putdec(info.manifest_bytes as usize);
+                    putstr(")\n");
+                    0
+                }
+                Err(err) => {
+                    putstr("lore oci ingest ");
+                    putstr(dst);
+                    putstr(" -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        "inspect" => {
+            let Some(ocim) = arg_str(2).filter(|s| !s.is_empty() && !s.starts_with('-')) else {
+                putstr("lore: usage: lore oci inspect <src.ocim> [inner_path] [-l|--list]\n");
+                return 1;
+            };
+            let mut inner = "";
+            let mut list_only = false;
+            let mut idx = 3usize;
+            while let Some(tok) = arg_str(idx) {
+                idx += 1;
+                match tok {
+                    "-l" | "--list" => list_only = true,
+                    _ if tok.starts_with('-') => {
+                        putstr("lore: usage: lore oci inspect <src.ocim> [inner_path] [-l|--list]\n");
+                        return 1;
+                    }
+                    p if inner.is_empty() => inner = p,
+                    _ => {
+                        putstr("lore: usage: lore oci inspect <src.ocim> [inner_path] [-l|--list]\n");
+                        return 1;
+                    }
+                }
+            }
+            let mut buf = [0u8; 4096];
+            match Client::new().oci_inspect(ocim.as_bytes(), inner.as_bytes(), list_only, &mut buf)
+            {
+                Ok((n, _, _)) => {
+                    out_bytes(&buf[..n]);
+                    0
+                }
+                Err(err) => {
+                    putstr("lore oci inspect ");
+                    putstr(ocim);
+                    putstr(" -> ");
+                    putstr(vfs_err_name(err));
+                    putstr("\n");
+                    1
+                }
+            }
+        }
+        "cat" => {
+            let (Some(ocim), Some(inner), None) = (
+                arg_str(2).filter(|s| !s.is_empty()),
+                arg_str(3).filter(|s| !s.is_empty()),
+                arg_str(4),
+            ) else {
+                putstr("lore: usage: lore oci cat <src.ocim> <inner_path>\n");
+                return 1;
+            };
+            let mut vfs = Client::new();
+            let mut buf = [0u8; 4096];
+            let mut off = 0u32;
+            loop {
+                match vfs.oci_cat(ocim.as_bytes(), inner.as_bytes(), off, &mut buf) {
+                    Ok((0, _)) => return 0,
+                    Ok((n, total)) => {
+                        out_bytes(&buf[..n]);
+                        off = off.saturating_add(n as u32);
+                        if u64::from(off) >= total {
+                            return 0;
+                        }
+                    }
+                    Err(err) => {
+                        putstr("lore oci cat ");
+                        putstr(inner);
+                        putstr(" -> ");
+                        putstr(vfs_err_name(err));
+                        putstr("\n");
+                        return 1;
+                    }
+                }
+            }
+        }
+        _ => {
+            putstr("lore: usage: lore oci <pack-tar|ingest|inspect|cat> ...\n");
             1
         }
     }
@@ -3894,21 +4468,82 @@ pub fn df() -> u32 {
     out_pad_str("rw", 11);
     out_str("ephemeral per-app ramfs\n");
 
-    // 4. /mnt & /mnt/disk
+    // 4. /mnt, /mnt/disk & runtime dynamic mounts (/mnt/<name>)
     out_pad_str("/mnt", 11);
     out_pad_str("mntfs", 11);
     out_pad_str("ro(root)", 11);
     out_str("explicit external mount root\n");
 
+    let mut mount_buf = [0u8; 1024];
+    let mounts_res = vfs.list_mounts(&mut mount_buf);
+    let mounts_text = match mounts_res {
+        Ok((n, _)) => core::str::from_utf8(&mount_buf[..n]).ok(),
+        Err(_) => None,
+    };
+    let mut disk_mode: Option<&str> = None;
+    if let Some(txt) = mounts_text {
+        for line in txt.lines() {
+            let mut cols = line.split_whitespace();
+            if cols.next() == Some("/mnt/disk") {
+                let _ = cols.next();
+                disk_mode = cols.next();
+                break;
+            }
+        }
+    }
+
     out_pad_str("/mnt/disk", 11);
     out_pad_str("fat32", 11);
-    out_pad_str("rw", 11);
-    match disk_kib {
-        Some(kib) => {
+    match (disk_kib, disk_mode, mounts_text.is_some()) {
+        (None, _, _) => {
+            out_pad_str("rw", 11);
+            out_str("unavailable\n");
+        }
+        (Some(kib), Some(mode), _) => {
+            out_pad_str(mode, 11);
             out_u64(kib);
             out_str(" KiB\n");
         }
-        None => out_str("unavailable\n"),
+        (Some(kib), None, true) => {
+            out_pad_str("unmounted", 11);
+            out_u64(kib);
+            out_str(" KiB (detached)\n");
+        }
+        (Some(kib), None, false) => {
+            out_pad_str("rw", 11);
+            out_u64(kib);
+            out_str(" KiB\n");
+        }
+    }
+
+    if let Some(txt) = mounts_text {
+        for line in txt.lines() {
+            let mut cols = line.split_whitespace();
+            let (Some(mp), Some(fstype), Some(mode), Some(src)) =
+                (cols.next(), cols.next(), cols.next(), cols.next())
+            else {
+                continue;
+            };
+            if mp == "/mnt/disk" {
+                continue;
+            }
+            if mp.len() >= 10 {
+                out_str(mp);
+                out_str(" ");
+            } else {
+                out_pad_str(mp, 11);
+            }
+            out_pad_str(fstype, 11);
+            out_pad_str(mode, 11);
+            out_str("source=");
+            out_str(src);
+            if let Ok(st) = vfs.statfs(mp.as_bytes()) {
+                out_str(" (");
+                out_u64(st.files);
+                out_str(" files)");
+            }
+            out_str("\n");
+        }
     }
 
     // 5. /bin
