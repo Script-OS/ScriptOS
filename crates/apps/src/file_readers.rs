@@ -11,7 +11,7 @@ use sos_services::{
     app_vfs::Client,
     console::{putdec, putstr},
     syscall,
-    vfs_protocol::{ERR_CAP_DENIED, ERR_INVALID_ARG},
+    vfs_protocol::{ERR_CAP_DENIED, ERR_INVALID_ARG, VFS_OPEN_RDONLY},
 };
 
 pub(crate) const STDIN_LABEL: &str = "<stdin>";
@@ -113,44 +113,86 @@ Example: cat /mnt/disk/README.TXT\n",
             return 1;
         }
     };
-    let source = path.unwrap_or(STDIN_LABEL);
-    with_file("cat", source, |client, file| {
-        let captured = is_stdout_captured();
-        if path.is_none() {
-            // 流式透传 stdin（支持任意长度并发内核管道；下游断管立即停读退出）。
-            let chunk = &mut file[..4096];
-            let mut printed = 0usize;
-            let mut last_byte = b'\n';
-            loop {
-                let got = read(chunk);
-                if got == 0 {
+    const CAT_CHUNK: usize = 16 * 1024;
+    static mut CAT_BUF: [u8; CAT_CHUNK] = [0; CAT_CHUNK];
+    // SAFETY: 独立单线程进程，仅在入口借用一次局部 .bss 缓冲。
+    let chunk = unsafe { &mut *(&raw mut CAT_BUF) };
+    let captured = is_stdout_captured();
+
+    let Some(file_path) = path else {
+        let stdin_chunk = &mut chunk[..4096];
+        let mut printed = 0usize;
+        let mut last_byte = b'\n';
+        loop {
+            let got = read(stdin_chunk);
+            if got == 0 {
+                break;
+            }
+            if captured {
+                write(&stdin_chunk[..got]);
+                if sos_app::is_stdout_broken_pipe() {
                     break;
                 }
-                if captured {
-                    write(&chunk[..got]);
-                    if sos_app::is_stdout_broken_pipe() {
-                        break;
-                    }
-                } else if printed < 1024 {
-                    let take = got.min(1024 - printed);
-                    write(&chunk[..take]);
-                    last_byte = chunk[take - 1];
-                    printed += take;
-                }
+            } else if printed < 1024 {
+                let take = got.min(1024 - printed);
+                write(&stdin_chunk[..take]);
+                last_byte = stdin_chunk[take - 1];
+                printed += take;
             }
-            if !captured && printed > 0 && last_byte != b'\n' {
-                write(b"\n");
-            }
-            return Ok(());
         }
-        let total = read_source(client, path, file)?;
-        let preview = if captured { total } else { total.min(1024) };
-        write(&file[..preview]);
-        if !captured && preview > 0 && file[preview - 1] != b'\n' {
+        if !captured && printed > 0 && last_byte != b'\n' {
             write(b"\n");
         }
-        Ok(())
-    })
+        return 0;
+    };
+
+    let mut client = Client::new();
+    let (fd, _) = match client.open(file_path.as_bytes(), VFS_OPEN_RDONLY) {
+        Ok(v) => v,
+        Err(code) => {
+            print_vfs_cmd_err("cat", file_path, code, false);
+            return 1;
+        }
+    };
+    let mut printed = 0usize;
+    let mut last_byte = b'\n';
+    loop {
+        let got = match client.read_fd(fd, chunk) {
+            Ok((n, _)) => n,
+            Err(code) => {
+                let _ = client.close(fd);
+                print_vfs_cmd_err("cat", file_path, code, false);
+                return 1;
+            }
+        };
+        if got == 0 {
+            break;
+        }
+        if captured {
+            write(&chunk[..got]);
+            if sos_app::is_stdout_broken_pipe() {
+                break;
+            }
+        } else {
+            let take = got.min(1024 - printed);
+            if take > 0 {
+                write(&chunk[..take]);
+                last_byte = chunk[take - 1];
+                printed += take;
+            }
+            if printed >= 1024 {
+                break;
+            }
+        }
+        if got < CAT_CHUNK {
+            break;
+        }
+    }
+    let _ = client.close(fd);
+    if !captured && printed > 0 && last_byte != b'\n' {
+        write(b"\n");
+    }
+    0
 }
 
 pub fn head() -> u32 {

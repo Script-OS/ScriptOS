@@ -27,12 +27,17 @@ impl Client {
         }
     }
 
-    fn ensure_work_block(&mut self) -> Result<(), u32> {
+    fn ensure_ep(&mut self) -> Result<(), u32> {
         if !self.ep.is_bound() {
             self.ep
                 .resolve_via_reg(&mut self.reg_slot)
                 .map_err(err_code)?;
         }
+        Ok(())
+    }
+
+    fn ensure_work_block(&mut self) -> Result<(), u32> {
+        self.ensure_ep()?;
         if !self.work_ready {
             let mut alloc = Message::new();
             alloc.payload[0] = CMD_ALLOC;
@@ -87,6 +92,26 @@ impl Client {
         Ok(value(&reply))
     }
 
+    /// 按偏移原位写入（`offset == 0` 时不截断尾部既有内容）。
+    pub fn write_at(&mut self, path: &[u8], offset: u32, data: &[u8]) -> Result<usize, u32> {
+        if offset == WRITE_APPEND {
+            return Err(ERR_INVALID_ARG);
+        }
+        if offset == 0 {
+            let (fd, _) = self.open(path, VFS_OPEN_WRONLY | VFS_OPEN_CREAT)?;
+            let res = self.write_fd(fd, data).map(|(n, _)| n);
+            let _ = self.close(fd);
+            return res;
+        }
+        let reply = self.request(CMD_WRITE, path, data, offset, data.len() as u32)?;
+        Ok(value(&reply))
+    }
+
+    pub fn append(&mut self, path: &[u8], data: &[u8]) -> Result<usize, u32> {
+        let reply = self.request(CMD_WRITE, path, data, WRITE_APPEND, data.len() as u32)?;
+        Ok(value(&reply))
+    }
+
     pub fn mkdir(&mut self, path: &[u8]) -> Result<(), u32> {
         self.request(CMD_MKDIR, path, &[], 0, 0)?;
         Ok(())
@@ -94,6 +119,166 @@ impl Client {
 
     pub fn remove(&mut self, path: &[u8]) -> Result<(), u32> {
         self.request(CMD_RM, path, &[], 0, 0)?;
+        Ok(())
+    }
+
+    pub fn unlink(&mut self, path: &[u8]) -> Result<(), u32> {
+        self.request(CMD_UNLINK, path, &[], 0, 0)?;
+        Ok(())
+    }
+
+    pub fn rmdir(&mut self, path: &[u8]) -> Result<(), u32> {
+        self.request(CMD_RMDIR, path, &[], 0, 0)?;
+        Ok(())
+    }
+
+    pub fn truncate(&mut self, path: &[u8], size: u32) -> Result<(), u32> {
+        self.request(CMD_TRUNCATE, path, &[], size, 0)?;
+        Ok(())
+    }
+
+    pub fn statfs(&mut self, path: &[u8]) -> Result<VfsStatFsWire, u32> {
+        self.request(CMD_STATFS, path, &[], 0, 0)?;
+        let mut raw = [0u8; STATFS_WIRE_LEN];
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                (app_fs::WORK_VA + DATA_OFF) as *const u8,
+                raw.as_mut_ptr(),
+                STATFS_WIRE_LEN,
+            );
+        }
+        VfsStatFsWire::decode(&raw).ok_or(ERR_STORE)
+    }
+
+    pub fn rename(&mut self, src: &[u8], dst: &[u8]) -> Result<(), u32> {
+        app_fs::check_path(src)?;
+        app_fs::check_path(dst)?;
+        if src.len() > app_fs::PATH_MAX || dst.len() > app_fs::PATH_MAX {
+            return Err(ERR_NAMETOOLONG);
+        }
+        self.ensure_work_block()?;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                src.as_ptr(),
+                (app_fs::WORK_VA + PATH_OFF) as *mut u8,
+                src.len(),
+            );
+            core::ptr::copy_nonoverlapping(
+                dst.as_ptr(),
+                (app_fs::WORK_VA + PATH2_OFF) as *mut u8,
+                dst.len(),
+            );
+        }
+        let mut msg = Message::new();
+        msg.payload[0] = CMD_RENAME;
+        msg.payload[16..20].copy_from_slice(&(src.len() as u32).to_le_bytes());
+        msg.payload[24..28].copy_from_slice(&(dst.len() as u32).to_le_bytes());
+        let reply = self.send_msg(CMD_RENAME, &msg)?;
+        let _ = reply;
+        Ok(())
+    }
+
+    /// 打开有状态文件描述符，返回 `(fd, initial_size)`。
+    pub fn open(&mut self, path: &[u8], flags: u32) -> Result<(u32, u64), u32> {
+        let reply = self.request(CMD_OPEN, path, &[], flags, 0)?;
+        Ok((value(&reply) as u32, value64(&reply, 16)))
+    }
+
+    pub fn close(&mut self, fd: u32) -> Result<(), u32> {
+        self.ensure_ep()?;
+        let mut msg = Message::new();
+        msg.payload[0] = CMD_CLOSE;
+        msg.payload[12..16].copy_from_slice(&fd.to_le_bytes());
+        self.send_msg(CMD_CLOSE, &msg)?;
+        Ok(())
+    }
+
+    /// 从有状态 `fd` 当前游标读取最多 `out.len().min(CAPACITY)` 字节，返回 `(bytes_read, new_offset)`。
+    pub fn read_fd(&mut self, fd: u32, out: &mut [u8]) -> Result<(usize, u64), u32> {
+        if out.is_empty() {
+            return self.seek_fd(fd, 0, VFS_SEEK_CUR).map(|off| (0, off));
+        }
+        self.ensure_work_block()?;
+        let want = out.len().min(app_fs::CAPACITY) as u32;
+        let mut msg = Message::new();
+        msg.payload[0] = CMD_FD_READ;
+        msg.payload[12..16].copy_from_slice(&fd.to_le_bytes());
+        msg.payload[24..28].copy_from_slice(&want.to_le_bytes());
+        let reply = self.send_msg(CMD_FD_READ, &msg)?;
+        let n = copy_work_data(&reply, out)?;
+        Ok((n, value64(&reply, 16)))
+    }
+
+    /// 向有状态 `fd` 当前游标写入单帧（`<= CAPACITY`），返回 `(bytes_written, new_offset)`。
+    pub fn write_fd(&mut self, fd: u32, data: &[u8]) -> Result<(usize, u64), u32> {
+        if data.len() > app_fs::CAPACITY {
+            return Err(ERR_NOSPC);
+        }
+        self.ensure_work_block()?;
+        if !data.is_empty() {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    (app_fs::WORK_VA + DATA_OFF) as *mut u8,
+                    data.len(),
+                );
+            }
+        }
+        let mut msg = Message::new();
+        msg.payload[0] = CMD_FD_WRITE;
+        msg.payload[12..16].copy_from_slice(&fd.to_le_bytes());
+        msg.payload[24..28].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        let reply = self.send_msg(CMD_FD_WRITE, &msg)?;
+        Ok((value(&reply), value64(&reply, 16)))
+    }
+
+    /// 自动按 `CAPACITY` 分帧向 `fd` 完整写入任意长度切片，返回最终游标偏移。
+    pub fn write_all_fd(&mut self, fd: u32, data: &[u8]) -> Result<u64, u32> {
+        if data.is_empty() {
+            return self.write_fd(fd, &[]).map(|(_, off)| off);
+        }
+        let mut last_off = 0u64;
+        for chunk in data.chunks(app_fs::CAPACITY) {
+            let (written, off) = self.write_fd(fd, chunk)?;
+            if written != chunk.len() {
+                return Err(ERR_NOSPC);
+            }
+            last_off = off;
+        }
+        Ok(last_off)
+    }
+
+    pub fn seek_fd(&mut self, fd: u32, delta: i64, whence: u32) -> Result<u64, u32> {
+        self.ensure_ep()?;
+        let mut msg = Message::new();
+        msg.payload[0] = CMD_FD_SEEK;
+        msg.payload[12..16].copy_from_slice(&fd.to_le_bytes());
+        msg.payload[16..24].copy_from_slice(&delta.to_le_bytes());
+        msg.payload[24..28].copy_from_slice(&whence.to_le_bytes());
+        let reply = self.send_msg(CMD_FD_SEEK, &msg)?;
+        Ok(value64(&reply, 8))
+    }
+
+    pub fn stat_fd(&mut self, fd: u32) -> Result<Stat, u32> {
+        self.ensure_ep()?;
+        let mut msg = Message::new();
+        msg.payload[0] = CMD_FD_STAT;
+        msg.payload[12..16].copy_from_slice(&fd.to_le_bytes());
+        let reply = self.send_msg(CMD_FD_STAT, &msg)?;
+        Ok(Stat {
+            kind: value64(&reply, 8),
+            size: value64(&reply, 16),
+            mtime: stat_mtime(&reply.payload),
+        })
+    }
+
+    pub fn truncate_fd(&mut self, fd: u32, size: u64) -> Result<(), u32> {
+        self.ensure_ep()?;
+        let mut msg = Message::new();
+        msg.payload[0] = CMD_FD_TRUNCATE;
+        msg.payload[12..16].copy_from_slice(&fd.to_le_bytes());
+        msg.payload[16..24].copy_from_slice(&size.to_le_bytes());
+        self.send_msg(CMD_FD_TRUNCATE, &msg)?;
         Ok(())
     }
 
@@ -542,9 +727,13 @@ impl Client {
         msg.payload[16..20].copy_from_slice(&(path.len() as u32).to_le_bytes());
         msg.payload[24..28].copy_from_slice(&len.to_le_bytes());
         msg.payload[28..32].copy_from_slice(&offset.to_le_bytes());
+        self.send_msg(op, &msg)
+    }
+
+    fn send_msg(&mut self, op: u8, msg: &Message) -> Result<Message, u32> {
         let target_pid = self
             .ep
-            .send_with_rebind(&mut self.reg_slot, &msg)
+            .send_with_rebind(&mut self.reg_slot, msg)
             .map_err(err_code)?;
         let reply = receive(target_pid, op)?;
         match status(&reply) {

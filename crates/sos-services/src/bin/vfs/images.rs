@@ -1,11 +1,18 @@
-//! 系统命令、活动包与当前运行包专属只读视图（`/bin`、`/pkg`、`/app`、`/deps`）。
-//! - `/bin`（`ImageFs::System`）：封存系统 PIE + `ActionView` 动态投影动作（包目标或类型化 RPC 描述符）
-//! - `/pkg`（`ImageFs::Packages`）：按多版本 Realm 与包源暴露分层虚拟目录
-//! - `/app`（`AppFs`）：当前运行包自身的只读清单（`manifest`）与载荷（`payload`）；非包主体下为空只读目录
-//! - `/deps`（`DepsFs`）：当前运行包声明的**直接依赖**只读投影（`/deps/<alias>/{manifest[,payload]}`），严禁暴露传递依赖
+//! Read-only system command, active package, and per-package views (`/bin`, `/pkg`, `/app`, `/deps`).
+//!
+//! - `/bin` (`ImageFs::System`): Sealed system PIEs + dynamic `ActionView` projections
+//!   (`#!action rpc <iface>.<op>` or package targets).
+//! - `/pkg` (`ImageFs::Packages`): Multi-version Realm (`@<realm>`) and package-source tree.
+//! - `/app` (`AppFs`): Running package's own `manifest` + `payload` (empty for non-package callers).
+//! - `/deps` (`DepsFs`): Running package's declared **direct** dependencies only.
 
 use alloc::{rc::Rc, string::String, vec::Vec};
-use fs::vfs::{FileOps, FileSystem, FsFlags, Inode, InodeRef, NodeKind, VfsError};
+use core::any::Any;
+
+use fs::vfs::{
+    validate_component, DirEntry, FileSystem, FsFlags, Inode, InodeRef, NodeKind, NodeMeta, StatFs,
+    VfsError,
+};
 use shared::{Error, Message};
 use sos_services::{
     action_view::{
@@ -15,47 +22,35 @@ use sos_services::{
     },
     asm_protocol::{CMD_ACTIVE_PACKAGES, REALM_DEFAULT},
     bin_protocol::BIN_APPS,
-    reg_protocol::{CMD_ACTION_QUERY, CMD_QUERY_PKG_DEPS},
     package_image::{
         boot_catalog, parse_mount_realm, ActiveSelection, Carrier, Package, OFFICIAL_SOURCE,
     },
     pm_protocol::IP_PID,
+    reg_protocol::{CMD_ACTION_QUERY, CMD_QUERY_PKG_DEPS},
     syscall,
     system_image::boot_image,
 };
 
+use super::ipc::{payload_u64, wait_service_reply};
+
 #[derive(Clone, Copy)]
-pub(super) enum ImageFs {
+pub enum ImageFs {
     System,
     Packages,
 }
 
-/// `ADR-T2`：当前运行包自身只读根视图 `/app`。
+/// `ADR-T2`: Running package's read-only self view `/app`.
 #[derive(Clone, Copy)]
-pub(super) struct AppFs {
+pub struct AppFs {
     pub slot_plus_1: u8,
     pub realm: u8,
 }
 
-impl AppFs {
-    pub const EMPTY: Self = Self {
-        slot_plus_1: 0,
-        realm: 0,
-    };
-}
-
-/// `ADR-T2`：当前运行包声明的直接依赖只读投影 `/deps`。
+/// `ADR-T2`: Running package's read-only direct-dependency view `/deps`.
 #[derive(Clone, Copy)]
-pub(super) struct DepsFs {
+pub struct DepsFs {
     pub slot_plus_1: u8,
     pub realm: u8,
-}
-
-impl DepsFs {
-    pub const EMPTY: Self = Self {
-        slot_plus_1: 0,
-        realm: 0,
-    };
 }
 
 fn active_selection() -> Result<ActiveSelection, VfsError> {
@@ -64,8 +59,8 @@ fn active_selection() -> Result<ActiveSelection, VfsError> {
     if syscall::ipc_send(IP_PID, &req) != Error::Success {
         return Err(VfsError::Backend);
     }
-    let reply = super::wait_service_reply(IP_PID, CMD_ACTIVE_PACKAGES);
-    Ok(ActiveSelection::from_u64(super::payload_u64(&reply, 8)))
+    let rep = wait_service_reply(IP_PID, CMD_ACTIVE_PACKAGES);
+    Ok(ActiveSelection::from_u64(payload_u64(&rep, 8)))
 }
 
 fn query_actions_list() -> Vec<ActionEntry> {
@@ -75,8 +70,8 @@ fn query_actions_list() -> Vec<ActionEntry> {
     if syscall::ipc_send(IP_PID, &req) != Error::Success {
         return out;
     }
-    let reply = super::wait_service_reply(IP_PID, CMD_ACTION_QUERY);
-    let Ok((total, first)) = decode_action_query_reply(&reply.payload, CMD_ACTION_QUERY) else {
+    let rep = wait_service_reply(IP_PID, CMD_ACTION_QUERY);
+    let Ok((total, first)) = decode_action_query_reply(&rep.payload, CMD_ACTION_QUERY) else {
         return out;
     };
     if let Some(entry) = first {
@@ -89,8 +84,8 @@ fn query_actions_list() -> Vec<ActionEntry> {
         if syscall::ipc_send(IP_PID, &r_idx) != Error::Success {
             break;
         }
-        let rep = super::wait_service_reply(IP_PID, CMD_ACTION_QUERY);
-        if let Ok((_, Some(entry))) = decode_action_query_reply(&rep.payload, CMD_ACTION_QUERY) {
+        let r = wait_service_reply(IP_PID, CMD_ACTION_QUERY);
+        if let Ok((_, Some(entry))) = decode_action_query_reply(&r.payload, CMD_ACTION_QUERY) {
             out.push(entry);
         }
     }
@@ -105,8 +100,8 @@ fn query_action_by_name(name: &str) -> Option<ActionEntry> {
     if syscall::ipc_send(IP_PID, &req) != Error::Success {
         return None;
     }
-    let reply = super::wait_service_reply(IP_PID, CMD_ACTION_QUERY);
-    match decode_action_query_reply(&reply.payload, CMD_ACTION_QUERY) {
+    let rep = wait_service_reply(IP_PID, CMD_ACTION_QUERY);
+    match decode_action_query_reply(&rep.payload, CMD_ACTION_QUERY) {
         Ok((_, entry)) => entry,
         Err(_) => None,
     }
@@ -121,8 +116,8 @@ fn query_direct_deps(slot_plus_1: u8, realm: u8) -> Result<Vec<ResolvedDep>, Vfs
     if syscall::ipc_send(IP_PID, &req) != Error::Success {
         return Err(VfsError::Backend);
     }
-    let reply = super::wait_service_reply(IP_PID, CMD_QUERY_PKG_DEPS);
-    match decode_pkg_deps_reply(&reply.payload, CMD_QUERY_PKG_DEPS) {
+    let rep = wait_service_reply(IP_PID, CMD_QUERY_PKG_DEPS);
+    match decode_pkg_deps_reply(&rep.payload, CMD_QUERY_PKG_DEPS) {
         Ok((count, deps)) => Ok(deps[..count].to_vec()),
         Err(Error::NotFound) => Ok(Vec::new()),
         Err(_) => Err(VfsError::Backend),
@@ -166,42 +161,109 @@ fn hash_ino(base: u64, bytes: &[u8]) -> u64 {
     base ^ (h & 0xFFFF)
 }
 
-fn push_unique_dir(out: &mut Vec<(String, NodeKind)>, name: String) {
-    if !out.iter().any(|(existing, _)| existing == &name) {
-        out.push((name, NodeKind::Dir));
+fn push_unique_dir(out: &mut Vec<DirEntry>, base_ino: u64, name: String) {
+    if !out.iter().any(|existing| existing.name == name) {
+        let ino = hash_ino(base_ino, name.as_bytes());
+        out.push(DirEntry::new(ino, name, NodeKind::Dir));
     }
 }
 
 impl FileSystem for ImageFs {
-    fn name(&self) -> &'static str {
+    fn fs_type(&self) -> &'static str {
         match self {
-            Self::System => "binfs",
+            Self::System => "sysimg",
             Self::Packages => "pkgfs",
         }
     }
+
     fn flags(&self) -> FsFlags {
-        FsFlags::RDONLY
+        FsFlags::RDONLY.union(FsFlags::SYNTHETIC)
     }
+
     fn root_inode(&self) -> InodeRef {
         Rc::new(*self)
     }
+
+    fn statfs(&self) -> Result<StatFs, VfsError> {
+        match self {
+            Self::System => {
+                let bytes = boot_image().map(|img| img.total_bytes() as u64).unwrap_or(0);
+                let actions = query_actions_list().len() as u64;
+                Ok(StatFs {
+                    fs_type: "sysimg",
+                    bsize: 1024,
+                    blocks: bytes / 1024,
+                    bfree: 0,
+                    bavail: 0,
+                    files: BIN_APPS.len() as u64 + actions,
+                    ffree: actions,
+                    flags: self.flags(),
+                    namelen: 63,
+                })
+            }
+            Self::Packages => {
+                let catalog = boot_catalog().ok_or(VfsError::Backend)?;
+                let ws_id = syscall::my_ws_id();
+                let active = active_selection()?;
+                let mut count = 0u64;
+                let mut bytes = 0u64;
+                for (slot, _) in active.iter() {
+                    if let Some(pkg) = catalog.get(slot) {
+                        if pkg.visible_to(ws_id) {
+                            count += 1;
+                            bytes += pkg.image.len() as u64;
+                        }
+                    }
+                }
+                Ok(StatFs {
+                    fs_type: "pkgfs",
+                    bsize: 1024,
+                    blocks: bytes / 1024,
+                    bfree: 0,
+                    bavail: 0,
+                    files: count,
+                    ffree: 0,
+                    flags: self.flags(),
+                    namelen: 63,
+                })
+            }
+        }
+    }
 }
 
-impl FileOps for ImageFs {
-    fn readdir_at(&self, offset: u64) -> Result<Vec<(String, NodeKind)>, VfsError> {
+impl Inode for ImageFs {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn metadata(&self) -> Result<NodeMeta, VfsError> {
+        Ok(NodeMeta {
+            kind: NodeKind::Dir,
+            size: 0,
+            mtime: 0,
+            ino: 1,
+        })
+    }
+
+    fn readdir(&self, offset: usize) -> Result<Vec<DirEntry>, VfsError> {
         if let Self::System = self {
             boot_image().ok_or(VfsError::Backend)?;
-            let mut out: Vec<(String, NodeKind)> = BIN_APPS
+            let mut out: Vec<DirEntry> = BIN_APPS
                 .iter()
-                .map(|app| (String::from(app.name), NodeKind::File))
+                .enumerate()
+                .map(|(slot, app)| DirEntry::new(slot as u64 + 2, app.name, NodeKind::File))
                 .collect();
             for entry in query_actions_list() {
                 let act_name = entry.name.as_str();
-                if !act_name.is_empty() && !out.iter().any(|(n, _)| n == act_name) {
-                    out.push((String::from(act_name), NodeKind::File));
+                if !act_name.is_empty() && !out.iter().any(|e| e.name == act_name) {
+                    out.push(DirEntry::new(
+                        hash_ino(0x2_0000, act_name.as_bytes()),
+                        act_name,
+                        NodeKind::File,
+                    ));
                 }
             }
-            return Ok(out.into_iter().skip(offset as usize).collect());
+            return Ok(out.into_iter().skip(offset).collect());
         }
         let catalog = boot_catalog().ok_or(VfsError::Backend)?;
         let ws_id = syscall::my_ws_id();
@@ -214,33 +276,20 @@ impl FileOps for ImageFs {
             }
             if realm == REALM_DEFAULT {
                 if pkg.is_official() {
-                    out.push((String::from(pkg.name), NodeKind::File));
+                    let ino = (u64::from(realm) << 8) | (slot as u64 + 2);
+                    out.push(DirEntry::new(ino, pkg.name, NodeKind::File));
                 } else {
-                    push_unique_dir(&mut out, String::from(pkg.source));
+                    push_unique_dir(&mut out, 0x100, String::from(pkg.source));
                 }
             } else {
-                push_unique_dir(&mut out, alloc::format!("@{realm}"));
+                push_unique_dir(&mut out, 0x200, alloc::format!("@{realm}"));
             }
         }
-        Ok(out.into_iter().skip(offset as usize).collect())
-    }
-}
-
-impl Inode for ImageFs {
-    fn ino(&self) -> u64 {
-        1
-    }
-    fn type_(&self) -> NodeKind {
-        NodeKind::Dir
-    }
-    fn size(&self) -> u64 {
-        0
-    }
-    fn mtime(&self) -> u64 {
-        0
+        Ok(out.into_iter().skip(offset).collect())
     }
 
     fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
+        validate_component(name)?;
         match self {
             Self::System => {
                 let sys = boot_image().ok_or(VfsError::Backend)?;
@@ -324,19 +373,34 @@ impl Inode for ImageFs {
 }
 
 impl FileSystem for AppFs {
-    fn name(&self) -> &'static str {
+    fn fs_type(&self) -> &'static str {
         "appfs"
     }
+
     fn flags(&self) -> FsFlags {
-        FsFlags::RDONLY
+        FsFlags::RDONLY.union(FsFlags::SYNTHETIC)
     }
+
     fn root_inode(&self) -> InodeRef {
         Rc::new(*self)
     }
 }
 
-impl FileOps for AppFs {
-    fn readdir_at(&self, offset: u64) -> Result<Vec<(String, NodeKind)>, VfsError> {
+impl Inode for AppFs {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn metadata(&self) -> Result<NodeMeta, VfsError> {
+        Ok(NodeMeta {
+            kind: NodeKind::Dir,
+            size: 0,
+            mtime: 0,
+            ino: 0x3_0000 | (u64::from(self.realm) << 8) | u64::from(self.slot_plus_1),
+        })
+    }
+
+    fn readdir(&self, offset: usize) -> Result<Vec<DirEntry>, VfsError> {
         if self.slot_plus_1 == 0 || self.realm == 0 {
             return Ok(Vec::new());
         }
@@ -345,29 +409,16 @@ impl FileOps for AppFs {
         if catalog.get(slot).is_none() {
             return Ok(Vec::new());
         }
+        let base_ino = self.ino();
         let entries = [
-            (String::from("manifest"), NodeKind::File),
-            (String::from("payload"), NodeKind::File),
+            DirEntry::new(base_ino ^ 0x0100, "manifest", NodeKind::File),
+            DirEntry::new(base_ino ^ 0x0200, "payload", NodeKind::File),
         ];
-        Ok(entries.into_iter().skip(offset as usize).collect())
-    }
-}
-
-impl Inode for AppFs {
-    fn ino(&self) -> u64 {
-        0x3_0000 | (u64::from(self.realm) << 8) | u64::from(self.slot_plus_1)
-    }
-    fn type_(&self) -> NodeKind {
-        NodeKind::Dir
-    }
-    fn size(&self) -> u64 {
-        0
-    }
-    fn mtime(&self) -> u64 {
-        0
+        Ok(entries.into_iter().skip(offset).collect())
     }
 
     fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
+        validate_component(name)?;
         if self.slot_plus_1 == 0 || self.realm == 0 {
             return Err(VfsError::NotFound);
         }
@@ -391,47 +442,52 @@ impl Inode for AppFs {
 }
 
 impl FileSystem for DepsFs {
-    fn name(&self) -> &'static str {
+    fn fs_type(&self) -> &'static str {
         "depsfs"
     }
+
     fn flags(&self) -> FsFlags {
-        FsFlags::RDONLY
+        FsFlags::RDONLY.union(FsFlags::SYNTHETIC)
     }
+
     fn root_inode(&self) -> InodeRef {
         Rc::new(*self)
     }
 }
 
-impl FileOps for DepsFs {
-    fn readdir_at(&self, offset: u64) -> Result<Vec<(String, NodeKind)>, VfsError> {
+impl Inode for DepsFs {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn metadata(&self) -> Result<NodeMeta, VfsError> {
+        Ok(NodeMeta {
+            kind: NodeKind::Dir,
+            size: 0,
+            mtime: 0,
+            ino: 0x4_0000 | (u64::from(self.realm) << 8) | u64::from(self.slot_plus_1),
+        })
+    }
+
+    fn readdir(&self, offset: usize) -> Result<Vec<DirEntry>, VfsError> {
         let deps = query_direct_deps(self.slot_plus_1, self.realm)?;
         let mut out = Vec::with_capacity(deps.len());
         for d in deps {
             if let Ok(alias) = core::str::from_utf8(d.alias.as_trimmed()) {
                 if !alias.is_empty() {
-                    out.push((String::from(alias), NodeKind::Dir));
+                    out.push(DirEntry::new(
+                        hash_ino(0x4_8000, alias.as_bytes()),
+                        alias,
+                        NodeKind::Dir,
+                    ));
                 }
             }
         }
-        Ok(out.into_iter().skip(offset as usize).collect())
-    }
-}
-
-impl Inode for DepsFs {
-    fn ino(&self) -> u64 {
-        0x4_0000 | (u64::from(self.realm) << 8) | u64::from(self.slot_plus_1)
-    }
-    fn type_(&self) -> NodeKind {
-        NodeKind::Dir
-    }
-    fn size(&self) -> u64 {
-        0
-    }
-    fn mtime(&self) -> u64 {
-        0
+        Ok(out.into_iter().skip(offset).collect())
     }
 
     fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
+        validate_component(name)?;
         let deps = query_direct_deps(self.slot_plus_1, self.realm)?;
         let found = deps
             .into_iter()
@@ -445,32 +501,32 @@ struct DepAliasDir {
     dep: ResolvedDep,
 }
 
-impl FileOps for DepAliasDir {
-    fn readdir_at(&self, offset: u64) -> Result<Vec<(String, NodeKind)>, VfsError> {
-        let mut out = Vec::with_capacity(2);
-        out.push((String::from("manifest"), NodeKind::File));
-        if self.dep.provider_realm > 0 {
-            out.push((String::from("payload"), NodeKind::File));
-        }
-        Ok(out.into_iter().skip(offset as usize).collect())
-    }
-}
-
 impl Inode for DepAliasDir {
-    fn ino(&self) -> u64 {
-        hash_ino(0x4_8000, self.dep.alias.as_trimmed())
+    fn as_any(&self) -> &dyn Any {
+        self
     }
-    fn type_(&self) -> NodeKind {
-        NodeKind::Dir
+
+    fn metadata(&self) -> Result<NodeMeta, VfsError> {
+        Ok(NodeMeta {
+            kind: NodeKind::Dir,
+            size: 0,
+            mtime: 0,
+            ino: hash_ino(0x4_8000, self.dep.alias.as_trimmed()),
+        })
     }
-    fn size(&self) -> u64 {
-        0
-    }
-    fn mtime(&self) -> u64 {
-        0
+
+    fn readdir(&self, offset: usize) -> Result<Vec<DirEntry>, VfsError> {
+        let base_ino = self.ino();
+        let mut out = Vec::with_capacity(2);
+        out.push(DirEntry::new(base_ino ^ 1, "manifest", NodeKind::File));
+        if self.dep.provider_realm > 0 {
+            out.push(DirEntry::new(base_ino ^ 3, "payload", NodeKind::File));
+        }
+        Ok(out.into_iter().skip(offset).collect())
     }
 
     fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
+        validate_component(name)?;
         if self.dep.provider_realm == 0 {
             if name == "manifest" {
                 let alias_s = core::str::from_utf8(self.dep.alias.as_trimmed()).unwrap_or("?");
@@ -511,8 +567,32 @@ struct PkgDir {
     source: Option<&'static str>,
 }
 
-impl FileOps for PkgDir {
-    fn readdir_at(&self, offset: u64) -> Result<Vec<(String, NodeKind)>, VfsError> {
+impl Inode for PkgDir {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn metadata(&self) -> Result<NodeMeta, VfsError> {
+        let base = 0x100u64 + u64::from(self.realm) * 64;
+        let ino = match self.source {
+            None => base,
+            Some(src) => {
+                let mut h = 1u64;
+                for &b in src.as_bytes() {
+                    h = h.wrapping_mul(31).wrapping_add(u64::from(b));
+                }
+                base + 1 + (h % 60)
+            }
+        };
+        Ok(NodeMeta {
+            kind: NodeKind::Dir,
+            size: 0,
+            mtime: 0,
+            ino,
+        })
+    }
+
+    fn readdir(&self, offset: usize) -> Result<Vec<DirEntry>, VfsError> {
         let catalog = boot_catalog().ok_or(VfsError::Backend)?;
         let ws_id = syscall::my_ws_id();
         let active = active_selection()?;
@@ -528,47 +608,25 @@ impl FileOps for PkgDir {
             match self.source {
                 None => {
                     if pkg.is_official() {
-                        out.push((String::from(pkg.name), NodeKind::File));
+                        let ino = (u64::from(r) << 8) | (slot as u64 + 2);
+                        out.push(DirEntry::new(ino, pkg.name, NodeKind::File));
                     } else {
-                        push_unique_dir(&mut out, String::from(pkg.source));
+                        push_unique_dir(&mut out, 0x300, String::from(pkg.source));
                     }
                 }
                 Some(src) => {
                     if pkg.source == src {
-                        out.push((String::from(pkg.name), NodeKind::File));
+                        let ino = (u64::from(r) << 8) | (slot as u64 + 2);
+                        out.push(DirEntry::new(ino, pkg.name, NodeKind::File));
                     }
                 }
             }
         }
-        Ok(out.into_iter().skip(offset as usize).collect())
-    }
-}
-
-impl Inode for PkgDir {
-    fn ino(&self) -> u64 {
-        let base = 0x100u64 + u64::from(self.realm) * 64;
-        match self.source {
-            None => base,
-            Some(src) => {
-                let mut h = 1u64;
-                for &b in src.as_bytes() {
-                    h = h.wrapping_mul(31).wrapping_add(u64::from(b));
-                }
-                base + 1 + (h % 60)
-            }
-        }
-    }
-    fn type_(&self) -> NodeKind {
-        NodeKind::Dir
-    }
-    fn size(&self) -> u64 {
-        0
-    }
-    fn mtime(&self) -> u64 {
-        0
+        Ok(out.into_iter().skip(offset).collect())
     }
 
     fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
+        validate_component(name)?;
         let catalog = boot_catalog().ok_or(VfsError::Backend)?;
         let ws_id = syscall::my_ws_id();
         let active = active_selection()?;
@@ -635,27 +693,28 @@ struct ImageFile {
     image: &'static [u8],
 }
 
-impl FileOps for ImageFile {
+impl Inode for ImageFile {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn metadata(&self) -> Result<NodeMeta, VfsError> {
+        Ok(NodeMeta {
+            kind: NodeKind::File,
+            size: self.image.len() as u64,
+            mtime: 0,
+            ino: (u64::from(self.realm) << 8) | (self.slot as u64 + 2),
+        })
+    }
+
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, VfsError> {
-        let rest = self.image.get(offset as usize..).unwrap_or_default();
+        let Ok(start) = usize::try_from(offset) else {
+            return Ok(0);
+        };
+        let rest = self.image.get(start..).unwrap_or_default();
         let n = buf.len().min(rest.len());
         buf[..n].copy_from_slice(&rest[..n]);
         Ok(n)
-    }
-}
-
-impl Inode for ImageFile {
-    fn ino(&self) -> u64 {
-        (u64::from(self.realm) << 8) | (self.slot as u64 + 2)
-    }
-    fn type_(&self) -> NodeKind {
-        NodeKind::File
-    }
-    fn size(&self) -> u64 {
-        self.image.len() as u64
-    }
-    fn mtime(&self) -> u64 {
-        0
     }
 }
 
@@ -664,26 +723,27 @@ struct BytesFile {
     bytes: Vec<u8>,
 }
 
-impl FileOps for BytesFile {
+impl Inode for BytesFile {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn metadata(&self) -> Result<NodeMeta, VfsError> {
+        Ok(NodeMeta {
+            kind: NodeKind::File,
+            size: self.bytes.len() as u64,
+            mtime: 0,
+            ino: self.ino,
+        })
+    }
+
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, VfsError> {
-        let rest = self.bytes.get(offset as usize..).unwrap_or_default();
+        let Ok(start) = usize::try_from(offset) else {
+            return Ok(0);
+        };
+        let rest = self.bytes.get(start..).unwrap_or_default();
         let n = buf.len().min(rest.len());
         buf[..n].copy_from_slice(&rest[..n]);
         Ok(n)
-    }
-}
-
-impl Inode for BytesFile {
-    fn ino(&self) -> u64 {
-        self.ino
-    }
-    fn type_(&self) -> NodeKind {
-        NodeKind::File
-    }
-    fn size(&self) -> u64 {
-        self.bytes.len() as u64
-    }
-    fn mtime(&self) -> u64 {
-        0
     }
 }

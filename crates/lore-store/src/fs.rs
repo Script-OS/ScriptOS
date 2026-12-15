@@ -40,8 +40,10 @@ use crate::store::{Error, Repo};
 
 /// 树序列化魔数（"LFST"），用于已发布根的格式校验。
 pub const TREE_MAGIC: u32 = 0x5453_464C;
-/// 树序列化默认上限（字节）——结构化 NoSpace 边界（树无界 = 静默 OOM 禁止）。
-pub const MAX_TREE_BYTES: usize = 64 * 1024;
+/// 树序列化默认上限（256 KiB）——结构化 NoSpace 边界（树无界 = 静默 OOM 禁止）。
+pub const MAX_TREE_BYTES: usize = 256 * 1024;
+/// 单文件默认字节上限（4 MiB；受限 IPC 宿主可通过 `WorkspaceOverlay::with_file_cap` 按共享窗口收紧）。
+pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 /// 路径总长上限（字节）。
 pub const PATH_MAX: usize = 128;
 /// 树条目 reserved=0：CLOCK-1 及更早（无 mtime 字段）。
@@ -134,7 +136,9 @@ pub enum FsError {
     IsADirectory { path: String },
     /// mkdir 目标已存在（文件或目录均拒绝——不静默覆盖）。
     AlreadyExists { path: String },
-    /// 容量边界（树序列化超上限）。
+    /// rmdir / rename 目标目录非空。
+    NotEmpty { path: String },
+    /// 容量边界（树序列化或单文件超上限）。
     NoSpace,
     /// 路径非法（非绝对 / 空分量 / `.`/`..` / 尾斜杠 / 超长）。
     BadPath { path: String },
@@ -148,7 +152,8 @@ impl core::fmt::Display for FsError {
             FsError::NotADirectory { path } => write!(f, "ENOTDIR: {path}"),
             FsError::IsADirectory { path } => write!(f, "EISDIR: {path}"),
             FsError::AlreadyExists { path } => write!(f, "EEXIST: {path}"),
-            FsError::NoSpace => write!(f, "ENOSPC: tree serialization over cap"),
+            FsError::NotEmpty { path } => write!(f, "ENOTEMPTY: {path}"),
+            FsError::NoSpace => write!(f, "ENOSPC: capacity limit exceeded"),
             FsError::BadPath { path } => write!(f, "EINVAL path: {path}"),
         }
     }

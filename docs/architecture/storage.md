@@ -61,12 +61,19 @@ flowchart BT
 
 通过 `/pkg` 启动的应用共用本 Workspace 的 `/data`，并看到按包身份划分的 `/safe/<包名>` 和 `/tmp/<包名>`。前者受包专属时限租约保护，后者在同名包的最后一个活动实例退出时回收。普通工具的同名路径有独立内容。[包的文件空间与授权](security-and-ipc.md#包的文件空间与授权)
 
-## 4. 存储服务数据面纪律
+## 4. 五对象解耦 VFS 引擎与存储服务数据面纪律
 
-`service-vfs`（PID 6）、`service-store`（PID 4）与 `service-blk`（PID 5）严格遵循**控制面与数据面分离**：
+`crates/fs/src/vfs/` 与 `crates/sos-services/src/bin/vfs/` 参考 Linux VFS 与现代 Rust 用户态 OS 实现了五层正交解耦，同时保持 `sos-kernel` 26 个系统调用零改动：
 
-- 40 字节定长 IPC `Message` 仅传递操作码、路径偏移、字节长度、分支名与错误码；
-- VFS 与文件客户端通过共享内存窗口传输正文。读写 Lore 卷时，存储服务与块服务通过专用共享页交换一个 512 字节扇区，块驱动在该页与自己的 DMA 缓冲区之间搬运数据；任一存储/块服务崩溃由 `service-pm` 监督重启后，扇区共享窗口与已提交卷状态自动重新握手衔接。
+1. **五对象解耦 VFS 核心（`crates/fs/src/vfs/`）**
+   - **`SuperBlock` (`FileSystem` + `StatFs` + `FsFlags`)**：统一挂载级属性（`RDONLY`、`VOLATILE`、`SYNTHETIC`、`VERSIONED`）与 `statfs` 容量/对象统计；各后端（`LoreFs`、`LoreBranchViewFs`、`RamFs`、`FatFs`、`ImageFs`、`AppFs`、`DepsFs`、`SubtreeFs`、`SyntheticRootFs`）全部实现同一接口，消除硬编码路径分支路由。
+   - **`MountNamespace` & `SubtreeFs`**：按主体动态装配挂载命名空间。普通会话挂载 `/`（`LoreFs`）、`/tmp`（工作区 `RamFs`，`256 KiB`）、`/bin`、`/pkg`、`/app`、`/deps`、`/mnt`、`/mnt/disk`（按需探测缓存 `FatFs`）、`/trash` 与 `/shadow`（`LoreBranchViewFs`）；受限包主体（`pkg_id != 0`）不挂载 `/`、`/bin`、`/pkg`、`/trash`、`/shadow`，仅经 `SubtreeFs`（写时惰性物化父目录）绑定挂载 `/data`、`/safe/<own>` 与包私有 `/tmp/<own>`，越出七根围栏自动返回 `ERR_CAP_DENIED`。`MountNamespace` 统一负责最长前缀匹配、子挂载点目录合成、`EROFS`/`EXDEV` 集中拦截与目录自包含环检测。
+   - **`Inode` & `WorkspaceOverlay` 原生原语**：彻底解耦 `write_at` 与 `truncate`，补齐 `unlink`、`rmdir`（非空返 `ERR_NOTEMPTY`）与同挂载原子 `rename`（`LoreFs` 基于 `PutRef` 零拷贝移动文件与目录子树；跨挂载返 `ERR_XDEV`，由 `/bin/mv` 自动回退流式复制删除）。
+   - **有状态 `OpenFile` & 每进程 `FdTable`**：支持 `CMD_OPEN` / `CMD_CLOSE` / `CMD_FD_READ` / `CMD_FD_WRITE` / `CMD_FD_SEEK` / `CMD_FD_STAT` / `CMD_FD_TRUNCATE`。对已打开的 `/safe` 作用域描述符，每次读写/定位/截断均实时向 `service-pm` 重验限时 `CAP_SAFE_ACCESS` 租约；用户进程正常退出、异常 Fault 或被 `kill` 时，`service-pm` 自动发送 `CMD_PROC_EXIT(pid, released_pkg_id)`，确定性回收残留 FD 与受限包私有 `RamFs`。
+2. **独立 Store DMA 数据面（`VFS_STORE_IO_OFF = 0x17_0000`）**
+   - 40 字节定长 IPC `Message` 仅传递操作码、描述符/路径偏移、字节长度、分支名与错误码；
+   - 客户端与 `service-vfs` 通过 `BlockLease (gpa == 0)` 共享块窗口按单帧 `48,640 B` 流式传输（`cp`、`dd`、`cat`、`cmp`、`blake3sum` 均基于有状态 FD 流式处理任意多帧文件）；
+   - `service-vfs` 与 `service-store` 之间使用 `service-vfs` 自有 `HEAP_ARENA_VA`（`0x5800_0000`）高位的独立 `512 KiB` DMA 窗口（`VFS_STORE_IO_OFF = 0x17_0000`，编译期静态断言与堆池互不重叠），由 `service-store` 直接经 `service-mm` 校验 `VFS_PID` 块归属，彻底根除借用客户端 `.text` 区双拷贝及 `48,640 B` 单文件上限（Lore 卷单文件上限提升至 `384 KiB`，目录树上限 `256 KiB`）。存储服务与块服务继续通过专用共享扇区页交换 512 字节扇区，监督重启后自动重新握手衔接。
 
 ## 5. QEMU 介质与冷启动恢复
 

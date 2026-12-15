@@ -3837,20 +3837,14 @@ pub fn df() -> u32 {
         }
     }
 
-    struct DfListBuf(core::cell::UnsafeCell<[u8; 2048]>);
-    unsafe impl Sync for DfListBuf {}
-    static BUF: DfListBuf = DfListBuf(core::cell::UnsafeCell::new([0; 2048]));
-
     let mut vfs = Client::new();
     let mut branch_buf = [0u8; 32];
     let data_info = vfs.overlay_status(&mut branch_buf);
     let vol_info = vfs.volume_usage();
-    // SAFETY: 独立单线程命令进程，独占访问局部 .bss 缓冲。
-    let list_buf = unsafe { &mut *BUF.0.get() };
-    let trash_count = vfs.list_branches(true, list_buf).map(|(_, c)| c).unwrap_or(0);
+    let trash_count = vfs.statfs(b"/trash").map(|s| s.files as usize).unwrap_or(0);
     let shadow_count = vfs
-        .list_entries(b"/shadow", list_buf)
-        .map(|(_, c)| c)
+        .statfs(b"/shadow")
+        .map(|s| s.files as usize)
         .unwrap_or(0);
     let disk_kib = query_disk1_kib();
     let bin_kib = sos_services::system_image::boot_image().map(|img| img.total_bytes() / 1024);

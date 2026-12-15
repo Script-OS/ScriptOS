@@ -131,7 +131,7 @@ use sos_services::store_protocol::{
 };
 use sos_services::syscall;
 use sos_services::vfs_protocol::{
-    CMD_COMMIT_OVERLAY, CMD_MKDIR, CMD_READ, CMD_RELEASE_PKG_TMP, CMD_SHUTDOWN as CMD_VFS_SHUTDOWN,
+    CMD_COMMIT_OVERLAY, CMD_MKDIR, CMD_PROC_EXIT, CMD_READ, CMD_SHUTDOWN as CMD_VFS_SHUTDOWN,
     DATA_OFF, ERR_CAP_DENIED, ERR_EXISTS, ERR_NOENT, FS_CONTENT_MAX, GO_MAGIC as VFS_GO_MAGIC,
     NAME_VFS, PATH_OFF, READ_FOR_PID_OFF, VFS_PID,
 };
@@ -1814,7 +1814,7 @@ fn release_process_resources(sender: usize) {
         notify_withdraw(sender, deps[i]);
     }
     let _ = reclaim_blocks(sender);
-    cap_scrub_process(sender);
+    cap_scrub_process_with_vfs_notify(sender, true);
     obs_reset(sender);
 }
 
@@ -2539,17 +2539,27 @@ fn save_persisted_policy() {
 }
 
 fn cap_scrub_process(pid: usize) {
+    cap_scrub_process_with_vfs_notify(pid, false);
+}
+
+fn cap_scrub_process_with_vfs_notify(pid: usize, exited_live: bool) {
     let released = unsafe { (*SNAPSHOTS.0.get()).clear(pid) };
     cap_revoke_impl(pid as u32, u32::MAX);
-    if let Some(id) = released {
+    let notify_fd_close =
+        exited_live && pid > shared::SERVICE_PID_MAX && unsafe { *SHUTDOWN_STEP.0.get() == 0 };
+    if released.is_some() || notify_fd_close {
+        let pkg_id = released.unwrap_or(0);
         let mut req = Message::new();
-        req.payload[0] = CMD_RELEASE_PKG_TMP;
+        req.payload[0] = CMD_PROC_EXIT;
         req.payload[4..8].copy_from_slice(&(pid as u32).to_le_bytes());
-        req.payload[8..12].copy_from_slice(&id.to_le_bytes());
-        assert_ok(syscall::ipc_send(VFS_PID, &req), "package tmp release send");
-        let ack =
-            j_wait_msg(|m| m.sender as usize == VFS_PID && m.payload[0] == CMD_RELEASE_PKG_TMP);
-        assert!(payload_u32(&ack, 4) == 0, "package tmp release failed");
+        req.payload[8..12].copy_from_slice(&pkg_id.to_le_bytes());
+        if syscall::ipc_send(VFS_PID, &req) == Error::Success {
+            let ack =
+                j_wait_msg(|m| m.sender as usize == VFS_PID && m.payload[0] == CMD_PROC_EXIT);
+            assert!(payload_u32(&ack, 4) == 0, "vfs proc exit release failed");
+        } else if released.is_some() {
+            panic!("package tmp release send failed");
+        }
     }
 }
 
@@ -5624,7 +5634,7 @@ fn handle_run(sender: usize, msg: &Message) {
             audit_str(" terminated unexpectedly (cause=Fault) — reclaiming resources\n");
             let _ = dereg_entries(pid);
             let _ = reclaim_blocks(pid);
-            cap_scrub_process(pid);
+            cap_scrub_process_with_vfs_notify(pid, true);
             if !mm_free(hpa) {
                 panic!("launched app block free failed");
             }

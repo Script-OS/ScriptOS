@@ -2474,18 +2474,27 @@ pub mod vfs_protocol {
         assert!(VFS_IMAGE_LEN <= super::store_protocol::MEGAPAGE);
         assert!(VFS_IMAGE_LEN % 8 == 0);
     };
-    /// vfs ↔ store 数据面在客户端区块内的独占区（[0, 0xC000)，48KiB；
-    /// E4 ①b：抬到 48KiB 以容纳 ENV-1/PIPE-1 后的 /bin/shell；仍低于 PATH_OFF）。
-    /// store 协议内容硬编码 offset 0——文件内容上限 = 区大小。
-    pub const STORE_IO_OFF: usize = 0;
-    pub const STORE_IO_SIZE: usize = 0xC_000;
-    /// 客户端区块内路径字节 offset。
+    /// `service-vfs` 自有 2 MiB `HEAP_ARENA_VA` 物理块内的独立 VFS↔Store DMA 共享窗口：
+    /// `[0x17_0000..0x1F_0000)`（512 KiB），彻底解耦客户端工作块 `[0..PATH_OFF)`，零客户端 `.text` 借用。
+    pub const VFS_STORE_IO_OFF: usize = 0x17_0000;
+    pub const VFS_STORE_IO_CAP: usize = 0x08_0000;
+    /// LoreFS 单文件最大字节数（384 KiB，经 FastCDC 多块 CAS 去重存储，单次 RPC 分块流式读写）。
+    pub const VFS_LORE_FILE_MAX: usize = 384 * 1024;
+    /// LoreFS 目录树序列化最大字节数（256 KiB）。
+    pub const VFS_LORE_TREE_MAX: usize = 256 * 1024;
+    /// 客户端区块内主路径字节 offset。
     pub const PATH_OFF: usize = 0x1_4000;
-    /// 客户端区块内内容/ls 结果字节 offset。
+    /// 客户端区块内目标路径字节 offset（供 `CMD_RENAME` 等双路径操作使用）。
+    pub const PATH2_OFF: usize = 0x1_4200;
+    /// 客户端区块内单次 RPC 数据帧/目录列表结果 offset。
     pub const DATA_OFF: usize = 0x1_8000;
-    /// 单文件内容上限（= store 数据面区大小；超出 → ENAMETOOLONG）。
+    /// 单次 VFS RPC 传输帧字节上限（48,640 B；大文件通过偏移或有状态 `OpenFile` 描述符多帧流式传输）。
     pub const FS_CONTENT_MAX: usize = shared::app_fs::CAPACITY;
-    const _: () = assert!(FS_CONTENT_MAX == STORE_IO_SIZE - 512);
+    const _: () = {
+        assert!(VFS_LORE_FILE_MAX <= VFS_STORE_IO_CAP);
+        assert!(VFS_LORE_TREE_MAX <= VFS_STORE_IO_CAP);
+        assert!(PATH2_OFF + shared::app_fs::PATH_MAX <= DATA_OFF);
+    };
     /// vfs 根内对客户端区块的瞬时映射 VA（vfs 根内空闲段）。
     pub const SCRATCH_VA: usize = 0x5000_0000;
     /// pm → vfs 的 go 魔数（payload[0..4]）。
@@ -2566,8 +2575,10 @@ pub mod vfs_protocol {
     pub const CMD_MERGE_BRANCH: u8 = 13;
     /// 查询当前 WorkspaceOverlay 状态（val0=dirty_count，val1=base_root 前缀，DATA_OFF=当前分支名）。
     pub const CMD_OVERLAY_STATUS: u8 = 14;
-    /// PM → VFS：最后一个同名实例已退出，[8..12] 为稳定包名 ID。
-    pub const CMD_RELEASE_PKG_TMP: u8 = 15;
+    /// PM → VFS：进程退出生命周期钩子（`[4..8]=pid`，`[8..12]=released_pkg_id`，0 表示未释放包私有 tmpfs），
+    /// 确定性回收该进程名下全部打开文件描述符（`FdTable::close_pid`）及包易失 `RamFs`。
+    pub const CMD_PROC_EXIT: u8 = 15;
+    pub const CMD_RELEASE_PKG_TMP: u8 = CMD_PROC_EXIT;
     /// 列出活动分支（`offset=0`）或已回收分支（`offset=1`，去 `trash/` 前缀）。
     pub const CMD_LIST_BRANCHES: u8 = 16;
     /// W2：从模板分支初始化目标分支（`offset=mode`，DATA=`<tpl>\0<dst>\0<seed>`）。
@@ -2619,6 +2630,47 @@ pub mod vfs_protocol {
     /// 回复：成功 `val0 = new_rev`, `val1 = var_count`；版本冲突返回 `ERR_ENV_CONFLICT` 且 `val1 = actual_rev`。
     pub const CMD_WS_ENV_COMMIT: u8 = 38;
 
+    // ---- 解耦五对象 VFS 有状态文件句柄（OpenFile / FdTable）与完整命名空间原语 ----
+    /// 打开文件句柄（`[28..32] = VFS_OPEN_*`，回复 `val0 = fd`, `val1 = file_size`）。
+    pub const CMD_OPEN: u8 = 39;
+    /// 关闭文件句柄（`[12..16] = fd`）。
+    pub const CMD_CLOSE: u8 = 40;
+    /// 从打开文件句柄当前游标读取并推进游标（`[12..16]=fd, [20..24]=data_off, [24..28]=len`，回复 `val0=read_len, val1=new_offset`）。
+    pub const CMD_FD_READ: u8 = 41;
+    /// 向打开文件句柄当前游标（或 `O_APPEND` EOF）写入并推进游标（`[12..16]=fd, [20..24]=data_off, [24..28]=len`，回复 `val0=written, val1=new_offset`）。
+    pub const CMD_FD_WRITE: u8 = 42;
+    /// 移动打开文件句柄游标（`[12..16]=fd, [16..24]=delta i64 LE, [24..28]=whence`，回复 `val0=new_offset`）。
+    pub const CMD_FD_SEEK: u8 = 43;
+    /// 查询打开文件句柄元数据（`[12..16]=fd`，回复 `val0=kind, val1=size, [24..32]=mtime`）。
+    pub const CMD_FD_STAT: u8 = 44;
+    /// 截断/扩展打开文件句柄（`[12..16]=fd, [16..24]=new_size u64 LE`）。
+    pub const CMD_FD_TRUNCATE: u8 = 45;
+    /// 同挂载内原子重命名/移动（`[12..16]=src_off, [16..20]=src_len, [20..24]=dst_off, [24..28]=dst_len`；跨挂载返回 `ERR_XDEV`）。
+    pub const CMD_RENAME: u8 = 46;
+    /// 严格删除空目录（POSIX `rmdir`：普通文件返回 `ERR_NOTDIR`，非空目录返回 `ERR_NOTEMPTY`）。
+    pub const CMD_RMDIR: u8 = 47;
+    /// 严格删除非目录文件（POSIX `unlink`：任意目录均返回 `ERR_ISDIR`）。
+    pub const CMD_UNLINK: u8 = 48;
+    /// 按路径调整普通文件长度（`[28..32]=new_size u32 LE`）。
+    pub const CMD_TRUNCATE: u8 = 49;
+    /// 查询路径所属挂载 SuperBlock 的实时 `StatFs`（`DATA_OFF` 写入 64B `VfsStatFsWire`，回复 `val0=blocks, val1=bfree`）。
+    pub const CMD_STATFS: u8 = 50;
+
+    // ---- `CMD_OPEN` 标志位（与 `fs::vfs::OpenFlags` 位布局严格 1:1 对齐）----
+    pub const VFS_OPEN_RDONLY: u32 = 1 << 0;
+    pub const VFS_OPEN_WRONLY: u32 = 1 << 1;
+    pub const VFS_OPEN_RDWR: u32 = VFS_OPEN_RDONLY | VFS_OPEN_WRONLY;
+    pub const VFS_OPEN_CREAT: u32 = 1 << 2;
+    pub const VFS_OPEN_EXCL: u32 = 1 << 3;
+    pub const VFS_OPEN_TRUNC: u32 = 1 << 4;
+    pub const VFS_OPEN_APPEND: u32 = 1 << 5;
+    pub const VFS_OPEN_DIRECTORY: u32 = 1 << 6;
+
+    // ---- `CMD_FD_SEEK` 基准常量 ----
+    pub const VFS_SEEK_SET: u32 = 0;
+    pub const VFS_SEEK_CUR: u32 = 1;
+    pub const VFS_SEEK_END: u32 = 2;
+
     pub use super::store_protocol::{
         decode_gc_compact_reply, decode_volume_usage_reply, encode_gc_compact_reply,
         encode_volume_usage_reply, GcCompactInfo, VolumeUsageInfo,
@@ -2631,67 +2683,126 @@ pub mod vfs_protocol {
     pub const ERR_EXISTS: u32 = 4;
     pub const ERR_NOSPC: u32 = shared::app_fs::NO_SPACE;
     pub const ERR_BADPATH: u32 = shared::app_fs::BAD_PATH;
-    /// pm cap_query → CapDenied（D40③ 同款访问点拦截，结构化）。
+    /// pm cap_query → CapDenied 或超出受限包 7 根命名空间围栏。
     pub const ERR_CAP_DENIED: u32 = 7;
     pub const ERR_INVALID_ARG: u32 = shared::app_fs::INVALID;
-    /// 下层 store 错误（值 1 携带 store 错误码）。
+    /// 下层存储后端 I/O 错误。
     pub const ERR_STORE: u32 = 9;
     pub const ERR_NAMETOOLONG: u32 = shared::app_fs::NAME_TOO_LONG;
-    /// 只读挂载（如 `/bin`、`/app`、`/deps`、`/mnt`）。客户端打印名 `EROFS`。
+    /// 只读 SuperBlock 或只读挂载（`EROFS`）。
     pub const ERR_ROFS: u32 = 11;
     /// Workspace Base 环境快照 CAS 版本号不匹配（`val1` 返回当前真实 `revision`）。
     pub const ERR_ENV_CONFLICT: u32 = 12;
-    // ---- 挂载表（静态，ADR-T2 原生七根命名空间；动态 mount/unmount = Deferred）----
-    /// `/`：lorefs 后端（lore 仓库当前分支 tip）。
-    pub const MOUNT_ROOT: &str = "lorefs";
-    /// `/tmp`：tmpfs 后端（内存 inode 树；不参与快照——内存语义）。
-    pub const MOUNT_TMP: &str = "tmpfs";
-    /// `/mnt/disk`：FAT32（virtio-blk disk_id=1；FS-FAT-W 可写）。
-    pub const MOUNT_DISK: &str = "fatfs";
-    /// `/trash`：只读回收站虚拟挂载（W5：`trash/<name>` 只读树视图）。
-    pub const MOUNT_TRASH: &str = "trashfs";
-    /// `/shadow`：只读远端影子虚拟挂载（D3：`shadow/<name>` 只读同步树视图）。
-    pub const MOUNT_SHADOW: &str = "shadowfs";
+    /// 目录非空（`ENOTEMPTY`）。
+    pub const ERR_NOTEMPTY: u32 = 13;
+    /// 跨挂载点 / 跨 SuperBlock 重命名（`EXDEV`）。
+    pub const ERR_XDEV: u32 = 14;
+    /// 无效文件描述符或读写访问模式不匹配（`EBADF`）。
+    pub const ERR_BADF: u32 = 15;
+    /// 进程打开文件描述符表已满（`EMFILE`）。
+    pub const ERR_MFILE: u32 = 16;
 
-    /// 已通过长度校验的 READ 请求所需的后端缓冲；整文件多读一字节以识别超限。
+    // ---- 挂载类型标识 ----
+    pub const MOUNT_ROOT: &str = "lorefs";
+    pub const MOUNT_TMP: &str = "tmpfs";
+    pub const MOUNT_DISK: &str = "fat32";
+    pub const MOUNT_TRASH: &str = "lore-ro";
+    pub const MOUNT_SHADOW: &str = "lore-ro";
+
+    /// `CMD_STATFS` 固定 64 字节线编码结构（写入客户端 `DATA_OFF`）。
+    pub const STATFS_WIRE_LEN: usize = 64;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct VfsStatFsWire {
+        pub fs_type: [u8; 16],
+        pub fs_type_len: u8,
+        pub bsize: u32,
+        pub flags: u32,
+        pub namelen: u32,
+        pub blocks: u64,
+        pub bfree: u64,
+        pub bavail: u64,
+        pub files: u64,
+        pub ffree: u64,
+    }
+
+    impl VfsStatFsWire {
+        pub fn from_parts(
+            fs_type_str: &str,
+            bsize: u32,
+            flags: u32,
+            namelen: u32,
+            blocks: u64,
+            bfree: u64,
+            bavail: u64,
+            files: u64,
+            ffree: u64,
+        ) -> Self {
+            let mut fs_type = [0u8; 16];
+            let take = fs_type_str.len().min(16);
+            fs_type[..take].copy_from_slice(&fs_type_str.as_bytes()[..take]);
+            Self {
+                fs_type,
+                fs_type_len: take as u8,
+                bsize,
+                flags,
+                namelen,
+                blocks,
+                bfree,
+                bavail,
+                files,
+                ffree,
+            }
+        }
+
+        pub fn fs_type_str(&self) -> &str {
+            let n = (self.fs_type_len as usize).min(16);
+            core::str::from_utf8(&self.fs_type[..n]).unwrap_or("")
+        }
+
+        pub fn encode(&self, out: &mut [u8; STATFS_WIRE_LEN]) {
+            *out = [0u8; STATFS_WIRE_LEN];
+            out[0..16].copy_from_slice(&self.fs_type);
+            out[16] = self.fs_type_len;
+            out[20..24].copy_from_slice(&self.bsize.to_le_bytes());
+            out[24..28].copy_from_slice(&self.flags.to_le_bytes());
+            out[28..32].copy_from_slice(&self.namelen.to_le_bytes());
+            out[32..40].copy_from_slice(&self.blocks.to_le_bytes());
+            out[40..48].copy_from_slice(&self.bfree.to_le_bytes());
+            out[48..56].copy_from_slice(&self.bavail.to_le_bytes());
+            out[56..60].copy_from_slice(&(self.files.min(u32::MAX as u64) as u32).to_le_bytes());
+            out[60..64].copy_from_slice(&(self.ffree.min(u32::MAX as u64) as u32).to_le_bytes());
+        }
+
+        pub fn decode(raw: &[u8]) -> Option<Self> {
+            if raw.len() < STATFS_WIRE_LEN {
+                return None;
+            }
+            let mut fs_type = [0u8; 16];
+            fs_type.copy_from_slice(&raw[0..16]);
+            let fs_type_len = raw[16].min(16);
+            Some(Self {
+                fs_type,
+                fs_type_len,
+                bsize: u32::from_le_bytes(raw[20..24].try_into().ok()?),
+                flags: u32::from_le_bytes(raw[24..28].try_into().ok()?),
+                namelen: u32::from_le_bytes(raw[28..32].try_into().ok()?),
+                blocks: u64::from_le_bytes(raw[32..40].try_into().ok()?),
+                bfree: u64::from_le_bytes(raw[40..48].try_into().ok()?),
+                bavail: u64::from_le_bytes(raw[48..56].try_into().ok()?),
+                files: u32::from_le_bytes(raw[56..60].try_into().ok()?) as u64,
+                ffree: u32::from_le_bytes(raw[60..64].try_into().ok()?) as u64,
+            })
+        }
+    }
+
+    /// 已通过长度校验的 READ 请求所需的后端缓冲；整文件请求（`offset=0 && len=0`）多探 1 字节以检测超单帧上限。
     pub fn read_buffer_len(offset: u32, len: u32) -> usize {
         match (offset, len) {
             (0, 0) => FS_CONTENT_MAX + 1,
             (_, 0) => FS_CONTENT_MAX,
             (_, len) => len as usize,
         }
-    }
-
-    /// CMD_WRITE 合成（Task FS-3）：把 `data` 落到 `existing` 上，写入 `out`。
-    ///
-    /// 返回新文件长度。`out` 须 ≥ [`FS_CONTENT_MAX`]。超上限 → `None`。
-    /// lorefs / tmpfs 必须走本函数。
-    pub fn write_apply(existing: &[u8], offset: u32, data: &[u8], out: &mut [u8]) -> Option<usize> {
-        if data.len() > FS_CONTENT_MAX || out.len() < FS_CONTENT_MAX {
-            return None;
-        }
-        if offset == 0 {
-            out[..data.len()].copy_from_slice(data);
-            return Some(data.len());
-        }
-        let start = if offset == WRITE_APPEND {
-            existing.len()
-        } else {
-            offset as usize
-        };
-        let end = start.checked_add(data.len())?;
-        if end > FS_CONTENT_MAX {
-            return None;
-        }
-        let new_len = end.max(existing.len());
-        if new_len > FS_CONTENT_MAX {
-            return None;
-        }
-        out[..new_len].fill(0);
-        let keep = existing.len().min(new_len);
-        out[..keep].copy_from_slice(&existing[..keep]);
-        out[start..end].copy_from_slice(data);
-        Some(new_len)
     }
 }
 
@@ -3586,7 +3697,10 @@ pub mod bump {
     // Independent bootstrap control storage; never allocated from payload [0..HEAP_SIZE).
     const HEAP_PAGES: usize = HEAP_SIZE / PAGE;
     const _: () = {
-        assert!(HEAP_SIZE + core::mem::size_of::<[Page; HEAP_PAGES]>() <= 0x18_0000);
+        assert!(
+            HEAP_SIZE + core::mem::size_of::<[Page; HEAP_PAGES]>()
+                <= crate::vfs_protocol::VFS_STORE_IO_OFF
+        );
     };
 
     #[cfg(not(target_arch = "riscv64"))]
@@ -3853,57 +3967,18 @@ mod vfs_read_tests {
     }
 }
 
-/// Task FS-3：CMD_WRITE `write_apply` host 单测。
 #[cfg(test)]
-mod vfs_write_apply_tests {
-    use super::vfs_protocol::{write_apply, FS_CONTENT_MAX, WRITE_APPEND};
-
-    fn apply<'a>(existing: &[u8], offset: u32, data: &[u8], buf: &'a mut [u8]) -> Option<&'a [u8]> {
-        write_apply(existing, offset, data, buf).map(|n| &buf[..n])
-    }
+mod vfs_statfs_wire_tests {
+    use super::vfs_protocol::{VfsStatFsWire, STATFS_WIRE_LEN};
 
     #[test]
-    fn overwrite_offset0_replaces() {
-        let mut buf = [0u8; FS_CONTENT_MAX];
-        assert_eq!(apply(b"hello", 0, b"xy", &mut buf), Some(b"xy".as_ref()));
-        assert_eq!(apply(b"hello", 0, b"", &mut buf), Some(b"".as_ref()));
-        assert_eq!(apply(b"", 0, b"ab", &mut buf), Some(b"ab".as_ref()));
-    }
-
-    #[test]
-    fn append_extends() {
-        let mut buf = [0u8; FS_CONTENT_MAX];
-        assert_eq!(
-            apply(b"hello", WRITE_APPEND, b" world", &mut buf),
-            Some(b"hello world".as_ref())
-        );
-        assert_eq!(
-            apply(b"", WRITE_APPEND, b"ab", &mut buf),
-            Some(b"ab".as_ref())
-        );
-    }
-
-    #[test]
-    fn mid_offset_overwrites_and_grows() {
-        let mut buf = [0u8; FS_CONTENT_MAX];
-        assert_eq!(apply(b"hello", 1, b"i", &mut buf), Some(b"hillo".as_ref()));
-        assert_eq!(apply(b"ab", 2, b"cd", &mut buf), Some(b"abcd".as_ref()));
-    }
-
-    #[test]
-    fn past_eof_zero_fills() {
-        let mut buf = [0u8; FS_CONTENT_MAX];
-        assert_eq!(apply(b"ab", 4, b"z", &mut buf), Some(b"ab\0\0z".as_ref()));
-    }
-
-    #[test]
-    fn over_cap_is_none() {
-        let mut buf = [0u8; FS_CONTENT_MAX];
-        let data = [b'x'; FS_CONTENT_MAX + 1];
-        assert!(apply(b"", 0, &data, &mut buf).is_none());
-        let almost = [b'y'; 8];
-        let exist = [b'z'; FS_CONTENT_MAX - 4];
-        assert!(apply(&exist, WRITE_APPEND, &almost, &mut buf).is_none());
+    fn statfs_wire_codec_roundtrips_all_fields() {
+        let w = VfsStatFsWire::from_parts("lorefs", 512, 0x08, 127, 65536, 32000, 32000, 42, 0);
+        let mut buf = [0u8; STATFS_WIRE_LEN];
+        w.encode(&mut buf);
+        let d = VfsStatFsWire::decode(&buf).unwrap();
+        assert_eq!(d, w);
+        assert_eq!(d.fs_type_str(), "lorefs");
     }
 }
 

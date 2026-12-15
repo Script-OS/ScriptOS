@@ -140,41 +140,35 @@ fn blkstorage_cache_lists_readme() {
     let storage = BlkStorage::new((DISK_BYTES / 512) as u64, 0, r512, Some(w512));
     let fs = FatFs::mount(storage).expect("mount");
     let root = fs.root_inode();
-    let names = root.readdir_at(0).unwrap();
+    let names = root.readdir(0).unwrap();
     assert!(
         names
             .iter()
-            .any(|(n, k)| n == "README.TXT" && *k == NodeKind::File),
+            .any(|e| e.name == "README.TXT" && e.kind == NodeKind::File),
         "{:?}",
         names
     );
-    assert!(names.iter().any(|(n, k)| n == "SUB" && *k == NodeKind::Dir));
+    assert!(names
+        .iter()
+        .any(|e| e.name == "SUB" && e.kind == NodeKind::Dir));
     let subdir = root.lookup("SUB").unwrap();
-    let subnames = subdir.readdir_at(0).unwrap();
+    let subnames = subdir.readdir(0).unwrap();
     assert_eq!(subnames.len(), 3);
     for name in ["A.TXT", "B.TXT", "C.TXT"] {
         assert!(subnames
             .iter()
-            .any(|(n, k)| n == name && *k == NodeKind::File));
+            .any(|e| e.name == name && e.kind == NodeKind::File));
     }
     for (dir, full) in [(&root, &names), (&subdir, &subnames)] {
-        assert!(!full.iter().any(|(name, _)| name == "." || name == ".."));
-        for offset in [
-            0,
-            1,
-            2,
-            full.len() as u64 - 1,
-            full.len() as u64,
-            full.len() as u64 + 1,
-            u64::MAX,
-        ] {
-            let expected = if offset < full.len() as u64 {
-                &full[offset as usize..]
+        assert!(!full.iter().any(|e| e.name == "." || e.name == ".."));
+        for offset in [0, 1, 2, full.len() - 1, full.len(), full.len() + 1, usize::MAX] {
+            let expected = if offset < full.len() {
+                &full[offset..]
             } else {
                 &[]
             };
             assert_eq!(
-                dir.readdir_at(offset).unwrap().as_slice(),
+                dir.readdir(offset).unwrap().as_slice(),
                 expected,
                 "offset={offset}"
             );
@@ -243,10 +237,24 @@ fn dotfile_history_roundtrips_and_truncates_on_fat32() {
     {
         let storage = BlkStorage::new((DISK_BYTES / 512) as u64, 0, r512, Some(w512));
         let fs = FatFs::mount(storage).expect("mount 1");
+        assert_eq!(fs.statfs().unwrap().fs_type, "fat32");
         let root = fs.root_inode();
-        let hist = root.create(".history", NodeKind::File).expect("create .history");
+        let hist = root
+            .create(".history", NodeKind::File, 0)
+            .expect("create .history");
         let payload = b"echo hist-persist-marker\nhistory -w\n";
-        assert_eq!(hist.write_at(0, payload).unwrap(), payload.len());
+        assert_eq!(hist.write_at(0, payload, 0).unwrap(), payload.len());
+        // Partial overwrite at offset 0 preserves tail without spurious O_TRUNC!
+        assert_eq!(hist.write_at(0, b"ECHO", 0).unwrap(), 4);
+        let mut chk = [0u8; 64];
+        let cn = hist.read_at(0, &mut chk).unwrap();
+        assert_eq!(&chk[..cn], b"ECHO hist-persist-marker\nhistory -w\n");
+        assert_eq!(hist.write_at(0, b"echo", 0).unwrap(), 4);
+        // Atomic rename roundtrip on FAT32
+        root.rename(".history", root.as_ref(), ".hist_tmp", 0)
+            .unwrap();
+        root.rename(".hist_tmp", root.as_ref(), ".history", 0)
+            .unwrap();
     }
 
     // Boot 2: remount and verify `.history` survived cold reboot, then truncate (history -c).
@@ -258,7 +266,7 @@ fn dotfile_history_roundtrips_and_truncates_on_fat32() {
         let mut out = [0u8; 64];
         let n = hist.read_at(0, &mut out).unwrap();
         assert_eq!(&out[..n], b"echo hist-persist-marker\nhistory -w\n");
-        hist.resize(0).unwrap();
+        hist.truncate(0, 0).unwrap();
     }
 
     // Boot 3: remount and confirm `.history` is empty after truncate.

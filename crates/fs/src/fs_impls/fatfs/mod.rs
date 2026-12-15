@@ -1,18 +1,22 @@
-//! FAT32 adapter over rust-fatfs (`rafalh/rust-fatfs` @ c4b88477).
+//! FAT32 adapter over `rust-fatfs` (`rafalh/rust-fatfs` @ c4b88477) implementing the
+//! decoupled 5-object VFS `FileSystem` (`SuperBlock` + `StatFs`) and `Inode` traits.
 //!
-//! Guest (`feature = "disk"`): `alloc`+`lfn` only. Host `fatimg` adds `std`.
-//! `File`/`Dir` are not stored on the inode — reopen from `rel` each request.
+//! Guest (`feature = "disk"`): `alloc` + `lfn` only. Host `fatimg` adds `std`.
 
 #[cfg(feature = "disk")]
 mod live {
     use alloc::rc::Rc;
     use alloc::string::String;
     use alloc::vec::Vec;
+    use core::any::Any;
     use core::cell::RefCell;
 
     use fatfs::{IoBase, Read, Seek, SeekFrom, Write};
 
-    use crate::vfs::{FileOps, FileSystem, FsFlags, Inode, InodeRef, NodeKind, VfsError};
+    use crate::vfs::{
+        validate_component, DirEntry, FileSystem, FsFlags, Inode, InodeRef, NodeKind, NodeMeta,
+        StatFs, VfsError,
+    };
 
     /// Sector I/O error.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,14 +37,12 @@ mod live {
         }
     }
 
-    // Keep tiny: FatFs::mount moves this struct through the 64KiB VU stack.
+    // Keep tiny: FatFs::mount moves this struct through the 64 KiB VU stack.
     const SEC_CACHE: usize = 8;
 
-    /// rust-fatfs storage: cursor + 512B sector callbacks (guest = blk disk_id=1).
-    /// `write512 = None` keeps the volume read-only (FS-FAT host tests).
-    /// `base_lba` skips an MBR (QEMU vvfat presents a partitioned disk).
-    /// Small write-through cache: FAT RMW must see the last write or
-    /// `alloc_cluster` rewrites the same FAT sector forever.
+    /// `rust-fatfs` storage: cursor + 512B sector callbacks (guest = blk `disk_id=1`).
+    /// `write512 = None` keeps the volume read-only.
+    /// `base_lba` skips an MBR when present.
     pub struct BlkStorage {
         pub cursor: u64,
         pub nsectors: u64,
@@ -123,8 +125,7 @@ mod live {
         }
     }
 
-    /// LBA of the first FAT volume. 0 = superfloppy (boot sector at LBA 0).
-    /// vvfat-on-virtio is an MBR disk; fatimg raw is superfloppy.
+    /// LBA of the first FAT volume. `0` = superfloppy (boot sector at LBA 0).
     pub fn fat_volume_lba(sec0: &[u8; 512]) -> u64 {
         let fat_jmp = sec0[0] == 0xEB || sec0[0] == 0xE9;
         let named = &sec0[0x36..0x39] == b"FAT" || &sec0[0x52..0x55] == b"FAT";
@@ -235,17 +236,19 @@ mod live {
 
     type FatInner = fatfs::FileSystem<BlkStorage>;
 
-    /// Mounted FAT32 volume. Writable when storage has `write512`.
+    /// Mounted FAT16/FAT32 volume (`SuperBlock`).
+    #[derive(Clone)]
     pub struct FatFs {
         inner: Rc<RefCell<FatInner>>,
         writable: bool,
+        total_sectors: u64,
     }
 
     impl FatFs {
         pub fn mount(storage: BlkStorage) -> Result<Self, VfsError> {
             let writable = storage.write512.is_some();
+            let total_sectors = storage.nsectors;
             let fs = FatInner::new(storage, fatfs::FsOptions::new()).map_err(map_fat)?;
-            // vvfat 常见 FAT16；raw fatimg 仍是 FAT32。Fat12 拒。
             match fs.fat_type() {
                 fatfs::FatType::Fat12 => return Err(VfsError::Backend),
                 fatfs::FatType::Fat16 | fatfs::FatType::Fat32 => {}
@@ -253,14 +256,16 @@ mod live {
             Ok(FatFs {
                 inner: Rc::new(RefCell::new(fs)),
                 writable,
+                total_sectors,
             })
         }
     }
 
     impl FileSystem for FatFs {
-        fn name(&self) -> &'static str {
-            "fatfs"
+        fn fs_type(&self) -> &'static str {
+            "fat32"
         }
+
         fn flags(&self) -> FsFlags {
             if self.writable {
                 FsFlags::empty()
@@ -268,13 +273,35 @@ mod live {
                 FsFlags::RDONLY
             }
         }
+
         fn root_inode(&self) -> InodeRef {
             Rc::new(FatInode {
                 fs: self.inner.clone(),
                 rel: String::from("/"),
                 is_dir: true,
                 ino: 1,
-                size: 0,
+            })
+        }
+
+        fn statfs(&self) -> Result<StatFs, VfsError> {
+            let fs = self.inner.borrow();
+            // Note: Avoid scanning the entire 64 MiB FAT table on every `df` call in QEMU
+            // unless cheap; `cluster_size` + `total_clusters` or `stats()` gives exact cluster geometry.
+            // `fs.stats()` scans FAT once on FAT16/FAT32; on 64 MiB w/ 512B clusters that's 512 KB FAT.
+            // Use `total_sectors` for O(1) deterministic volume capacity without 1,000 sector reads!
+            let bsize = fs.cluster_size().max(512);
+            let total_bytes = self.total_sectors.saturating_mul(512);
+            let blocks = total_bytes / u64::from(bsize);
+            Ok(StatFs {
+                fs_type: "fat32",
+                bsize,
+                blocks,
+                bfree: 0,
+                bavail: 0,
+                files: 0,
+                ffree: 0,
+                flags: self.flags(),
+                namelen: 255,
             })
         }
     }
@@ -284,7 +311,6 @@ mod live {
         rel: String,
         is_dir: bool,
         ino: u64,
-        size: u64,
     }
 
     fn ino_of(rel: &str) -> u64 {
@@ -296,7 +322,11 @@ mod live {
             h ^= *b as u64;
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
-        h
+        if h <= 1 {
+            2
+        } else {
+            h
+        }
     }
 
     fn join_rel(parent: &str, name: &str) -> String {
@@ -324,15 +354,237 @@ mod live {
             fatfs::Error::Io(_) => VfsError::Backend,
             fatfs::Error::CorruptedFileSystem => VfsError::Backend,
             fatfs::Error::NotEnoughSpace => VfsError::NoSpace,
-            fatfs::Error::DirectoryIsNotEmpty => VfsError::IsADirectory,
-            fatfs::Error::InvalidFileNameLength | fatfs::Error::UnsupportedFileNameCharacter => {
-                VfsError::BadPath
-            }
+            fatfs::Error::DirectoryIsNotEmpty => VfsError::NotEmpty,
+            fatfs::Error::InvalidFileNameLength => VfsError::NameTooLong,
+            fatfs::Error::UnsupportedFileNameCharacter => VfsError::BadPath,
             _ => VfsError::Backend,
         }
     }
 
-    impl FileOps for FatInode {
+    impl FatInode {
+        fn live_size(&self) -> Result<u64, VfsError> {
+            if self.is_dir {
+                return Ok(0);
+            }
+            let fs = self.fs.borrow();
+            let mut file = fs
+                .root_dir()
+                .open_file(fat_path(&self.rel))
+                .map_err(map_fat)?;
+            Seek::seek(&mut file, SeekFrom::End(0)).map_err(map_fat)
+        }
+    }
+
+    impl Inode for FatInode {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
+        fn metadata(&self) -> Result<NodeMeta, VfsError> {
+            let size = self.live_size()?;
+            Ok(NodeMeta {
+                kind: if self.is_dir {
+                    NodeKind::Dir
+                } else {
+                    NodeKind::File
+                },
+                size,
+                mtime: 0,
+                ino: self.ino,
+            })
+        }
+
+        fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
+            if !self.is_dir {
+                return Err(VfsError::NotADirectory);
+            }
+            validate_component(name)?;
+            let fs = self.fs.borrow();
+            let dir = if self.rel == "/" {
+                fs.root_dir()
+            } else {
+                fs.root_dir()
+                    .open_dir(fat_path(&self.rel))
+                    .map_err(map_fat)?
+            };
+            for ent in dir.iter() {
+                let e = ent.map_err(map_fat)?;
+                if e.file_name() == name {
+                    let rel = join_rel(&self.rel, name);
+                    return Ok(Rc::new(FatInode {
+                        fs: self.fs.clone(),
+                        is_dir: e.is_dir(),
+                        ino: ino_of(&rel),
+                        rel,
+                    }));
+                }
+            }
+            Err(VfsError::NotFound)
+        }
+
+        fn create(&self, name: &str, kind: NodeKind, _mtime: u64) -> Result<InodeRef, VfsError> {
+            if !self.is_dir {
+                return Err(VfsError::NotADirectory);
+            }
+            validate_component(name)?;
+            if self.lookup(name).is_ok() {
+                return Err(VfsError::AlreadyExists);
+            }
+            let fs = self.fs.borrow();
+            let dir = if self.rel == "/" {
+                fs.root_dir()
+            } else {
+                fs.root_dir()
+                    .open_dir(fat_path(&self.rel))
+                    .map_err(map_fat)?
+            };
+            match kind {
+                NodeKind::File => {
+                    let mut f = dir.create_file(name).map_err(map_fat)?;
+                    Write::flush(&mut f).map_err(map_fat)?;
+                }
+                NodeKind::Dir => {
+                    let _ = dir.create_dir(name).map_err(map_fat)?;
+                }
+            }
+            let rel = join_rel(&self.rel, name);
+            Ok(Rc::new(FatInode {
+                fs: self.fs.clone(),
+                is_dir: kind == NodeKind::Dir,
+                ino: ino_of(&rel),
+                rel,
+            }))
+        }
+
+        fn unlink(&self, name: &str, _mtime: u64) -> Result<(), VfsError> {
+            if !self.is_dir {
+                return Err(VfsError::NotADirectory);
+            }
+            validate_component(name)?;
+            let child = self.lookup(name)?;
+            if child.kind() == NodeKind::Dir {
+                return Err(VfsError::IsADirectory);
+            }
+            let fs = self.fs.borrow();
+            let dir = if self.rel == "/" {
+                fs.root_dir()
+            } else {
+                fs.root_dir()
+                    .open_dir(fat_path(&self.rel))
+                    .map_err(map_fat)?
+            };
+            dir.remove(name).map_err(map_fat)
+        }
+
+        fn rmdir(&self, name: &str, _mtime: u64) -> Result<(), VfsError> {
+            if !self.is_dir {
+                return Err(VfsError::NotADirectory);
+            }
+            validate_component(name)?;
+            let child = self.lookup(name)?;
+            if child.kind() != NodeKind::Dir {
+                return Err(VfsError::NotADirectory);
+            }
+            let fs = self.fs.borrow();
+            let dir = if self.rel == "/" {
+                fs.root_dir()
+            } else {
+                fs.root_dir()
+                    .open_dir(fat_path(&self.rel))
+                    .map_err(map_fat)?
+            };
+            dir.remove(name).map_err(map_fat)
+        }
+
+        fn rename(
+            &self,
+            old_name: &str,
+            new_dir: &dyn Inode,
+            new_name: &str,
+            _mtime: u64,
+        ) -> Result<(), VfsError> {
+            if !self.is_dir {
+                return Err(VfsError::NotADirectory);
+            }
+            validate_component(old_name)?;
+            validate_component(new_name)?;
+            let dst = new_dir
+                .as_any()
+                .downcast_ref::<FatInode>()
+                .ok_or(VfsError::CrossDevice)?;
+            if !Rc::ptr_eq(&self.fs, &dst.fs) {
+                return Err(VfsError::CrossDevice);
+            }
+            if !dst.is_dir {
+                return Err(VfsError::NotADirectory);
+            }
+            let src_child = self.lookup(old_name)?;
+            if self.rel == dst.rel && old_name == new_name {
+                return Ok(());
+            }
+            if let Ok(existing) = dst.lookup(new_name) {
+                match (src_child.kind(), existing.kind()) {
+                    (NodeKind::Dir, NodeKind::File) => return Err(VfsError::NotADirectory),
+                    (NodeKind::File, NodeKind::Dir) => return Err(VfsError::IsADirectory),
+                    (NodeKind::Dir, NodeKind::Dir) => dst.rmdir(new_name, 0)?,
+                    (NodeKind::File, NodeKind::File) => dst.unlink(new_name, 0)?,
+                }
+            }
+            let fs = self.fs.borrow();
+            let src_fat_dir = if self.rel == "/" {
+                fs.root_dir()
+            } else {
+                fs.root_dir()
+                    .open_dir(fat_path(&self.rel))
+                    .map_err(map_fat)?
+            };
+            let dst_fat_dir = if dst.rel == "/" {
+                fs.root_dir()
+            } else {
+                fs.root_dir()
+                    .open_dir(fat_path(&dst.rel))
+                    .map_err(map_fat)?
+            };
+            src_fat_dir
+                .rename(old_name, &dst_fat_dir, new_name)
+                .map_err(map_fat)
+        }
+
+        fn readdir(&self, offset: usize) -> Result<Vec<DirEntry>, VfsError> {
+            if !self.is_dir {
+                return Err(VfsError::NotADirectory);
+            }
+            let fs = self.fs.borrow();
+            let dir = if self.rel == "/" {
+                fs.root_dir()
+            } else {
+                fs.root_dir()
+                    .open_dir(fat_path(&self.rel))
+                    .map_err(map_fat)?
+            };
+            let mut skip = offset;
+            let mut out = Vec::new();
+            for ent in dir.iter() {
+                let e = ent.map_err(map_fat)?;
+                let name = e.file_name();
+                if name == "." || name == ".." {
+                    continue;
+                }
+                if skip != 0 {
+                    skip -= 1;
+                    continue;
+                }
+                let kind = if e.is_dir() {
+                    NodeKind::Dir
+                } else {
+                    NodeKind::File
+                };
+                let rel = join_rel(&self.rel, &name);
+                out.push(DirEntry::new(ino_of(&rel), name, kind));
+            }
+            Ok(out)
+        }
+
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, VfsError> {
             if self.is_dir {
                 return Err(VfsError::IsADirectory);
@@ -357,7 +609,7 @@ mod live {
             Ok(n)
         }
 
-        fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize, VfsError> {
+        fn write_at(&self, offset: u64, buf: &[u8], _mtime: u64) -> Result<usize, VfsError> {
             if self.is_dir {
                 return Err(VfsError::IsADirectory);
             }
@@ -389,152 +641,11 @@ mod live {
                 }
                 n += w;
             }
-            if offset == 0 {
-                file.truncate().map_err(map_fat)?;
-            }
             Write::flush(&mut file).map_err(map_fat)?;
             Ok(n)
         }
 
-        fn readdir_at(&self, offset: u64) -> Result<Vec<(String, NodeKind)>, VfsError> {
-            if !self.is_dir {
-                return Err(VfsError::NotADirectory);
-            }
-            let fs = self.fs.borrow();
-            let dir = if self.rel == "/" {
-                fs.root_dir()
-            } else {
-                fs.root_dir()
-                    .open_dir(fat_path(&self.rel))
-                    .map_err(map_fat)?
-            };
-            let mut skip = offset;
-            let mut out = Vec::new();
-            for ent in dir.iter() {
-                let e = ent.map_err(map_fat)?;
-                let name = e.file_name();
-                if name == "." || name == ".." {
-                    continue;
-                }
-                if skip != 0 {
-                    skip -= 1;
-                    continue;
-                }
-                let kind = if e.is_dir() {
-                    NodeKind::Dir
-                } else {
-                    NodeKind::File
-                };
-                out.push((name, kind));
-            }
-            Ok(out)
-        }
-    }
-
-    impl Inode for FatInode {
-        fn ino(&self) -> u64 {
-            self.ino
-        }
-        fn type_(&self) -> NodeKind {
-            if self.is_dir {
-                NodeKind::Dir
-            } else {
-                NodeKind::File
-            }
-        }
-        fn size(&self) -> u64 {
-            if self.is_dir {
-                0
-            } else {
-                self.size
-            }
-        }
-        fn mtime(&self) -> u64 {
-            0
-        }
-        fn lookup(&self, name: &str) -> Result<InodeRef, VfsError> {
-            if !self.is_dir {
-                return Err(VfsError::NotADirectory);
-            }
-            if name.is_empty() || name == "." || name == ".." {
-                return Err(VfsError::BadPath);
-            }
-            let fs = self.fs.borrow();
-            let dir = if self.rel == "/" {
-                fs.root_dir()
-            } else {
-                fs.root_dir()
-                    .open_dir(fat_path(&self.rel))
-                    .map_err(map_fat)?
-            };
-            for ent in dir.iter() {
-                let e = ent.map_err(map_fat)?;
-                if e.file_name() == name {
-                    let rel = join_rel(&self.rel, name);
-                    return Ok(Rc::new(FatInode {
-                        fs: self.fs.clone(),
-                        is_dir: e.is_dir(),
-                        ino: ino_of(&rel),
-                        size: e.len(),
-                        rel,
-                    }));
-                }
-            }
-            Err(VfsError::NotFound)
-        }
-        fn create(&self, name: &str, kind: NodeKind) -> Result<InodeRef, VfsError> {
-            if !self.is_dir {
-                return Err(VfsError::NotADirectory);
-            }
-            if name.is_empty() || name == "." || name == ".." {
-                return Err(VfsError::BadPath);
-            }
-            if self.lookup(name).is_ok() {
-                return Err(VfsError::AlreadyExists);
-            }
-            let fs = self.fs.borrow();
-            let dir = if self.rel == "/" {
-                fs.root_dir()
-            } else {
-                fs.root_dir()
-                    .open_dir(fat_path(&self.rel))
-                    .map_err(map_fat)?
-            };
-            match kind {
-                NodeKind::File => {
-                    let _ = dir.create_file(name).map_err(map_fat)?;
-                }
-                NodeKind::Dir => {
-                    let _ = dir.create_dir(name).map_err(map_fat)?;
-                }
-            }
-            let rel = join_rel(&self.rel, name);
-            Ok(Rc::new(FatInode {
-                fs: self.fs.clone(),
-                is_dir: kind == NodeKind::Dir,
-                ino: ino_of(&rel),
-                size: 0,
-                rel,
-            }))
-        }
-        fn unlink(&self, name: &str) -> Result<(), VfsError> {
-            if !self.is_dir {
-                return Err(VfsError::NotADirectory);
-            }
-            let fs = self.fs.borrow();
-            let dir = if self.rel == "/" {
-                fs.root_dir()
-            } else {
-                fs.root_dir()
-                    .open_dir(fat_path(&self.rel))
-                    .map_err(map_fat)?
-            };
-            dir.remove(name).map_err(map_fat)
-        }
-        fn rmdir(&self, name: &str) -> Result<(), VfsError> {
-            self.unlink(name)
-        }
-        fn resize(&self, new_size: u64) -> Result<(), VfsError> {
+        fn truncate(&self, new_size: u64, _mtime: u64) -> Result<(), VfsError> {
             if self.is_dir {
                 return Err(VfsError::IsADirectory);
             }

@@ -11,8 +11,9 @@
 //!   `EXEC_W_VA` 独立偏移，不占执行器 16 KiB 栈也不写只读缓存映像）。
 
 use crate::vfs_protocol::{
-    ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
-    ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE, ERR_SUCCESS,
+    ERR_BADF, ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_MFILE,
+    ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_NOTEMPTY, ERR_ROFS, ERR_STORE,
+    ERR_SUCCESS, ERR_XDEV,
 };
 use crate::wasm::{AppHost, Error};
 use shared::{app_fs, startup};
@@ -26,12 +27,15 @@ pub const WASI_EFAULT: u32 = 21;
 pub const WASI_EINVAL: u32 = 28;
 pub const WASI_EIO: u32 = 29;
 pub const WASI_EISDIR: u32 = 31;
+pub const WASI_EMFILE: u32 = 33;
 pub const WASI_ENAMETOOLONG: u32 = 37;
 pub const WASI_ENFILE: u32 = 41;
 pub const WASI_ENOENT: u32 = 44;
 pub const WASI_ENOSPC: u32 = 51;
 pub const WASI_ENOTDIR: u32 = 54;
+pub const WASI_ENOTEMPTY: u32 = 55;
 pub const WASI_EROFS: u32 = 69;
+pub const WASI_EXDEV: u32 = 75;
 
 // ---- WASI Preview 1 文件类型、预打开、标志与权限常量 ----
 pub const WASI_FILETYPE_CHARACTER_DEVICE: u8 = 2;
@@ -202,6 +206,10 @@ pub const fn vfs_err_to_wasi(err: u32) -> u32 {
         ERR_STORE => WASI_EIO,
         ERR_NAMETOOLONG => WASI_ENAMETOOLONG,
         ERR_ROFS => WASI_EROFS,
+        ERR_NOTEMPTY => WASI_ENOTEMPTY,
+        ERR_XDEV => WASI_EXDEV,
+        ERR_BADF => WASI_EBADF,
+        ERR_MFILE => WASI_EMFILE,
         _ => WASI_EIO,
     }
 }

@@ -1588,6 +1588,28 @@ caps system status
 call blk xdbg 1
 echo t8-ws1-reboot-end
 SOS
+    cat > "$FAT_ROOT/vfs-decouple.sos" <<'SOS'
+echo vfs-decouple-begin
+cp /bin/shell /data/big-shell.elf
+dd if=/data/big-shell.elf of=/data/dd-shell.elf
+cmp /bin/shell /data/dd-shell.elf && echo vfs-big-dd-cmp-ok
+mkdir /data/vfs-d1
+mv /data/dd-shell.elf /data/vfs-d1/shell.elf
+mv /data/vfs-d1 /data/vfs-d2
+rm /data/big-shell.elf
+lore commit
+lore checkout main
+lore checkout keep
+cmp /bin/shell /data/vfs-d2/shell.elf && echo vfs-cas-checkout-cmp-ok
+/data/vfs-d2/shell.elf --help | head -n 1
+mv /data/vfs-d2/shell.elf /tmp/xdev-shell.elf
+test -f /data/vfs-d2/shell.elf || echo vfs-xdev-src-gone
+cmp /bin/shell /tmp/xdev-shell.elf && echo vfs-xdev-cmp-ok
+mv /bin/echo /tmp/ro-nope || echo vfs-ro-mv-denied
+test -f /tmp/ro-nope || echo vfs-ro-no-pollute
+rm /tmp/xdev-shell.elf
+echo vfs-decouple-end
+SOS
     awk 'BEGIN { for (i = 1; i <= 30; i++) printf "line %02d payload\n", i }' > "$FAT_ROOT/long30.txt"
 fi
 MEDIA_DIR=target
@@ -2394,6 +2416,7 @@ inject_recovery() {
     send_cmd "echo ux2-reboot-end" 0.1 "[ws0] / "
     send_cmd "/mnt/disk/expand-reboot.sos" 0.2 "[ws0] / "
     send_cmd "/mnt/disk/env-net-reboot.sos" 0.2 "[ws0] / "
+    send_cmd "/mnt/disk/vfs-decouple.sos" 0.3 "[ws0] / "
     send_cmd "lsdev" 0.1 "[ws0] / "
     send_cmd "sleep 30 &" 0.1 "[ws0] / "
     send_cmd "shutdown" 0.1
@@ -4411,6 +4434,28 @@ for pat, desc in [
     if not re.search(pat, t8_rb, re.M):
         sys.exit(f"ADR-T8 冷重启验收失败 [{desc}]: 未匹配 {pat!r}\n--- t8-ws1-reboot ---\n{t8_rb}")
 print("[ADR-T8 Boot2] Autonomous ws1 Next-Boot Blueprint atomic promotion (applied_rev=2, pending=none) verified OK")
+
+# VFS Decoupling E2E: >48,640B Multi-Chunk FD Streaming, Dedicated 512KiB Store DMA CAS Commit/Checkout, Atomic Dir Rename & EXDEV Move
+m_vfs_dec = re.search(r"^vfs-decouple-begin\n(.*?)^vfs-decouple-end\n", log, re.M | re.S)
+if not m_vfs_dec:
+    sys.exit("VFS 解耦验收失败: reboot.log 缺少 vfs-decouple-begin..vfs-decouple-end 区间")
+vfs_dec = m_vfs_dec.group(1)
+m_dd_big = re.search(r"^(\d+) bytes copied$", vfs_dec, re.M)
+if not m_dd_big or int(m_dd_big.group(1)) <= 48640:
+    sys.exit(f"VFS 解耦验收失败: 期望流式 dd 复制 > 48640B PIE 映像，实际匹配 {m_dd_big}\n{vfs_dec}")
+for pat, desc in [
+    (r"^vfs-big-dd-cmp-ok$", ">48KiB 流式 cp/dd/cmp 逐字节一致"),
+    (r"^lore commit -> ok \(flushed 2 dirty entries, tip seq \d+\)$", ">48KiB 文件与原子重命名目录经独立 512KiB Store DMA 窗口成功提交 CAS"),
+    (r"^vfs-cas-checkout-cmp-ok$", "跨分支切换重挂载后从 Lore CAS 检出 >48KiB 文件逐字节一致"),
+    (r"^shell - Reentrant ScriptOS interactive & script command interpreter$", "从 /data 直接分块加载并执行 >48KiB (79KiB) shell PIE 映像成功"),
+    (r"^vfs-xdev-src-gone$", "跨挂载 EXDEV mv 后源路径已原子移除"),
+    (r"^vfs-xdev-cmp-ok$", "跨挂载 EXDEV mv 流式落地 /tmp (256KiB RamFs) 逐字节一致"),
+    (r"^vfs-ro-mv-denied$", "只读挂载源 mv 立即返回 EROFS 拒绝"),
+    (r"^vfs-ro-no-pollute$", "只读挂载源 mv 被拒后未在目标挂载残留空文件"),
+]:
+    if not re.search(pat, vfs_dec, re.M):
+        sys.exit(f"VFS 解耦验收失败 [{desc}]: 未匹配 {pat!r}\n--- vfs-decouple ---\n{vfs_dec}")
+print(f"[VFS-Decouple Boot2] >48KiB FD streaming ({m_dd_big.group(1)}B), 512KiB Store DMA CAS commit/checkout, atomic dir rename & EXDEV mv verified OK")
 PYR2REBOOT
 python3 - "$FIRST_LOG" "$LOG" <<'PY'
 from pathlib import Path

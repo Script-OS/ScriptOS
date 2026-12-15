@@ -6,14 +6,21 @@
 use core::mem::MaybeUninit;
 
 use crate::cmd::{
-    cmp_first_diff, compute_ls_grid, hex_lower, is_help_opt, is_help_opt_bytes, line_spans,
-    ls_entry_color, mtime_is_newer, name_matches, parse_dd, parse_ls_entry, parse_opts, parse_test,
-    resolve_path, sort_span_order, DdErr, ParseOptsErr, TestErr, TestKind, ARGC_MAX,
+    cmp_first_diff, compute_ls_grid, hex_lower, is_help_opt, is_help_opt_bytes, is_safe_path,
+    line_spans, ls_entry_color, mtime_is_newer, name_matches, parse_dd, parse_ls_entry, parse_opts,
+    parse_test, resolve_path, sort_span_order, DdErr, ParseOptsErr, TestErr, TestKind, ARGC_MAX,
     FIND_MAX_DEPTH, LS_TERM_WIDTH, SHELL_PATH_MAX,
 };
 use crate::file_readers::{collect_args, print_vfs_cmd_err, STDIN_LABEL};
 use sos_app::{is_stdout_captured, stdin_is_present, write};
-use sos_services::{app_vfs::Client, console::putstr, vfs_protocol::ERR_ISDIR};
+use sos_services::{
+    app_vfs::Client,
+    console::putstr,
+    vfs_protocol::{
+        ERR_CAP_DENIED, ERR_ISDIR, ERR_XDEV, VFS_OPEN_CREAT, VFS_OPEN_RDONLY, VFS_OPEN_TRUNC,
+        VFS_OPEN_WRONLY,
+    },
+};
 
 const TREE_LIST_CAP: usize = 2048;
 const MAX_LS_ENTRIES: usize = 128;
@@ -64,11 +71,83 @@ fn dec_width(mut v: u64) -> usize {
     w
 }
 
-/// 仅供 `cp` / `mv` / `dd` 使用的整文件暂存区（函数局部 `.bss`，未引用的命令经链接 GC 剔除）。
-fn copy_file_buf() -> &'static mut [u8; shared::app_fs::CAPACITY] {
-    static mut FILE: [u8; shared::app_fs::CAPACITY] = [0; shared::app_fs::CAPACITY];
+const STREAM_CHUNK: usize = 16 * 1024;
+
+/// 供 `cp` / `mv` / `dd` 流式分块复制使用的 16 KiB 暂存区（函数局部 `.bss`，未引用命令经链接 GC 剔除）。
+fn stream_chunk_buf() -> &'static mut [u8; STREAM_CHUNK] {
+    static mut CHUNK: [u8; STREAM_CHUNK] = [0; STREAM_CHUNK];
     // SAFETY: 每个命令为独立单线程进程，仅在入口顺序借用一次本缓冲。
-    unsafe { &mut *(&raw mut FILE) }
+    unsafe { &mut *(&raw mut CHUNK) }
+}
+
+/// 基于有状态 VFS `OpenFile` 描述符的任意大小文件流式复制；首块预读校验通过后才创建/截断目标文件。
+fn stream_copy_file(cmd: &str, vfs: &mut Client, src: &str, dst: &str) -> Result<u64, ()> {
+    let chunk = stream_chunk_buf();
+    let (src_fd, _) = match vfs.open(src.as_bytes(), VFS_OPEN_RDONLY) {
+        Ok(v) => v,
+        Err(code) => {
+            print_vfs_cmd_err(cmd, src, code, false);
+            return Err(());
+        }
+    };
+    let first_n = match vfs.read_fd(src_fd, chunk) {
+        Ok((n, _)) => n,
+        Err(code) => {
+            let _ = vfs.close(src_fd);
+            print_vfs_cmd_err(cmd, src, code, false);
+            return Err(());
+        }
+    };
+    let (dst_fd, _) = match vfs.open(
+        dst.as_bytes(),
+        VFS_OPEN_WRONLY | VFS_OPEN_CREAT | VFS_OPEN_TRUNC,
+    ) {
+        Ok(v) => v,
+        Err(code) => {
+            let _ = vfs.close(src_fd);
+            print_vfs_cmd_err(cmd, dst, code, true);
+            return Err(());
+        }
+    };
+    let mut total = 0u64;
+    if first_n > 0 {
+        if let Err(code) = vfs.write_all_fd(dst_fd, &chunk[..first_n]) {
+            let _ = vfs.close(dst_fd);
+            let _ = vfs.close(src_fd);
+            print_vfs_cmd_err(cmd, dst, code, true);
+            return Err(());
+        }
+        total += first_n as u64;
+    }
+    if first_n == STREAM_CHUNK && src != dst {
+        loop {
+            let n = match vfs.read_fd(src_fd, chunk) {
+                Ok((n, _)) => n,
+                Err(code) => {
+                    let _ = vfs.close(dst_fd);
+                    let _ = vfs.close(src_fd);
+                    print_vfs_cmd_err(cmd, src, code, false);
+                    return Err(());
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            if let Err(code) = vfs.write_all_fd(dst_fd, &chunk[..n]) {
+                let _ = vfs.close(dst_fd);
+                let _ = vfs.close(src_fd);
+                print_vfs_cmd_err(cmd, dst, code, true);
+                return Err(());
+            }
+            total += n as u64;
+            if n < STREAM_CHUNK {
+                break;
+            }
+        }
+    }
+    let _ = vfs.close(dst_fd);
+    let _ = vfs.close(src_fd);
+    Ok(total)
 }
 
 pub fn clear() -> u32 {
@@ -214,21 +293,10 @@ Example: cp /tmp/a.txt /tmp/b.txt\n",
             return 1;
         }
     };
-    let file = copy_file_buf();
     let mut vfs = Client::new();
-    let n = match vfs.read(src.as_bytes(), file) {
-        Ok(n) => n,
-        Err(code) => {
-            print_vfs_cmd_err("cp", src, code, false);
-            return 1;
-        }
-    };
-    match vfs.write(dst.as_bytes(), &file[..n]) {
+    match stream_copy_file("cp", &mut vfs, src, dst) {
         Ok(_) => 0,
-        Err(code) => {
-            print_vfs_cmd_err("cp", dst, code, true);
-            1
-        }
+        Err(()) => 1,
     }
 }
 
@@ -253,26 +321,31 @@ Example: mv /tmp/old.txt /tmp/new.txt\n",
             return 1;
         }
     };
-    let file = copy_file_buf();
     let mut vfs = Client::new();
-    let n = match vfs.read(src.as_bytes(), file) {
-        Ok(n) => n,
+    match vfs.rename(src.as_bytes(), dst.as_bytes()) {
+        Ok(()) => 0,
+        Err(ERR_XDEV) => {
+            if stream_copy_file("mv", &mut vfs, src, dst).is_err() {
+                return 1;
+            }
+            if src != dst {
+                if let Err(code) = vfs.remove(src.as_bytes()) {
+                    print_vfs_cmd_err("mv", src, code, true);
+                    return 1;
+                }
+            }
+            0
+        }
         Err(code) => {
-            print_vfs_cmd_err("mv", src, code, false);
-            return 1;
-        }
-    };
-    if let Err(code) = vfs.write(dst.as_bytes(), &file[..n]) {
-        print_vfs_cmd_err("mv", dst, code, true);
-        return 1;
-    }
-    if src != dst {
-        if let Err(code) = vfs.remove(src.as_bytes()) {
-            print_vfs_cmd_err("mv", src, code, true);
-            return 1;
+            let target = if code == ERR_CAP_DENIED && is_safe_path(dst) && !is_safe_path(src) {
+                dst
+            } else {
+                src
+            };
+            print_vfs_cmd_err("mv", target, code, true);
+            1
         }
     }
-    0
 }
 
 pub fn dd() -> u32 {
@@ -300,20 +373,11 @@ Example: dd if=/tmp/in.bin of=/tmp/out.bin\n",
             return 1;
         }
     };
-    let file = copy_file_buf();
     let mut vfs = Client::new();
-    let n = match vfs.read(spec.iff.as_bytes(), file) {
-        Ok(n) => n,
-        Err(code) => {
-            print_vfs_cmd_err("dd", spec.iff, code, false);
-            return 1;
-        }
-    };
-    if let Err(code) = vfs.write(spec.of.as_bytes(), &file[..n]) {
-        print_vfs_cmd_err("dd", spec.of, code, true);
+    let Ok(n) = stream_copy_file("dd", &mut vfs, spec.iff, spec.of) else {
         return 1;
-    }
-    write_dec_stdout(n as u64);
+    };
+    write_dec_stdout(n);
     write(b" bytes copied\n");
     0
 }
@@ -389,20 +453,35 @@ Example: cmp /tmp/a /tmp/b\n",
     let ba = unsafe { &mut *(&raw mut BA) };
     let bb = unsafe { &mut *(&raw mut BB) };
     let mut vfs = Client::new();
-    let mut off = 0u32;
-    loop {
-        let na = match vfs.read_at(a.as_bytes(), off, ba) {
-            Ok(n) => n,
+    let (fda, _) = match vfs.open(a.as_bytes(), VFS_OPEN_RDONLY) {
+        Ok(v) => v,
+        Err(code) => {
+            print_vfs_cmd_err("cmp", a, code, false);
+            return 1;
+        }
+    };
+    let (fdb, _) = match vfs.open(b.as_bytes(), VFS_OPEN_RDONLY) {
+        Ok(v) => v,
+        Err(code) => {
+            let _ = vfs.close(fda);
+            print_vfs_cmd_err("cmp", b, code, false);
+            return 1;
+        }
+    };
+    let mut off = 0u64;
+    let rc = loop {
+        let na = match vfs.read_fd(fda, ba) {
+            Ok((n, _)) => n,
             Err(code) => {
                 print_vfs_cmd_err("cmp", a, code, false);
-                return 1;
+                break 1;
             }
         };
-        let nb = match vfs.read_at(b.as_bytes(), off, bb) {
-            Ok(n) => n,
+        let nb = match vfs.read_fd(fdb, bb) {
+            Ok((n, _)) => n,
             Err(code) => {
                 print_vfs_cmd_err("cmp", b, code, false);
-                return 1;
+                break 1;
             }
         };
         match cmp_first_diff(&ba[..na], &bb[..nb]) {
@@ -412,17 +491,17 @@ Example: cmp /tmp/a /tmp/b\n",
                 write(b" ");
                 write(b.as_bytes());
                 write(b" differ: byte ");
-                write_dec_stdout(off as u64 + i as u64);
+                write_dec_stdout(off + i as u64);
                 write(b"\n");
-                return 1;
+                break 1;
             }
-            None if na < CHUNK => return 0,
-            None => match off.checked_add(na as u32) {
-                Some(next) => off = next,
-                None => return 0,
-            },
+            None if na < CHUNK => break 0,
+            None => off = off.saturating_add(na as u64),
         }
-    }
+    };
+    let _ = vfs.close(fdb);
+    let _ = vfs.close(fda);
+    rc
 }
 
 pub fn blake3sum() -> u32 {
@@ -459,11 +538,18 @@ Example: blake3sum /mnt/disk/README.TXT\n",
     match path {
         Some(path) => {
             let mut vfs = Client::new();
-            let mut off = 0u32;
+            let (fd, _) = match vfs.open(path.as_bytes(), VFS_OPEN_RDONLY) {
+                Ok(v) => v,
+                Err(code) => {
+                    print_vfs_cmd_err("blake3sum", path, code, false);
+                    return 1;
+                }
+            };
             loop {
-                let n = match vfs.read_at(path.as_bytes(), off, buf) {
-                    Ok(n) => n,
+                let n = match vfs.read_fd(fd, buf) {
+                    Ok((n, _)) => n,
                     Err(code) => {
+                        let _ = vfs.close(fd);
                         print_vfs_cmd_err("blake3sum", path, code, false);
                         return 1;
                     }
@@ -472,14 +558,11 @@ Example: blake3sum /mnt/disk/README.TXT\n",
                     break;
                 }
                 hasher.update(&buf[..n]);
-                let Some(next) = off.checked_add(n as u32) else {
-                    break;
-                };
-                off = next;
                 if n < CHUNK {
                     break;
                 }
             }
+            let _ = vfs.close(fd);
         }
         None => loop {
             let n = sos_app::read(buf);

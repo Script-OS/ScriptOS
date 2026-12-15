@@ -1,12 +1,27 @@
-//! Workspace-local private file views for running packages.
+//! Per-principal `MountNamespace` construction (`NamespaceBuilder`) & ephemeral package `RamFs` table.
+//!
+//! Replaces the legacy `enum Space` + `STATIC_MOUNTS` + `resolve_mount_target` triple routing split
+//! with genuine Linux-style per-principal `MountNamespace` + `SubtreeFs` bind-mounts:
+//! - **Ordinary sessions (`owner == None`)** mount:
+//!   `/` (`LoreFs`), `/tmp` (`RamFs`), `/bin` (`ImageFs::System`), `/pkg` (`ImageFs::Packages`),
+//!   `/app` (`AppFs`), `/deps` (`DepsFs`), `/mnt` (`SyntheticRootFs`), `/mnt/disk` (`FatFs` if present),
+//!   `/trash` (`LoreBranchViewFs`), and `/shadow` (`LoreBranchViewFs`).
+//! - **Confined packages (`owner == Some(pkg)`, ADR-T2 strict 7-root fence)** do NOT mount `/`,
+//!   `/bin`, `/pkg`, `/trash`, or `/shadow`; instead they mount ONLY `/app`, `/deps`,
+//!   `/data` (`SubtreeFs` -> `LoreFs:/data`), `/safe/<own>` (`SubtreeFs` -> `LoreFs:/pkg/...`),
+//!   `/tmp/<own>` (private `RamFs`), `/mnt`, and `/mnt/disk` (when present), returning
+//!   `VfsError::PermissionDenied` (`ERR_CAP_DENIED`) for any path outside their 7-root fence!
 
 extern crate alloc;
 
 #[cfg(test)]
 use crate::package_image::{MAX_CANDIDATES, OFFICIAL_SOURCE};
+use alloc::rc::Rc;
 use alloc::string::String;
 use fs::fs_impls::ramfs::RamFs;
-use lore_store::{EntryKind, FsError, WorkspaceOverlay};
+use fs::vfs::{
+    FsFlags, FsRef, MountNamespace, SubtreeFs, SyntheticRootFs, VfsError,
+};
 #[cfg(not(test))]
 use sos_services::package_image::{MAX_CANDIDATES, OFFICIAL_SOURCE};
 
@@ -30,149 +45,138 @@ impl<'a> PackageOwner<'a> {
     pub fn is_official(&self) -> bool {
         self.source == OFFICIAL_SOURCE
     }
-}
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Space<'a> {
-    Workspace,
-    Safe,
-    /// 只读回收站挂载：`/trash`（`entry = None`）或 `/trash/<branch>[/<subpath>]`。
-    Trash {
-        entry: Option<(&'a str, &'a str)>,
-    },
-    /// 只读远端影子挂载：`/shadow`（`entry = None`）或 `/shadow/<branch>[/<subpath>]`。
-    Shadow {
-        entry: Option<(&'a str, &'a str)>,
-    },
-    PackageSafe {
-        source: Option<&'a str>,
-        name: &'a str,
-        suffix: &'a str,
-    },
-    PackageTmp {
-        suffix: &'a str,
-    },
-}
-
-fn parse_ro_entry<'a>(rest: &'a str) -> Option<(&'a str, &'a str)> {
-    if rest.is_empty() {
-        None
-    } else if let Some(end) = rest.find('/') {
-        Some((&rest[..end], &rest[end..]))
-    } else {
-        Some((rest, "/"))
-    }
-}
-
-/// The caller has already validated the absolute path. Ordinary processes use
-/// their existing trees, even if a workspace file has the same name as a package.
-/// Official packages own `/safe/<name>` and `/tmp/<name>`; third-party packages
-/// own `/safe/<source>/<name>` and `/tmp/<source>/<name>` and can never touch
-/// official paths even when sharing the same short name.
-pub fn space<'a>(path: &'a str, owner: Option<PackageOwner<'_>>) -> Option<Space<'a>> {
-    let relative = path.strip_prefix('/')?;
-    let (mount, rest) = relative.split_once('/').unwrap_or((relative, ""));
-    let Some(owner) = owner else {
-        if mount == "trash" {
-            return Some(Space::Trash {
-                entry: parse_ro_entry(rest),
-            });
-        }
-        if mount == "shadow" {
-            return Some(Space::Shadow {
-                entry: parse_ro_entry(rest),
-            });
-        }
-        return Some(if mount == "safe" {
-            Space::Safe
+    /// Canonical `/safe/<own>` mountpoint visible inside this package's namespace.
+    pub fn safe_mountpoint(&self) -> String {
+        if self.is_official() {
+            alloc::format!("/safe/{}", self.name)
         } else {
-            Space::Workspace
-        });
-    };
-    // ADR-T2：受限包实例仅允许看见 7 根受限命名空间内的已挂载视图
-    // （`/app`、`/deps`、`/data`、`/safe/<own>`、`/tmp/<own>`、`/mnt`），
-    // 严禁越界窥探 `/`、`/pkg`、`/bin`、`/trash`、`/shadow` 或根 LoreFS 任意文件。
-    if matches!(mount, "app" | "deps" | "data" | "mnt") {
-        return Some(Space::Workspace);
+            alloc::format!("/safe/{}/{}", self.source, self.name)
+        }
     }
-    if mount != "safe" && mount != "tmp" {
-        return None;
+
+    /// Canonical `/tmp/<own>` mountpoint visible inside this package's namespace.
+    pub fn tmp_mountpoint(&self) -> String {
+        if self.is_official() {
+            alloc::format!("/tmp/{}", self.name)
+        } else {
+            alloc::format!("/tmp/{}/{}", self.source, self.name)
+        }
     }
-    let (source, name, suffix) = if owner.is_official() {
-        let end = rest.find('/').unwrap_or(rest.len());
-        let (name, suffix) = rest.split_at(end);
-        if name != owner.name {
-            return None;
+
+    /// Backing subtree path inside `LoreFs` (concealed behind the read-only `/pkg` mount in
+    /// ordinary workspace views so ordinary `/safe/<name>` files never collide with package data).
+    pub fn safe_backing_subroot(&self) -> String {
+        if self.is_official() {
+            alloc::format!("/pkg/{}", self.name)
+        } else {
+            alloc::format!("/pkg/@src/{}/{}", self.source, self.name)
         }
-        (None, name, suffix)
-    } else {
-        let (src, after_src) = rest.split_once('/')?;
-        if src != owner.source {
-            return None;
-        }
-        let end = after_src.find('/').unwrap_or(after_src.len());
-        let (name, suffix) = after_src.split_at(end);
-        if name != owner.name {
-            return None;
-        }
-        (Some(src), name, suffix)
-    };
-    if mount == "safe" {
-        Some(Space::PackageSafe {
-            source,
-            name,
-            suffix,
-        })
-    } else {
-        Some(Space::PackageTmp {
-            suffix: if suffix.is_empty() { "/" } else { suffix },
-        })
     }
 }
 
-fn ensure_dir(overlay: &mut WorkspaceOverlay, dir: &str, mtime: u64) -> Result<(), FsError> {
-    match overlay.stat_meta(dir) {
-        Ok((EntryKind::Dir, _, _)) => Ok(()),
-        Ok(_) => Err(FsError::NotADirectory {
-            path: String::from(dir),
-        }),
-        Err(FsError::NotFound { .. }) => overlay.mkdir(dir, mtime),
-        Err(error) => Err(error),
+/// Determine whether accessing `abs_path` requires a timeboxed `CAP_SAFE_ACCESS` lease,
+/// returning the canonical `/safe...` scope path to query against `service-pm` PDP.
+///
+/// Covers direct `/safe[/*]` as well as archived/shadow snapshots `/trash/<br>/safe[/*]`
+/// and `/shadow/<br>/safe[/*]`.
+pub fn safe_lease_scope(abs_path: &str) -> Option<&str> {
+    if abs_path == "/safe" || abs_path.starts_with("/safe/") {
+        return Some(abs_path);
     }
+    for prefix in ["/trash/", "/shadow/"] {
+        if let Some(rest) = abs_path.strip_prefix(prefix) {
+            if let Some((_branch, after_branch)) = rest.split_once('/') {
+                let sub = &rest[rest.len() - after_branch.len() - 1..];
+                if sub == "/safe" || sub.starts_with("/safe/") {
+                    return Some(sub);
+                }
+            }
+        }
+    }
+    None
 }
 
-/// The read-only pkgfs mount covers this Lore subtree in the ordinary workspace view.
-/// Official packages store under `/pkg/<name>`; third-party packages store under
-/// `/pkg/@src/<source>/<name>` so they can never collide with official packages.
-pub fn safe_backing(
-    overlay: &mut WorkspaceOverlay,
-    source: Option<&str>,
-    name: &str,
-    suffix: &str,
-    mtime: u64,
-) -> Result<String, FsError> {
-    let mut root = match source {
+/// Inputs for constructing a caller's per-principal `MountNamespace`.
+pub struct NamespaceInputs<'a> {
+    pub owner: Option<PackageOwner<'a>>,
+    pub lore_fs: FsRef,
+    pub workspace_tmp: FsRef,
+    pub package_tmp: Option<FsRef>,
+    pub bin_fs: FsRef,
+    pub pkg_fs: FsRef,
+    pub app_fs: FsRef,
+    pub deps_fs: FsRef,
+    pub fat_fs: Option<FsRef>,
+    pub trash_fs: FsRef,
+    pub shadow_fs: FsRef,
+}
+
+/// Assemble the per-principal `MountNamespace` for an incoming VFS operation.
+pub fn build_principal_namespace(inp: NamespaceInputs<'_>) -> Result<MountNamespace, VfsError> {
+    match inp.owner {
         None => {
-            let root = alloc::format!("/pkg/{name}");
-            for dir in ["/pkg", root.as_str()] {
-                ensure_dir(overlay, dir, mtime)?;
+            let mut ns = MountNamespace::new(VfsError::BadPath);
+            ns.mount("/", inp.lore_fs, FsFlags::empty())?;
+            ns.mount("/tmp", inp.workspace_tmp, FsFlags::empty())?;
+            ns.mount("/bin", inp.bin_fs, FsFlags::RDONLY)?;
+            ns.mount("/pkg", inp.pkg_fs, FsFlags::RDONLY)?;
+            ns.mount("/app", inp.app_fs, FsFlags::RDONLY)?;
+            ns.mount("/deps", inp.deps_fs, FsFlags::RDONLY)?;
+            ns.mount(
+                "/mnt",
+                Rc::new(SyntheticRootFs::new("mntfs", 0x5_0000)),
+                FsFlags::RDONLY,
+            )?;
+            if let Some(fat) = inp.fat_fs {
+                ns.mount("/mnt/disk", fat, FsFlags::empty())?;
             }
-            root
+            ns.mount("/trash", inp.trash_fs, FsFlags::RDONLY)?;
+            ns.mount("/shadow", inp.shadow_fs, FsFlags::RDONLY)?;
+            Ok(ns)
         }
-        Some(src) => {
-            let src_dir = alloc::format!("/pkg/@src/{src}");
-            let root = alloc::format!("{src_dir}/{name}");
-            for dir in ["/pkg", "/pkg/@src", src_dir.as_str(), root.as_str()] {
-                ensure_dir(overlay, dir, mtime)?;
+        Some(owner) => {
+            let mut ns = MountNamespace::new(VfsError::PermissionDenied);
+            ns.mount("/app", inp.app_fs, FsFlags::RDONLY)?;
+            ns.mount("/deps", inp.deps_fs, FsFlags::RDONLY)?;
+            ns.mount(
+                "/data",
+                Rc::new(SubtreeFs::new(
+                    inp.lore_fs.clone(),
+                    "/data",
+                    FsFlags::empty(),
+                    true,
+                )),
+                FsFlags::empty(),
+            )?;
+            ns.mount(
+                &owner.safe_mountpoint(),
+                Rc::new(SubtreeFs::new(
+                    inp.lore_fs,
+                    owner.safe_backing_subroot(),
+                    FsFlags::empty(),
+                    true,
+                )),
+                FsFlags::empty(),
+            )?;
+            if let Some(pkg_tmp) = inp.package_tmp {
+                ns.mount(&owner.tmp_mountpoint(), pkg_tmp, FsFlags::empty())?;
             }
-            root
+            ns.mount(
+                "/mnt",
+                Rc::new(SyntheticRootFs::new("mntfs", 0x5_0000)),
+                FsFlags::RDONLY,
+            )?;
+            if let Some(fat) = inp.fat_fs {
+                ns.mount("/mnt/disk", fat, FsFlags::empty())?;
+            }
+            Ok(ns)
         }
-    };
-    root.push_str(suffix);
-    Ok(root)
+    }
 }
 
-/// Each live `(source, name)` has an independent ramfs. Only identities that use it allocate an arena.
+/// Each live `(source, name)` package identity owns an independent volatile `RamFs` arena,
+/// lazily allocated on first access and destroyed when the last instance of that package exits.
 pub struct PackageTemps([Option<RamFs>; MAX_CANDIDATES]);
 
 impl PackageTemps {
@@ -195,185 +199,117 @@ impl PackageTemps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fs::vfs::{FileSystem, NodeKind};
+    use fs::vfs::SyntheticRootFs;
 
-    #[test]
-    fn private_safe_data_survives_commit_beside_an_ordinary_namesake_and_third_party_source() {
-        use lore_store::{MemBackend, Repo};
-        let mut store = Repo::new(MemBackend::new());
-        let mut a = WorkspaceOverlay::empty(0);
-        let mut b = WorkspaceOverlay::empty(1);
-        a.mkdir("/safe", 1).unwrap();
-        a.write("/safe/key.txt", b"ordinary", 1).unwrap();
-        let private = safe_backing(&mut a, None, "key.txt", "/value", 2).unwrap();
-        a.write(&private, b"private", 2).unwrap();
-        let third_party =
-            safe_backing(&mut a, Some("community"), "key.txt", "/value", 2).unwrap();
-        a.write(&third_party, b"community-val", 2).unwrap();
-        let snapshot = a.commit(&mut store).unwrap();
-        let mut mounted = WorkspaceOverlay::mount(0, &store, snapshot).unwrap();
-        let same = safe_backing(&mut mounted, None, "key.txt", "/value", 3).unwrap();
-        let same_tp =
-            safe_backing(&mut mounted, Some("community"), "key.txt", "/value", 3).unwrap();
-        assert_eq!(mounted.read(&store, &same).unwrap(), b"private");
-        assert_eq!(mounted.read(&store, &same_tp).unwrap(), b"community-val");
-        assert_eq!(mounted.read(&store, "/safe/key.txt").unwrap(), b"ordinary");
-        assert_eq!(mounted.ls("/safe").unwrap().len(), 1);
-        assert_eq!(mounted.dirty_count(), 0);
-        let other = safe_backing(&mut b, None, "key.txt", "/value", 3).unwrap();
-        assert!(matches!(
-            b.read(&store, &other),
-            Err(FsError::NotFound { .. })
-        ));
+    fn dummy_ro(name: &'static str) -> FsRef {
+        Rc::new(SyntheticRootFs::new(name, 0x9000))
     }
 
     #[test]
-    fn package_views_require_complete_owner_and_isolate_third_party_sources() {
-        let official_a = Some(PackageOwner::official("a"));
-        let community_a = Some(PackageOwner {
-            source: "community",
-            name: "a",
-        });
+    fn safe_lease_scope_covers_direct_and_branch_snapshots() {
+        assert_eq!(safe_lease_scope("/safe"), Some("/safe"));
+        assert_eq!(safe_lease_scope("/safe/vault/key"), Some("/safe/vault/key"));
         assert_eq!(
-            space("/safe/a/f", official_a),
-            Some(Space::PackageSafe {
-                source: None,
-                name: "a",
-                suffix: "/f"
-            })
+            safe_lease_scope("/trash/ws-old/safe/key.txt"),
+            Some("/safe/key.txt")
         );
-        assert_eq!(
-            space("/tmp/a", official_a),
-            Some(Space::PackageTmp { suffix: "/" })
-        );
-        assert_eq!(
-            space("/tmp/a/n/f", official_a),
-            Some(Space::PackageTmp { suffix: "/n/f" })
-        );
-        for path in [
-            "/safe",
-            "/safe/ab",
-            "/safe/community/a/f",
-            "/tmp",
-            "/tmp/b/f",
-            "/tmp/.pipe",
-        ] {
-            assert_eq!(space(path, official_a), None);
-        }
-        // Third-party `community/a` MUST NOT access official `/safe/a` or `/tmp/a`!
-        for path in ["/safe/a/f", "/safe/a", "/tmp/a/f", "/safe/other/a/f"] {
-            assert_eq!(space(path, community_a), None);
-        }
-        assert_eq!(
-            space("/safe/community/a/f", community_a),
-            Some(Space::PackageSafe {
-                source: Some("community"),
-                name: "a",
-                suffix: "/f"
-            })
-        );
-        assert_eq!(
-            space("/tmp/community/a/live", community_a),
-            Some(Space::PackageTmp { suffix: "/live" })
-        );
-        for path in ["/data", "/data/a", "/app", "/app/manifest", "/deps", "/mnt/disk/f"] {
-            assert_eq!(space(path, official_a), Some(Space::Workspace));
-            assert_eq!(space(path, community_a), Some(Space::Workspace));
-        }
-        for forbidden in [
-            "/",
-            "/pkg",
-            "/pkg/a",
-            "/bin",
-            "/bin/ls",
-            "/trash",
-            "/trash/ws-full",
-            "/shadow",
-            "/shadow/peer-b",
-            "/safehouse/file",
-            "/tmpfile",
-            "/note.txt",
-        ] {
-            assert_eq!(space(forbidden, official_a), None, "must block {forbidden}");
-            assert_eq!(space(forbidden, community_a), None, "must block {forbidden}");
-        }
-        assert_eq!(space("/safe/key.txt", None), Some(Space::Safe));
-        assert_eq!(space("/tmp/.pipe", None), Some(Space::Workspace));
-        assert_eq!(
-            space("/tmp/.pipe", Some(PackageOwner::official(".pipe"))),
-            Some(Space::PackageTmp { suffix: "/" })
-        );
-        assert_eq!(space("/trash", None), Some(Space::Trash { entry: None }));
-        assert_eq!(
-            space("/trash/ws-full", None),
-            Some(Space::Trash {
-                entry: Some(("ws-full", "/"))
-            })
-        );
-        assert_eq!(
-            space("/trash/ws-full/data/seed/cfg.txt", None),
-            Some(Space::Trash {
-                entry: Some(("ws-full", "/data/seed/cfg.txt"))
-            })
-        );
-        assert_eq!(space("/trashcan/x", None), Some(Space::Workspace));
-        assert_eq!(space("/shadow", None), Some(Space::Shadow { entry: None }));
-        assert_eq!(
-            space("/shadow/peer-b", None),
-            Some(Space::Shadow {
-                entry: Some(("peer-b", "/"))
-            })
-        );
-        assert_eq!(
-            space("/shadow/peer-b/data/sync/peer.txt", None),
-            Some(Space::Shadow {
-                entry: Some(("peer-b", "/data/sync/peer.txt"))
-            })
-        );
-        assert_eq!(space("/shadowbox/x", None), Some(Space::Workspace));
+        assert_eq!(safe_lease_scope("/shadow/peer-b/safe"), Some("/safe"));
+        assert_eq!(safe_lease_scope("/data/safe.txt"), None);
+        assert_eq!(safe_lease_scope("/trash/ws-old/data/a"), None);
     }
 
     #[test]
-    fn release_drops_only_one_names_tree_and_preserves_workspace_files() {
+    fn principal_namespaces_isolate_ordinary_and_third_party_package_views() {
+        let lore_backing: FsRef = Rc::new(RamFs::new());
+        let ws_tmp: FsRef = Rc::new(RamFs::new());
         let mut temps = PackageTemps::new();
-        let workspace = RamFs::new();
-        let workspace_root = workspace.root_inode();
-        workspace_root
-            .create("same", NodeKind::File)
-            .unwrap()
-            .write_at(0, b"W")
+
+        // Ordinary session writes `/safe/key.txt` -> lives at `/safe/key.txt` in lore_backing.
+        let ordinary_ns = build_principal_namespace(NamespaceInputs {
+            owner: None,
+            lore_fs: lore_backing.clone(),
+            workspace_tmp: ws_tmp.clone(),
+            package_tmp: None,
+            bin_fs: dummy_ro("sysimg"),
+            pkg_fs: dummy_ro("pkgfs"),
+            app_fs: dummy_ro("appfs"),
+            deps_fs: dummy_ro("depsfs"),
+            fat_fs: None,
+            trash_fs: dummy_ro("lore-ro"),
+            shadow_fs: dummy_ro("lore-ro"),
+        })
+        .unwrap();
+        ordinary_ns.mkdir("/safe", 1).unwrap();
+        ordinary_ns
+            .write_path("/safe/key.txt", 0, false, true, b"ordinary", 2)
             .unwrap();
-        for (id, value) in [(1, b"A"), (2, b"B")] {
-            let root = temps.mount(id).unwrap().root_inode();
-            let sub = root.create("same", NodeKind::Dir).unwrap();
-            sub.create("file", NodeKind::File)
-                .unwrap()
-                .write_at(0, value)
-                .unwrap();
-        }
+
+        // Official package `key.txt` writes `/safe/key.txt/value` -> stored under `/pkg/key.txt/value`!
+        let off_ns = build_principal_namespace(NamespaceInputs {
+            owner: Some(PackageOwner::official("key.txt")),
+            lore_fs: lore_backing.clone(),
+            workspace_tmp: ws_tmp.clone(),
+            package_tmp: temps.mount(1).map(|r| Rc::new(r) as FsRef),
+            bin_fs: dummy_ro("sysimg"),
+            pkg_fs: dummy_ro("pkgfs"),
+            app_fs: dummy_ro("appfs"),
+            deps_fs: dummy_ro("depsfs"),
+            fat_fs: None,
+            trash_fs: dummy_ro("lore-ro"),
+            shadow_fs: dummy_ro("lore-ro"),
+        })
+        .unwrap();
+        off_ns
+            .write_path("/safe/key.txt/value", 0, false, true, b"official-priv", 3)
+            .unwrap();
+
+        // Third-party `community/key.txt` cannot touch official `/safe/key.txt/*` and stores
+        // under `/pkg/@src/community/key.txt/value`!
+        let tp_ns = build_principal_namespace(NamespaceInputs {
+            owner: Some(PackageOwner {
+                source: "community",
+                name: "key.txt",
+            }),
+            lore_fs: lore_backing.clone(),
+            workspace_tmp: ws_tmp,
+            package_tmp: temps.mount(2).map(|r| Rc::new(r) as FsRef),
+            bin_fs: dummy_ro("sysimg"),
+            pkg_fs: dummy_ro("pkgfs"),
+            app_fs: dummy_ro("appfs"),
+            deps_fs: dummy_ro("depsfs"),
+            fat_fs: None,
+            trash_fs: dummy_ro("lore-ro"),
+            shadow_fs: dummy_ro("lore-ro"),
+        })
+        .unwrap();
+        assert_eq!(
+            tp_ns.stat("/safe/key.txt/value"),
+            Err(VfsError::PermissionDenied)
+        );
+        assert_eq!(tp_ns.stat("/bin/ls"), Err(VfsError::PermissionDenied));
+        assert_eq!(tp_ns.stat("/trash"), Err(VfsError::PermissionDenied));
+        tp_ns
+            .write_path(
+                "/safe/community/key.txt/value",
+                0,
+                false,
+                true,
+                b"community-priv",
+                4,
+            )
+            .unwrap();
+
+        // Ordinary `/safe/key.txt` remains completely untouched!
+        let mut buf = [0u8; 32];
+        let n = ordinary_ns.read_at("/safe/key.txt", 0, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"ordinary");
+
+        // Releasing package tmp resets its volatile RamFs cleanly on next mount.
+        off_ns
+            .write_path("/tmp/key.txt/ephemeral", 0, false, true, b"temp", 5)
+            .unwrap();
         temps.release(1).unwrap();
-        assert!(temps
-            .mount(1)
-            .unwrap()
-            .root_inode()
-            .readdir_at(0)
-            .unwrap()
-            .is_empty());
-        let mut byte = [0];
-        let second = temps.mount(2).unwrap().root_inode();
-        second
-            .lookup("same")
-            .unwrap()
-            .lookup("file")
-            .unwrap()
-            .read_at(0, &mut byte)
-            .unwrap();
-        assert_eq!(&byte, b"B");
-        workspace_root
-            .lookup("same")
-            .unwrap()
-            .read_at(0, &mut byte)
-            .unwrap();
-        assert_eq!(&byte, b"W");
+        let fresh_tmp = temps.mount(1).unwrap();
+        assert_eq!(fresh_tmp.used_bytes(), 0);
     }
 }

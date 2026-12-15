@@ -18,7 +18,7 @@ use alloc::vec::Vec;
 use crate::backend::{BackendError, StoreBackend};
 use crate::fs::{
     check_path, parse_tree, serialize_tree, validate_tree_namespace, EntryKind, FsEntry, FsError,
-    FsStore, MAX_TREE_BYTES,
+    FsStore, MAX_FILE_BYTES, MAX_TREE_BYTES,
 };
 use crate::hash::Hash;
 use crate::store::{is_valid_branch_name, Error, Repo};
@@ -87,6 +87,7 @@ pub struct WorkspaceOverlay {
     base_tree: Vec<FsEntry>,
     deltas: BTreeMap<String, OverlayDelta>,
     tree_cap: usize,
+    file_cap: usize,
 }
 
 impl WorkspaceOverlay {
@@ -98,6 +99,7 @@ impl WorkspaceOverlay {
             base_tree: Vec::new(),
             deltas: BTreeMap::new(),
             tree_cap: MAX_TREE_BYTES,
+            file_cap: MAX_FILE_BYTES,
         }
     }
 
@@ -121,12 +123,19 @@ impl WorkspaceOverlay {
             base_tree,
             deltas: BTreeMap::new(),
             tree_cap: MAX_TREE_BYTES,
+            file_cap: MAX_FILE_BYTES,
         })
     }
 
     /// 自定义序列化目录树字节上限（用于受限 IPC 共享窗口）。
     pub fn with_tree_cap(mut self, tree_cap: usize) -> Self {
         self.tree_cap = tree_cap;
+        self
+    }
+
+    /// 自定义单文件字节上限。
+    pub fn with_file_cap(mut self, file_cap: usize) -> Self {
+        self.file_cap = file_cap;
         self
     }
 
@@ -138,6 +147,7 @@ impl WorkspaceOverlay {
             base_tree: self.base_tree.clone(),
             deltas: self.deltas.clone(),
             tree_cap: self.tree_cap,
+            file_cap: self.file_cap,
         }
     }
 
@@ -231,10 +241,62 @@ impl WorkspaceOverlay {
         }
     }
 
-    /// 在当前 Workspace Overlay 内写入文件（纯内存增量，不立即写底层 Store）。
+    /// 按偏移零拷贝切片读取文件内容（命中本地 `OverlayDelta::File` 时免整文件 `Vec` 克隆）。
+    pub fn read_at<S: FsStore>(
+        &self,
+        store: &S,
+        path: &str,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<usize, FsError> {
+        check_path(path, false)?;
+        let mut copy_slice = |bytes: &[u8]| -> usize {
+            let Ok(start) = usize::try_from(offset) else {
+                return 0;
+            };
+            if start >= bytes.len() || out.is_empty() {
+                return 0;
+            }
+            let n = (bytes.len() - start).min(out.len());
+            out[..n].copy_from_slice(&bytes[start..start + n]);
+            n
+        };
+        if let Some(delta) = self.deltas.get(path) {
+            return match delta {
+                OverlayDelta::File { data, .. } => Ok(copy_slice(data)),
+                OverlayDelta::PutRef { object, .. } => {
+                    let data = store.checkout_content(object)?;
+                    Ok(copy_slice(&data))
+                }
+                OverlayDelta::Dir { .. } => Err(FsError::IsADirectory {
+                    path: path.to_string(),
+                }),
+                OverlayDelta::Whiteout { .. } => Err(FsError::NotFound {
+                    path: path.to_string(),
+                }),
+            };
+        }
+        match self.find_base(path) {
+            Some(e) if e.kind == EntryKind::File => {
+                let data = store.checkout_content(&e.object)?;
+                Ok(copy_slice(&data))
+            }
+            Some(_) => Err(FsError::IsADirectory {
+                path: path.to_string(),
+            }),
+            None => Err(FsError::NotFound {
+                path: path.to_string(),
+            }),
+        }
+    }
+
+    /// 在当前 Workspace Overlay 内写入整文件（纯内存增量，不立即写底层 Store）。
     pub fn write(&mut self, path: &str, data: &[u8], mtime: u64) -> Result<(), FsError> {
         check_path(path, false)?;
         self.require_parent_dir(path)?;
+        if data.len() > self.file_cap {
+            return Err(FsError::NoSpace);
+        }
         if matches!(self.stat_meta(path), Ok((EntryKind::Dir, _, _))) {
             return Err(FsError::IsADirectory {
                 path: path.to_string(),
@@ -244,6 +306,112 @@ impl WorkspaceOverlay {
             path.to_string(),
             OverlayDelta::File {
                 data: data.to_vec(),
+                mtime,
+            },
+        );
+        Ok(())
+    }
+
+    /// 按偏移原地更新或扩展文件内容（已物化在 Overlay 中时 O(data.len()) 原地改写，零整文件重拷贝；
+    /// 未物化基线/`PutRef` 文件仅在首次局部修改时 COW 检出一次）。
+    pub fn write_at<S: FsStore>(
+        &mut self,
+        store: &S,
+        path: &str,
+        offset: u64,
+        data: &[u8],
+        mtime: u64,
+    ) -> Result<usize, FsError> {
+        check_path(path, false)?;
+        self.require_parent_dir(path)?;
+        let start = usize::try_from(offset).map_err(|_| FsError::BadPath {
+            path: path.to_string(),
+        })?;
+        let end = start.checked_add(data.len()).ok_or_else(|| FsError::BadPath {
+            path: path.to_string(),
+        })?;
+        if end > self.file_cap {
+            return Err(FsError::NoSpace);
+        }
+        if let Some(OverlayDelta::File {
+            data: existing,
+            mtime: ts,
+        }) = self.deltas.get_mut(path)
+        {
+            if end > existing.len() {
+                existing.resize(end, 0);
+            }
+            if !data.is_empty() {
+                existing[start..end].copy_from_slice(data);
+            }
+            *ts = mtime;
+            return Ok(data.len());
+        }
+        let mut materialized = match self.read(store, path) {
+            Ok(bytes) => bytes,
+            Err(FsError::NotFound { .. }) => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        if end > materialized.len() {
+            materialized.resize(end, 0);
+        }
+        if !data.is_empty() {
+            materialized[start..end].copy_from_slice(data);
+        }
+        self.deltas.insert(
+            path.to_string(),
+            OverlayDelta::File {
+                data: materialized,
+                mtime,
+            },
+        );
+        Ok(data.len())
+    }
+
+    /// 截断或零扩展普通文件长度（`new_size == 0` 时无需检出底层 CAS 块，O(1) 置空）。
+    pub fn truncate<S: FsStore>(
+        &mut self,
+        store: &S,
+        path: &str,
+        new_size: u64,
+        mtime: u64,
+    ) -> Result<(), FsError> {
+        check_path(path, false)?;
+        let target_len = usize::try_from(new_size).map_err(|_| FsError::BadPath {
+            path: path.to_string(),
+        })?;
+        if target_len > self.file_cap {
+            return Err(FsError::NoSpace);
+        }
+        match self.stat_meta(path)? {
+            (EntryKind::Dir, _, _) => {
+                return Err(FsError::IsADirectory {
+                    path: path.to_string(),
+                });
+            }
+            (EntryKind::File, _, _) => {}
+        }
+        if target_len == 0 {
+            self.deltas.insert(
+                path.to_string(),
+                OverlayDelta::File {
+                    data: Vec::new(),
+                    mtime,
+                },
+            );
+            return Ok(());
+        }
+        if let Some(OverlayDelta::File { data, mtime: ts }) = self.deltas.get_mut(path) {
+            data.resize(target_len, 0);
+            *ts = mtime;
+            return Ok(());
+        }
+        let mut bytes = self.read(store, path)?;
+        bytes.resize(target_len, 0);
+        self.deltas.insert(
+            path.to_string(),
+            OverlayDelta::File {
+                data: bytes,
                 mtime,
             },
         );
@@ -264,6 +432,48 @@ impl WorkspaceOverlay {
         Ok(())
     }
 
+    fn delete_checked(&mut self, path: &str, mtime: u64) {
+        if self.find_base(path).is_some() {
+            self.deltas
+                .insert(path.to_string(), OverlayDelta::Whiteout { mtime });
+        } else {
+            self.deltas.remove(path);
+        }
+    }
+
+    /// 严格删除非目录文件（POSIX `unlink`：若目标为目录则返回 `IsADirectory`）。
+    pub fn unlink(&mut self, path: &str, mtime: u64) -> Result<(), FsError> {
+        check_path(path, false)?;
+        match self.stat_meta(path)? {
+            (EntryKind::File, _, _) => {
+                self.delete_checked(path, mtime);
+                Ok(())
+            }
+            (EntryKind::Dir, _, _) => Err(FsError::IsADirectory {
+                path: path.to_string(),
+            }),
+        }
+    }
+
+    /// 严格删除空目录（POSIX `rmdir`：文件返回 `NotADirectory`，非空目录返回 `NotEmpty`）。
+    pub fn rmdir(&mut self, path: &str, mtime: u64) -> Result<(), FsError> {
+        check_path(path, false)?;
+        match self.stat_meta(path)? {
+            (EntryKind::File, _, _) => Err(FsError::NotADirectory {
+                path: path.to_string(),
+            }),
+            (EntryKind::Dir, _, _) => {
+                if !self.ls(path)?.is_empty() {
+                    return Err(FsError::NotEmpty {
+                        path: path.to_string(),
+                    });
+                }
+                self.delete_checked(path, mtime);
+                Ok(())
+            }
+        }
+    }
+
     /// 在当前 Workspace Overlay 内删除文件或空目录（若底层存在则写入 Whiteout 墓碑，否则直接移除本地脏项）。
     pub fn rm(&mut self, path: &str, mtime: u64) -> Result<(), FsError> {
         check_path(path, false)?;
@@ -277,11 +487,107 @@ impl WorkspaceOverlay {
                 }
             }
         }
-        if self.find_base(path).is_some() {
-            self.deltas
-                .insert(path.to_string(), OverlayDelta::Whiteout { mtime });
-        } else {
-            self.deltas.remove(path);
+        self.delete_checked(path, mtime);
+        Ok(())
+    }
+
+    /// 原子重命名/移动文件或整个目录子树（基线 CAS 文件自动升级为零拷贝 `PutRef`，0 磁盘读取、0 新增块）。
+    pub fn rename(&mut self, src: &str, dst: &str, mtime: u64) -> Result<(), FsError> {
+        check_path(src, false)?;
+        check_path(dst, false)?;
+        self.require_parent_dir(dst)?;
+        let (src_kind, _, _) = self.stat_meta(src)?;
+        if src == dst {
+            return Ok(());
+        }
+        if path_matches_prefix(dst, src) {
+            return Err(FsError::BadPath {
+                path: dst.to_string(),
+            });
+        }
+        if let Ok((dst_kind, _, _)) = self.stat_meta(dst) {
+            match (src_kind, dst_kind) {
+                (EntryKind::Dir, EntryKind::File) => {
+                    return Err(FsError::NotADirectory {
+                        path: dst.to_string(),
+                    });
+                }
+                (EntryKind::File, EntryKind::Dir) => {
+                    return Err(FsError::IsADirectory {
+                        path: dst.to_string(),
+                    });
+                }
+                (EntryKind::Dir, EntryKind::Dir) => {
+                    if !self.ls(dst)?.is_empty() {
+                        return Err(FsError::NotEmpty {
+                            path: dst.to_string(),
+                        });
+                    }
+                    self.delete_checked(dst, mtime);
+                }
+                (EntryKind::File, EntryKind::File) => {
+                    self.delete_checked(dst, mtime);
+                }
+            }
+        }
+
+        // Collect all live nodes in `src` (single file or full directory subtree).
+        let mut effective: Vec<(String, OverlayDelta)> = Vec::new();
+        for e in &self.base_tree {
+            if path_matches_prefix(&e.path, src) {
+                if matches!(self.deltas.get(&e.path), Some(OverlayDelta::Whiteout { .. })) {
+                    continue;
+                }
+                if self.deltas.contains_key(&e.path) {
+                    continue;
+                }
+                let synthesized = match e.kind {
+                    EntryKind::Dir => OverlayDelta::Dir { mtime },
+                    EntryKind::File => OverlayDelta::PutRef {
+                        object: e.object,
+                        size: e.size,
+                        mtime,
+                    },
+                };
+                effective.push((e.path.clone(), synthesized));
+            }
+        }
+        for (dpath, delta) in &self.deltas {
+            if path_matches_prefix(dpath, src) {
+                if let Some(cloned) = match delta {
+                    OverlayDelta::Whiteout { .. } => None,
+                    OverlayDelta::Dir { .. } => Some(OverlayDelta::Dir { mtime }),
+                    OverlayDelta::File { data, .. } => Some(OverlayDelta::File {
+                        data: data.clone(),
+                        mtime,
+                    }),
+                    OverlayDelta::PutRef { object, size, .. } => Some(OverlayDelta::PutRef {
+                        object: *object,
+                        size: *size,
+                        mtime,
+                    }),
+                } {
+                    effective.push((dpath.clone(), cloned));
+                }
+            }
+        }
+
+        // Delete all source paths (marking base entries with Whiteout).
+        let src_paths: Vec<String> = effective.iter().map(|(p, _)| p.clone()).collect();
+        for p in src_paths {
+            self.delete_checked(&p, mtime);
+        }
+
+        // Re-insert relocated entries under `dst`.
+        for (old_path, new_delta) in effective {
+            let tail = &old_path[src.len()..];
+            let mut new_path = String::with_capacity(dst.len() + tail.len());
+            new_path.push_str(dst);
+            new_path.push_str(tail);
+            if new_path.len() > crate::fs::PATH_MAX {
+                return Err(FsError::BadPath { path: new_path });
+            }
+            self.deltas.insert(new_path, new_delta);
         }
         Ok(())
     }
@@ -458,6 +764,7 @@ impl WorkspaceOverlay {
             base_tree: self.base_tree.clone(),
             deltas: BTreeMap::new(),
             tree_cap: self.tree_cap,
+            file_cap: self.file_cap,
         };
 
         for entry in &other_tree {
@@ -1243,5 +1550,47 @@ mod tests {
             parent.read(&repo, "/data/child-only.txt").unwrap(),
             b"from-child"
         );
+    }
+
+    #[test]
+    fn multi_chunk_large_file_write_at_truncate_and_zero_copy_cas_rename() {
+        let mut repo = Repo::new(MemBackend::new());
+        let mut ov = WorkspaceOverlay::empty(0);
+        ov.mkdir("/data", 1).unwrap();
+
+        // Stream a 160 KiB file (> 3x legacy 48,640 B cap!) via 32 KiB write_at chunks.
+        let chunk = [0x3Cu8; 32 * 1024];
+        for i in 0..5 {
+            ov.write_at(&repo, "/data/large.bin", (i * 32 * 1024) as u64, &chunk, 2 + i)
+                .unwrap();
+        }
+        assert_eq!(ov.stat_meta("/data/large.bin").unwrap().1, 160 * 1024);
+        let root1 = ov.commit(&mut repo).unwrap();
+
+        // Remount and zero-copy rename the entire `/data` subtree to `/archive` -> 0 new file chunk puts!
+        let mut ov2 = WorkspaceOverlay::mount(0, &repo, root1).unwrap();
+        let puts_before = repo.stats().puts;
+        ov2.rename("/data", "/archive", 20).unwrap();
+        assert!(matches!(
+            ov2.stat_meta("/data/large.bin"),
+            Err(FsError::NotFound { .. })
+        ));
+        assert_eq!(ov2.stat_meta("/archive/large.bin").unwrap().1, 160 * 1024);
+        let mut slice = [0u8; 64];
+        assert_eq!(
+            ov2.read_at(&repo, "/archive/large.bin", 128 * 1024, &mut slice)
+                .unwrap(),
+            64
+        );
+        assert_eq!(slice, [0x3Cu8; 64]);
+        let _root2 = ov2.commit(&mut repo).unwrap();
+        // Only the new serialized tree + root commit were written; 160 KiB file chunks were 100% reused!
+        assert!(repo.stats().puts - puts_before <= 3);
+
+        // Truncate down to 100 bytes and back to 0 without spurious errors.
+        ov2.truncate(&repo, "/archive/large.bin", 100, 25).unwrap();
+        assert_eq!(ov2.stat_meta("/archive/large.bin").unwrap().1, 100);
+        ov2.truncate(&repo, "/archive/large.bin", 0, 26).unwrap();
+        assert_eq!(ov2.stat_meta("/archive/large.bin").unwrap().1, 0);
     }
 }

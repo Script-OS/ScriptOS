@@ -52,7 +52,8 @@ pub use chan_sync::{
 };
 pub use chunker::{chunks, Chunks, CHUNK_AVG, CHUNK_MAX, CHUNK_MIN};
 pub use fs::{
-    virtual_ino, EntryKind, FsBackend, FsEntry, FsError, FsStore, MAX_TREE_BYTES, TREE_MAGIC,
+    virtual_ino, EntryKind, FsBackend, FsEntry, FsError, FsStore, MAX_FILE_BYTES, MAX_TREE_BYTES,
+    TREE_MAGIC,
 };
 pub use gc::{
     collect_live_objects, collect_live_objects_with_mode, GcMode, GcStats, VolumeUsage,

@@ -2473,8 +2473,9 @@ Options:
 
     pub fn vfs_err_name(code: u32) -> &'static str {
         use sos_services::vfs_protocol::{
-            ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
-            ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE,
+            ERR_BADF, ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR,
+            ERR_MFILE, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_NOTEMPTY, ERR_ROFS,
+            ERR_STORE, ERR_XDEV,
         };
         match code {
             ERR_NOENT => "ENOENT",
@@ -2488,6 +2489,10 @@ Options:
             ERR_STORE => "Store",
             ERR_NAMETOOLONG => "ENAMETOOLONG",
             ERR_ROFS => "EROFS",
+            ERR_NOTEMPTY => "ENOTEMPTY",
+            ERR_XDEV => "EXDEV",
+            ERR_BADF => "EBADF",
+            ERR_MFILE => "EMFILE",
             _ => "Error",
         }
     }
@@ -2495,8 +2500,9 @@ Options:
     /// 面向用户 CLI 的标准可读错误描述（无测试夹具后缀）。
     pub fn vfs_err_msg(code: u32) -> &'static str {
         use sos_services::vfs_protocol::{
-            ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR, ERR_NAMETOOLONG,
-            ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_ROFS, ERR_STORE,
+            ERR_BADF, ERR_BADPATH, ERR_CAP_DENIED, ERR_EXISTS, ERR_INVALID_ARG, ERR_ISDIR,
+            ERR_MFILE, ERR_NAMETOOLONG, ERR_NOENT, ERR_NOSPC, ERR_NOTDIR, ERR_NOTEMPTY, ERR_ROFS,
+            ERR_STORE, ERR_XDEV,
         };
         match code {
             ERR_NOENT => "no such file or directory",
@@ -2510,6 +2516,10 @@ Options:
             ERR_STORE => "I/O error",
             ERR_NAMETOOLONG => "name too long",
             ERR_ROFS => "read-only file system",
+            ERR_NOTEMPTY => "directory not empty",
+            ERR_XDEV => "cross-device link",
+            ERR_BADF => "bad file descriptor",
+            ERR_MFILE => "too many open files",
             _ => "I/O error",
         }
     }
