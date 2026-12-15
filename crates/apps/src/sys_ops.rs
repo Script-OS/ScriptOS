@@ -74,10 +74,10 @@ use sos_services::net_protocol::{
 use sos_services::package_image::ActiveSelection;
 use sos_services::pm_protocol::{
     decode_dev_list_entry_reply, decode_dev_list_summary_reply, decode_proc_maps_reply,
-    decode_proc_stats_reply, ProcMapInfo, ProcStats, CMD_CHECK_HANDLE, CMD_DEV_LIST,
-    CMD_DROP_CACHES, CMD_KILL_JOB, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_SUPERVISE_FAULT,
-    CMD_SYSTEM_SHUTDOWN, CMD_WS_OP, DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID,
-    KILL_TARGET_JOB, KILL_TARGET_PID, MM_PID, PM_PID,
+    decode_proc_stats_reply, decode_thread_list_reply, ProcMapInfo, ProcStats, ThreadListEntry,
+    CMD_CHECK_HANDLE, CMD_DEV_LIST, CMD_DROP_CACHES, CMD_KILL_JOB, CMD_PROC_MAPS, CMD_PROC_STATS,
+    CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_THREAD_LIST, CMD_WS_OP, DEV_LIST_OP_ENTRY,
+    DEV_LIST_OP_SUMMARY, IP_PID, KILL_TARGET_JOB, KILL_TARGET_PID, MM_PID, PM_PID,
 };
 use sos_services::reg_protocol::{CMD_LOOKUP, CMD_QUERY_SCHEMA, KIND_PROC, NAME_PM};
 use sos_services::schema::{decode_query_reply, encode_query_req, OpcodeSpec, DRIVER_CONTRACTS};
@@ -2622,6 +2622,11 @@ fn print_proc_stats_row(pid: usize, s: &ProcStats) {
     putdec(s.cap_denials as usize);
     putstr(" wt=");
     putdec(s.weight as usize);
+    let thr = ((s.state >> 8) as usize).max(1);
+    if thr > 1 {
+        putstr(" thr=");
+        putdec(thr);
+    }
     putstr("\n");
 }
 
@@ -2789,11 +2794,112 @@ fn show_proc_maps() -> u32 {
     }
 }
 
+fn query_thread_list_page(
+    start_tid: u8,
+    filter_pid: u8,
+) -> Result<([ThreadListEntry; 2], usize, u8), Error> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_THREAD_LIST;
+    msg.payload[1] = start_tid;
+    msg.payload[2] = filter_pid;
+    let serr = syscall::ipc_send(PM_PID, msg);
+    if serr != Error::Success {
+        return Err(serr);
+    }
+    let reply = client::wait_reply(PM_PID, CMD_THREAD_LIST);
+    decode_thread_list_reply(&reply.payload)
+}
+
+fn print_thread_row(entry: &ThreadListEntry) {
+    let snap = entry.snap;
+    out_pad_u64_unit(snap.tid as u64, "", 5);
+    out_pad_u64_unit(snap.pid as u64, "", 5);
+    let name = if snap.pid == 0 {
+        "idle"
+    } else {
+        map_tag_name(snap.pid as usize, entry.proc_tag)
+    };
+    out_pad_str(name, 19);
+    out_pad_str(snap.state_name(), 11);
+    out_pad_u64_unit(snap.eff_weight as u64, "", 7);
+    out_str(shared::isa_tag_name(snap.isa_tag));
+    out_str("\n");
+}
+
+fn show_threads() -> u32 {
+    if arg_str(2).is_some() {
+        putstr("ps: usage: ps threads [pid]\n");
+        return 1;
+    }
+    let want_pid = if let Some(pid_arg) = arg_str(1) {
+        let Some(p) = parse_pid(pid_arg).filter(|&p| p < shared::MAX_PROCS) else {
+            putstr("ps threads ");
+            putstr(pid_arg);
+            putstr(" -> InvalidArg\n");
+            return 1;
+        };
+        Some(p)
+    } else {
+        None
+    };
+    let wire_filter = match want_pid {
+        Some(p) if p > 0 => p as u8,
+        _ => 0,
+    };
+    let mut cursor = 0u8;
+    let mut printed_hdr = false;
+    let mut total = 0usize;
+    while (cursor as usize) < shared::MAX_THREADS {
+        let (entries, count, next_tid) = match query_thread_list_page(cursor, wire_filter) {
+            Ok(v) => v,
+            Err(err) => {
+                putstr("ps threads -> ");
+                putstr(pm_err_name(err));
+                putstr("\n");
+                return 1;
+            }
+        };
+        if !printed_hdr {
+            out_str("TID  PID  NAME               STATE      WT     ISA\n");
+            printed_hdr = true;
+        }
+        for entry in entries.iter().take(count) {
+            if let Some(wp) = want_pid {
+                if entry.snap.pid as usize != wp {
+                    continue;
+                }
+            }
+            print_thread_row(entry);
+            total += 1;
+        }
+        if next_tid <= cursor || (next_tid as usize) >= shared::MAX_THREADS {
+            break;
+        }
+        cursor = next_tid;
+    }
+    if let Some(wp) = want_pid {
+        if total == 0 {
+            putstr("ps threads ");
+            putdec(wp);
+            putstr(" -> InvalidPid\n");
+            return 1;
+        }
+    }
+    out_str("ps threads -> ok (");
+    out_u64(total as u64);
+    out_str(" threads)\n");
+    0
+}
+
 pub fn ps() -> u32 {
     if let Some(sub) = arg_str(0) {
         if is_help_flag(sub) {
             putstr(PS_HELP);
             return 0;
+        }
+        if matches!(sub, "threads" | "-t") {
+            return show_threads();
         }
         if matches!(sub, "ipc" | "-i") {
             return show_ipc_schemas();

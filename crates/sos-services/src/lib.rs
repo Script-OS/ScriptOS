@@ -38,6 +38,7 @@ mod package_spaces;
 pub mod pm_caps;
 pub mod schema;
 pub mod service_image;
+pub mod sync;
 pub mod system_image;
 pub mod wasm;
 pub mod wasm_wasi;
@@ -119,6 +120,10 @@ pub mod pm_protocol {
     pub const CMD_QUARANTINE_TRIAL: u8 = 0x22;
     /// 顶层 `/bin/free --drop-caches` 或顶层 Shell -> `service-pm`：零信任鉴权后通知 `service-mm` 清空全工作区可丢弃缓存页（`E2`）。
     pub const CMD_DROP_CACHES: u8 = 0x23;
+    /// ADR-T10：分页查询本工作区活跃内核线程快照（仅限活跃 Shell 会话、封存 `/bin/ps`、`/bin/top` 或 `/bin/caps`）。
+    /// 请求：`[0]=0x24, [1]=start_tid (0..64), [2]=filter_pid (0=全部)`。
+    /// 回复：`[0]=0x24, [1]=status as u8, [2]=count (0..=2), [3]=next_tid (0..=64)`，后随最多 2 条 `(ThreadInfoSnap u64, proc_tag u32)`。
+    pub const CMD_THREAD_LIST: u8 = 0x24;
     /// PM -> 受监督服务（`3..=8`）内部硬件护栏页故障触发指令（仅接受 `sender == PM_PID`）。
     pub const CMD_INJECT_FAULT: u8 = 0xFE;
 
@@ -437,6 +442,78 @@ pub mod pm_protocol {
         })
     }
 
+    /// ADR-T10 单条内核线程列表快照（紧凑打包进 32B IPC 消息，每页最多 2 条）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct ThreadListEntry {
+        pub snap: shared::ThreadInfoSnap,
+        pub proc_tag: u32,
+    }
+
+    pub fn encode_thread_list_reply(
+        payload: &mut [u8; 32],
+        status: shared::Error,
+        entries: &[ThreadListEntry],
+        next_tid: u8,
+    ) {
+        *payload = [0u8; 32];
+        payload[0] = CMD_THREAD_LIST;
+        payload[1] = status as u8;
+        if status != shared::Error::Success {
+            return;
+        }
+        let count = entries.len().min(2);
+        payload[2] = count as u8;
+        payload[3] = next_tid;
+        for (i, entry) in entries.iter().take(2).enumerate() {
+            let base = 8 + i * 12;
+            payload[base..base + 8].copy_from_slice(&entry.snap.pack().to_le_bytes());
+            payload[base + 8..base + 12].copy_from_slice(&entry.proc_tag.to_le_bytes());
+        }
+    }
+
+    pub fn decode_thread_list_reply(
+        payload: &[u8; 32],
+    ) -> Result<([ThreadListEntry; 2], usize, u8), shared::Error> {
+        if payload[0] != CMD_THREAD_LIST {
+            return Err(shared::Error::InvalidArg);
+        }
+        let code = payload[1] as usize;
+        if code > shared::Error::BrokenPipe as usize {
+            return Err(shared::Error::InvalidArg);
+        }
+        let status = shared::error_from_code(code);
+        if status != shared::Error::Success {
+            return Err(status);
+        }
+        let count = (payload[2] as usize).min(2);
+        let next_tid = payload[3];
+        let mut out = [ThreadListEntry::default(); 2];
+        for (i, slot) in out.iter_mut().enumerate().take(count) {
+            let base = 8 + i * 12;
+            let raw = u64::from_le_bytes([
+                payload[base],
+                payload[base + 1],
+                payload[base + 2],
+                payload[base + 3],
+                payload[base + 4],
+                payload[base + 5],
+                payload[base + 6],
+                payload[base + 7],
+            ]);
+            let tag = u32::from_le_bytes([
+                payload[base + 8],
+                payload[base + 9],
+                payload[base + 10],
+                payload[base + 11],
+            ]);
+            *slot = ThreadListEntry {
+                snap: shared::ThreadInfoSnap::unpack(raw),
+                proc_tag: tag,
+            };
+        }
+        Ok((out, count, next_tid))
+    }
+
     #[cfg(test)]
     mod proc_stats_tests {
         use super::*;
@@ -540,6 +617,46 @@ pub mod pm_protocol {
 
             payload[0] = 0;
             assert_eq!(decode_proc_maps_reply(&payload), Err(shared::Error::InvalidArg));
+        }
+
+        #[test]
+        fn thread_list_reply_roundtrips_entries_and_errors() {
+            let mut payload = [0xAAu8; 32];
+            let entries = [
+                ThreadListEntry {
+                    snap: shared::ThreadInfoSnap {
+                        tid: 9,
+                        pid: 9,
+                        state: shared::THREAD_STATE_READY,
+                        isa_tag: shared::ISA_TAG_RV64GC,
+                        eff_weight: 400,
+                        tid_gen: 3,
+                    },
+                    proc_tag: u32::from_le_bytes(*b"shel"),
+                },
+                ThreadListEntry {
+                    snap: shared::ThreadInfoSnap {
+                        tid: 18,
+                        pid: 11,
+                        state: shared::THREAD_STATE_BLOCKED_FUTEX,
+                        isa_tag: shared::ISA_TAG_RV64V,
+                        eff_weight: 200,
+                        tid_gen: 7,
+                    },
+                    proc_tag: u32::from_le_bytes(*b"caps"),
+                },
+            ];
+            encode_thread_list_reply(&mut payload, shared::Error::Success, &entries, 19);
+            let (dec, count, next_tid) = decode_thread_list_reply(&payload).unwrap();
+            assert_eq!(count, 2);
+            assert_eq!(next_tid, 19);
+            assert_eq!(dec, entries);
+
+            encode_thread_list_reply(&mut payload, shared::Error::CapDenied, &[], 0);
+            assert_eq!(
+                decode_thread_list_reply(&payload),
+                Err(shared::Error::CapDenied)
+            );
         }
     }
 }
@@ -655,6 +772,12 @@ pub mod mm_protocol {
     pub const CACHE_OP_DROP: u8 = 3;
     pub const CACHE_DROP_SELF: u8 = 0;
     pub const CACHE_DROP_ALL: u8 = 1;
+    /// ADR-T10：子线程专属 64KiB 弹性栈槽（4KiB 未映射 Guard Page + 2 页初始物理栈 + 13 页显式物理承诺预留）申请与释放：
+    /// - `ALLOC` (`payload[1]=1, payload[2]=req_slot (0xFF=自动)`): 回复 `val0=slot, val1=stack_top_va`；
+    /// - `FREE`  (`payload[1]=2, payload[2]=slot, payload[4..8]=owner_pid (0=sender)`): 解映射并回收该槽全部已物化页与剩余承诺预留，回复 `val0=freed_pages`。
+    pub const CMD_THREAD_STACK: u8 = 15;
+    pub const THREAD_STACK_OP_ALLOC: u8 = 1;
+    pub const THREAD_STACK_OP_FREE: u8 = 2;
     /// ADR-T4：`CMD_MAP` `expected_owner`（`payload[28..32]`）受控内部已验权代理哨兵，
     /// **仅允许** `ST_PID` 在响应已于边缘验权的 `VFS_PID` / `ASM_PID` 内部转发请求时使用（外部进程恒返 `CapDenied`）。
     pub const MM_MAP_OWNER_VERIFIED_PROXY: u32 = 0xFFFF_FFFF;
@@ -3716,6 +3839,181 @@ pub mod syscall {
         } else {
             Err(err)
         }
+    }
+
+    /// ADR-T10：在当前进程内派生 1:1 抢占式内核子线程（`SYSCALL_THREAD = 27`, `THREAD_OP_SPAWN`）。
+    /// `flags_and_isa = flags | ((isa_tag as usize) << 8)`；成功返回 `(Error::Success, packed_tref)`。
+    #[inline]
+    pub fn thread_spawn(
+        entry_va: usize,
+        stack_top: usize,
+        tls_tp: usize,
+        arg_a0: usize,
+        flags_and_isa: usize,
+    ) -> (Error, usize) {
+        let (err, tref): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::THREAD_OP_SPAWN as usize => err,
+                inlateout("a1") entry_va => tref,
+                in("a2") stack_top,
+                in("a3") tls_tp,
+                in("a4") arg_a0,
+                in("a5") flags_and_isa,
+                in("a7") shared::SYSCALL_THREAD,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), tref)
+    }
+
+    /// ADR-T10：退出当前线程（`SYSCALL_THREAD = 27`, `THREAD_OP_EXIT`）；若为进程最后一个存活线程则等价于进程退出。
+    #[inline]
+    pub fn thread_exit(code: u32) -> ! {
+        unsafe {
+            asm!(
+                "ecall",
+                in("a0") shared::THREAD_OP_EXIT as usize,
+                in("a1") code as usize,
+                in("a7") shared::SYSCALL_THREAD,
+                options(noreturn)
+            );
+        }
+    }
+
+    /// ADR-T10：阻塞等待同进程子线程 `tref` 退出并回收其内核线程槽（`SYSCALL_THREAD = 27`, `THREAD_OP_JOIN`）。
+    #[inline]
+    pub fn thread_join(tref: usize) -> (Error, u32) {
+        let (err, status): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::THREAD_OP_JOIN as usize => err,
+                inlateout("a1") tref => status,
+                in("a7") shared::SYSCALL_THREAD,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), status as u32)
+    }
+
+    /// ADR-T10：获取当前线程防 ABA 打包标识 `(pid << 24) | tref`（`SYSCALL_THREAD = 27`, `THREAD_OP_SELF`）。
+    #[inline]
+    pub fn thread_self_packed() -> usize {
+        let (_err, packed): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::THREAD_OP_SELF as usize => _err,
+                lateout("a1") packed,
+                in("a7") shared::SYSCALL_THREAD,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        packed
+    }
+
+    /// ADR-T10：获取当前线程 24 位防 ABA `tref`（`((tid_gen as usize) << 8) | tid`）。
+    #[inline]
+    pub fn thread_self() -> usize {
+        thread_self_packed() & 0x00FF_FFFF
+    }
+
+    /// ADR-T10：查询线程快照或设置线程 `IsaTag` / 注意力权重（`SYSCALL_THREAD = 27`, `THREAD_OP_CTL`）。
+    #[inline]
+    pub fn thread_ctl(tref_or_slot: usize, subop: usize, val: usize) -> (Error, usize) {
+        let (err, out): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::THREAD_OP_CTL as usize => err,
+                inlateout("a1") tref_or_slot => out,
+                in("a2") subop,
+                in("a3") val,
+                in("a7") shared::SYSCALL_THREAD,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), out)
+    }
+
+    /// ADR-T10：非阻塞轮询本进程 IPC 队列（`SYSCALL_THREAD = 27`, `THREAD_OP_IPC_TRY_RECV`；队列为空立即返回 `Error::NoData`）。
+    #[inline]
+    pub fn ipc_try_recv(msg: *mut Message) -> Error {
+        let err: usize;
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::THREAD_OP_IPC_TRY_RECV as usize => err,
+                in("a1") msg,
+                in("a7") shared::SYSCALL_THREAD,
+                options(preserves_flags), out("t1") _
+            );
+        }
+        err_of(err)
+    }
+
+    /// ADR-T10：按物理页帧（GPA + 页内偏移）索引的快速同步等待（`SYSCALL_FUTEX = 28`, `FUTEX_OP_WAIT`）。
+    /// - `*uaddr != expected` 时零阻塞立即返回 `(Error::Success, FUTEX_WAIT_MISMATCH)`；
+    /// - 被 `futex_wake` 唤醒返回 `(Error::Success, FUTEX_WAIT_WOKEN)`；
+    /// - 超时（`timeout_ticks > 0`）返回 `(Error::NoData, 0)`。
+    #[inline]
+    pub fn futex_wait(uaddr: *const u32, expected: u32, timeout_ticks: u64) -> (Error, usize) {
+        let (err, detail): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::FUTEX_OP_WAIT as usize => err,
+                inlateout("a1") uaddr as usize => detail,
+                in("a2") expected as usize,
+                in("a3") timeout_ticks as usize,
+                in("a7") shared::SYSCALL_FUTEX,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), detail)
+    }
+
+    /// ADR-T10：唤醒阻塞在同一物理地址 `uaddr` 上的至多 `max_wake` 个线程（`SYSCALL_FUTEX = 28`, `FUTEX_OP_WAKE`）。
+    #[inline]
+    pub fn futex_wake(uaddr: *const u32, max_wake: usize) -> (Error, usize) {
+        let (err, woken): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::FUTEX_OP_WAKE as usize => err,
+                inlateout("a1") uaddr as usize => woken,
+                in("a2") max_wake,
+                in("a7") shared::SYSCALL_FUTEX,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), woken)
+    }
+
+    /// ADR-T10：唤醒 `src_uaddr` 上至多 `wake_n` 个线程并将剩余至多 `move_n` 个等待者原子转移至 `dst_uaddr`（避免条件变量广播惊群）。
+    #[inline]
+    pub fn futex_requeue(
+        src_uaddr: *const u32,
+        dst_uaddr: *const u32,
+        wake_n: usize,
+        move_n: usize,
+    ) -> (Error, usize) {
+        let (err, woken): (usize, usize);
+        unsafe {
+            asm!(
+                "ecall",
+                inlateout("a0") shared::FUTEX_OP_REQUEUE as usize => err,
+                inlateout("a1") src_uaddr as usize => woken,
+                in("a2") dst_uaddr as usize,
+                in("a3") wake_n,
+                in("a4") move_n,
+                in("a7") shared::SYSCALL_FUTEX,
+                options(nostack, preserves_flags), out("t1") _
+            );
+        }
+        (err_of(err), woken)
     }
 
     #[inline]

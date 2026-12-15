@@ -25,10 +25,10 @@ pub const MAX_EXPORTS: usize = 16;
 pub const MAX_DATA: usize = 8;
 const MAX_GLOBALS: usize = 8;
 pub const MAX_LOCALS: usize = 32;
-/// 调用深度上限。
-const FRAME_DEPTH: usize = 16;
-/// 控制栈深度上限（block/loop/if/函数级标签）。
-const CTRL_DEPTH: usize = 24;
+/// 调用深度上限（覆盖 Rust async Future 状态机多层轮询栈）。
+const FRAME_DEPTH: usize = 24;
+/// 控制栈深度上限（覆盖 LLVM Stackifier 生成的跨函数嵌套 block/loop/if/br_table 标签）。
+const CTRL_DEPTH: usize = 96;
 
 /// 解释器结构化错误（模块解析失败/非法指令/栈溢出 → 诊断 + 进程退出协议）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

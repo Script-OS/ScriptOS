@@ -1,9 +1,18 @@
 //! 双轨应用的 VFS 客户端，每个运行实例持有经 `service-ipc-reg` 委托的代际 `EndpointHandle` 和按需分配的工作块（ADR-T4）。
+//!
+//! ADR-T10 多线程安全：同进程多个 1:1 内核线程共享单一 `app_fs::WORK_VA` 数据面与单进程 IPC `MessageQueue`；
+//! 所有公开方法入口统一获取 4 字节零系统调用快路径用户态 [`crate::sync::rpc_lock`]，保证并发 VFS RPC 严格原子串行且不嵌套死锁。
+
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    endpoint::EndpointHandle, mm_protocol::CMD_ALLOC, pm_protocol::MM_PID, syscall, vfs_protocol::*,
+    endpoint::EndpointHandle, mm_protocol::CMD_ALLOC, pm_protocol::MM_PID, sync::rpc_lock, syscall,
+    vfs_protocol::*,
 };
 use shared::{app_fs, Error, Message};
+
+/// 进程级 `app_fs::WORK_VA` 2 MiB 数据面块就绪标志（在 `rpc_lock()` 保护下全进程仅向 `service-mm` 申请一次，防止多线程多 `Client` 重复分配覆盖）。
+static WORK_BLOCK_READY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stat {
@@ -48,18 +57,22 @@ impl Client {
     fn ensure_work_block(&mut self) -> Result<(), u32> {
         self.ensure_ep()?;
         if !self.work_ready {
-            let mut alloc = Message::new();
-            alloc.payload[0] = CMD_ALLOC;
-            alloc.payload[8..16].copy_from_slice(&(app_fs::WORK_VA as u64).to_le_bytes());
-            check(syscall::ipc_send(MM_PID, &alloc))?;
-            let reply = receive(MM_PID, CMD_ALLOC)?;
-            check(syscall::err_of(status(&reply) as usize))?;
+            if !WORK_BLOCK_READY.load(Ordering::Acquire) {
+                let mut alloc = Message::new();
+                alloc.payload[0] = CMD_ALLOC;
+                alloc.payload[8..16].copy_from_slice(&(app_fs::WORK_VA as u64).to_le_bytes());
+                check(syscall::ipc_send(MM_PID, &alloc))?;
+                let reply = receive(MM_PID, CMD_ALLOC)?;
+                check(syscall::err_of(status(&reply) as usize))?;
+                WORK_BLOCK_READY.store(true, Ordering::Release);
+            }
             self.work_ready = true;
         }
         Ok(())
     }
 
     pub fn read(&mut self, path: &[u8], out: &mut [u8]) -> Result<usize, u32> {
+        let _g = rpc_lock();
         self.fetch(CMD_READ, path, 0, 0, out)
     }
 
@@ -68,11 +81,17 @@ impl Client {
         if out.is_empty() {
             return Ok(0);
         }
+        let _g = rpc_lock();
         let len = out.len().min(app_fs::CAPACITY) as u32;
         self.fetch(CMD_READ, path, offset, len, out)
     }
 
     pub fn stat(&mut self, path: &[u8]) -> Result<Stat, u32> {
+        let _g = rpc_lock();
+        self.stat_unlocked(path)
+    }
+
+    fn stat_unlocked(&mut self, path: &[u8]) -> Result<Stat, u32> {
         let reply = self.request(CMD_STAT, path, &[], 0, 0)?;
         Ok(Stat {
             kind: u64::from_le_bytes(reply.payload[8..16].try_into().unwrap()),
@@ -86,6 +105,11 @@ impl Client {
     }
 
     pub fn list_entries(&mut self, path: &[u8], out: &mut [u8]) -> Result<(usize, usize), u32> {
+        let _g = rpc_lock();
+        self.list_entries_unlocked(path, out)
+    }
+
+    fn list_entries_unlocked(&mut self, path: &[u8], out: &mut [u8]) -> Result<(usize, usize), u32> {
         let reply = self.request(CMD_LS, path, &[], 0, 0)?;
         let len = copy_work_data(&reply, out)?;
         let count = u64::from_le_bytes(reply.payload[16..24].try_into().unwrap()) as usize;
@@ -97,6 +121,7 @@ impl Client {
     }
 
     pub fn write(&mut self, path: &[u8], data: &[u8]) -> Result<usize, u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_WRITE, path, data, 0, data.len() as u32)?;
         Ok(value(&reply))
     }
@@ -106,10 +131,11 @@ impl Client {
         if offset == WRITE_APPEND {
             return Err(ERR_INVALID_ARG);
         }
+        let _g = rpc_lock();
         if offset == 0 {
-            let (fd, _) = self.open(path, VFS_OPEN_WRONLY | VFS_OPEN_CREAT)?;
-            let res = self.write_fd(fd, data).map(|(n, _)| n);
-            let _ = self.close(fd);
+            let (fd, _) = self.open_unlocked(path, VFS_OPEN_WRONLY | VFS_OPEN_CREAT)?;
+            let res = self.write_fd_unlocked(fd, data).map(|(n, _)| n);
+            let _ = self.close_unlocked(fd);
             return res;
         }
         let reply = self.request(CMD_WRITE, path, data, offset, data.len() as u32)?;
@@ -117,36 +143,43 @@ impl Client {
     }
 
     pub fn append(&mut self, path: &[u8], data: &[u8]) -> Result<usize, u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_WRITE, path, data, WRITE_APPEND, data.len() as u32)?;
         Ok(value(&reply))
     }
 
     pub fn mkdir(&mut self, path: &[u8]) -> Result<(), u32> {
+        let _g = rpc_lock();
         self.request(CMD_MKDIR, path, &[], 0, 0)?;
         Ok(())
     }
 
     pub fn remove(&mut self, path: &[u8]) -> Result<(), u32> {
+        let _g = rpc_lock();
         self.request(CMD_RM, path, &[], 0, 0)?;
         Ok(())
     }
 
     pub fn unlink(&mut self, path: &[u8]) -> Result<(), u32> {
+        let _g = rpc_lock();
         self.request(CMD_UNLINK, path, &[], 0, 0)?;
         Ok(())
     }
 
     pub fn rmdir(&mut self, path: &[u8]) -> Result<(), u32> {
+        let _g = rpc_lock();
         self.request(CMD_RMDIR, path, &[], 0, 0)?;
         Ok(())
     }
 
     pub fn truncate(&mut self, path: &[u8], size: u32) -> Result<(), u32> {
+        let _g = rpc_lock();
         self.request(CMD_TRUNCATE, path, &[], size, 0)?;
         Ok(())
     }
 
     pub fn statfs(&mut self, path: &[u8]) -> Result<VfsStatFsWire, u32> {
+        let _g = rpc_lock();
         self.request(CMD_STATFS, path, &[], 0, 0)?;
         let mut raw = [0u8; STATFS_WIRE_LEN];
         unsafe {
@@ -165,6 +198,7 @@ impl Client {
         if src.len() > app_fs::PATH_MAX || dst.len() > app_fs::PATH_MAX {
             return Err(ERR_NAMETOOLONG);
         }
+        let _g = rpc_lock();
         self.ensure_work_block()?;
         unsafe {
             core::ptr::copy_nonoverlapping(
@@ -189,11 +223,21 @@ impl Client {
 
     /// 打开有状态文件描述符，返回 `(fd, initial_size)`。
     pub fn open(&mut self, path: &[u8], flags: u32) -> Result<(u32, u64), u32> {
+        let _g = rpc_lock();
+        self.open_unlocked(path, flags)
+    }
+
+    fn open_unlocked(&mut self, path: &[u8], flags: u32) -> Result<(u32, u64), u32> {
         let reply = self.request(CMD_OPEN, path, &[], flags, 0)?;
         Ok((value(&reply) as u32, value64(&reply, 16)))
     }
 
     pub fn close(&mut self, fd: u32) -> Result<(), u32> {
+        let _g = rpc_lock();
+        self.close_unlocked(fd)
+    }
+
+    fn close_unlocked(&mut self, fd: u32) -> Result<(), u32> {
         self.ensure_ep()?;
         let mut msg = Message::new();
         msg.payload[0] = CMD_CLOSE;
@@ -204,8 +248,9 @@ impl Client {
 
     /// 从有状态 `fd` 当前游标读取最多 `out.len().min(CAPACITY)` 字节，返回 `(bytes_read, new_offset)`。
     pub fn read_fd(&mut self, fd: u32, out: &mut [u8]) -> Result<(usize, u64), u32> {
+        let _g = rpc_lock();
         if out.is_empty() {
-            return self.seek_fd(fd, 0, VFS_SEEK_CUR).map(|off| (0, off));
+            return self.seek_fd_unlocked(fd, 0, VFS_SEEK_CUR).map(|off| (0, off));
         }
         self.ensure_work_block()?;
         let want = out.len().min(app_fs::CAPACITY) as u32;
@@ -220,6 +265,11 @@ impl Client {
 
     /// 向有状态 `fd` 当前游标写入单帧（`<= CAPACITY`），返回 `(bytes_written, new_offset)`。
     pub fn write_fd(&mut self, fd: u32, data: &[u8]) -> Result<(usize, u64), u32> {
+        let _g = rpc_lock();
+        self.write_fd_unlocked(fd, data)
+    }
+
+    fn write_fd_unlocked(&mut self, fd: u32, data: &[u8]) -> Result<(usize, u64), u32> {
         if data.len() > app_fs::CAPACITY {
             return Err(ERR_NOSPC);
         }
@@ -258,6 +308,11 @@ impl Client {
     }
 
     pub fn seek_fd(&mut self, fd: u32, delta: i64, whence: u32) -> Result<u64, u32> {
+        let _g = rpc_lock();
+        self.seek_fd_unlocked(fd, delta, whence)
+    }
+
+    fn seek_fd_unlocked(&mut self, fd: u32, delta: i64, whence: u32) -> Result<u64, u32> {
         self.ensure_ep()?;
         let mut msg = Message::new();
         msg.payload[0] = CMD_FD_SEEK;
@@ -269,6 +324,7 @@ impl Client {
     }
 
     pub fn stat_fd(&mut self, fd: u32) -> Result<Stat, u32> {
+        let _g = rpc_lock();
         self.ensure_ep()?;
         let mut msg = Message::new();
         msg.payload[0] = CMD_FD_STAT;
@@ -282,6 +338,7 @@ impl Client {
     }
 
     pub fn truncate_fd(&mut self, fd: u32, size: u64) -> Result<(), u32> {
+        let _g = rpc_lock();
         self.ensure_ep()?;
         let mut msg = Message::new();
         msg.payload[0] = CMD_FD_TRUNCATE;
@@ -293,39 +350,45 @@ impl Client {
 
     pub fn snapshot(&mut self, name: &[u8]) -> Result<u64, u32> {
         check_branch(name)?;
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_SNAPSHOT, name, &[], 0, 0)?;
         Ok(value64(&reply, 8))
     }
 
     pub fn rollback(&mut self, name: &[u8]) -> Result<(), u32> {
         check_branch(name)?;
+        let _g = rpc_lock();
         self.send_request(CMD_ROLLBACK, name, &[], 0, 0)?;
         Ok(())
     }
 
     pub fn commit_overlay(&mut self) -> Result<(u64, u64), u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_COMMIT_OVERLAY, b"/", &[], 0, 0)?;
         Ok((value64(&reply, 8), value64(&reply, 16)))
     }
 
     pub fn discard_overlay(&mut self) -> Result<u64, u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_DISCARD_OVERLAY, b"/", &[], 0, 0)?;
         Ok(value64(&reply, 8))
     }
 
     pub fn merge_branch(&mut self, name: &[u8]) -> Result<(u64, u64), u32> {
         check_import_branch(name)?;
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_MERGE_BRANCH, name, &[], 0, 0)?;
         Ok((value64(&reply, 8), value64(&reply, 16)))
     }
 
     pub fn overlay_status(&mut self, branch_out: &mut [u8]) -> Result<(usize, u64, u64), u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_OVERLAY_STATUS, b"/", &[], 0, 0)?;
         let cap = branch_out.len().min(32);
         let mut n = 0usize;
         while n < cap {
-            // VFS 已经回包，本次实例独占工作块，从 DATA_OFF 读取 NUL 终止的分支名。
-            let b = unsafe { core::ptr::read_volatile((app_fs::WORK_VA + DATA_OFF + n) as *const u8) };
+            let b =
+                unsafe { core::ptr::read_volatile((app_fs::WORK_VA + DATA_OFF + n) as *const u8) };
             if b == 0 {
                 break;
             }
@@ -336,6 +399,7 @@ impl Client {
     }
 
     pub fn list_branches(&mut self, trashed: bool, out: &mut [u8]) -> Result<(usize, usize), u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_LIST_BRANCHES, b"/", &[], u32::from(trashed), 0)?;
         let len = copy_work_data(&reply, out)?;
         let count = value64(&reply, 16) as usize;
@@ -343,6 +407,7 @@ impl Client {
     }
 
     pub fn list_shadows(&mut self, out: &mut [u8]) -> Result<(usize, usize), u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_LIST_BRANCHES, b"/", &[], 2, 0)?;
         let len = copy_work_data(&reply, out)?;
         let count = value64(&reply, 16) as usize;
@@ -382,12 +447,14 @@ impl Client {
         buf[pos] = 0;
         pos += 1;
         buf[pos..pos + seed_prefix.len()].copy_from_slice(seed_prefix);
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_INIT_TEMPLATE, b"/", &buf[..total], mode, total as u32)?;
         Ok((value64(&reply, 8), value64(&reply, 16)))
     }
 
     pub fn fork_child(&mut self, child: &[u8]) -> Result<(u64, u64), u32> {
         check_branch(child)?;
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_FORK_CHILD, child, &[], 0, 0)?;
         Ok((value64(&reply, 8), value64(&reply, 16)))
     }
@@ -429,12 +496,14 @@ impl Client {
         buf[pos] = 0;
         pos += 1;
         buf[pos..pos + dst_path.len()].copy_from_slice(dst_path);
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_HANDOFF_FILE, b"/", &buf[..total], 0, total as u32)?;
         Ok((value64(&reply, 8), value64(&reply, 16)))
     }
 
     pub fn trash_branch(&mut self, name: &[u8]) -> Result<(), u32> {
         check_branch(name)?;
+        let _g = rpc_lock();
         self.send_request(CMD_TRASH_BRANCH, name, &[], 0, 0)?;
         Ok(())
     }
@@ -454,12 +523,14 @@ impl Client {
         buf[..name.len()].copy_from_slice(name);
         buf[name.len()] = 0;
         buf[name.len() + 1..total].copy_from_slice(dst);
+        let _g = rpc_lock();
         self.send_request(CMD_RESTORE_TRASH, b"/", &buf[..total], 0, total as u32)?;
         Ok(())
     }
 
     pub fn purge_trash(&mut self, name: &[u8]) -> Result<(), u32> {
         check_branch(name)?;
+        let _g = rpc_lock();
         self.send_request(CMD_PURGE_TRASH, name, &[], 0, 0)?;
         Ok(())
     }
@@ -470,16 +541,19 @@ impl Client {
         } else {
             app_fs::SYNC_CLASS_SYNC
         };
+        let _g = rpc_lock();
         self.request(CMD_SET_SYNC_CLASS, path, &[], class, 0)?;
         Ok(())
     }
 
     pub fn get_sync_class(&mut self, path: &[u8]) -> Result<bool, u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_GET_SYNC_CLASS, path, &[], 0, 0)?;
         Ok(value64(&reply, 8) != 0)
     }
 
     pub fn list_sync_markers(&mut self, out: &mut [u8]) -> Result<(usize, usize), u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_LIST_SYNC_MARKERS, b"/", &[], 0, 0)?;
         let len = copy_work_data(&reply, out)?;
         let count = value64(&reply, 16) as usize;
@@ -493,6 +567,7 @@ impl Client {
         app_fs::check_path(dst_path)?;
         let mut buf = [0u8; 256];
         let total = pack_pair(branch, dst_path, &mut buf)?;
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_ARCHIVE_EXPORT, b"/", &buf[..total], 0, total as u32)?;
         Ok((value64(&reply, 8), value64(&reply, 16)))
     }
@@ -506,6 +581,7 @@ impl Client {
         check_import_branch(target_branch)?;
         let mut buf = [0u8; 256];
         let total = pack_pair(src_path, target_branch, &mut buf)?;
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_ARCHIVE_IMPORT, b"/", &buf[..total], 0, total as u32)?;
         Ok((value64(&reply, 8), value64(&reply, 16)))
     }
@@ -542,6 +618,7 @@ impl Client {
         buf[pos] = 0;
         pos += 1;
         buf[pos..pos + dst_path.len()].copy_from_slice(dst_path);
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_SYNC_EXPORT_DELTA, b"/", &buf[..total], 0, total as u32)?;
         Ok((value64(&reply, 8), value64(&reply, 16)))
     }
@@ -555,12 +632,14 @@ impl Client {
         check_import_branch(target_branch)?;
         let mut buf = [0u8; 256];
         let total = pack_pair(src_path, target_branch, &mut buf)?;
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_SYNC_IMPORT_DELTA, b"/", &buf[..total], 0, total as u32)?;
         Ok((value64(&reply, 8), value64(&reply, 16)))
     }
 
     pub fn drop_shadow(&mut self, name: &[u8]) -> Result<(), u32> {
         check_branch(name)?;
+        let _g = rpc_lock();
         self.send_request(CMD_DROP_SHADOW, name, &[], 0, 0)?;
         Ok(())
     }
@@ -569,6 +648,7 @@ impl Client {
         if !branch.is_empty() {
             check_import_branch(branch)?;
         }
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_SYNC_ADV_BUILD, branch, &[], 0, 0)?;
         let len = copy_work_data(&reply, out)?;
         Ok((len, value64(&reply, 16)))
@@ -578,6 +658,7 @@ impl Client {
         if adv.is_empty() {
             return Err(ERR_INVALID_ARG);
         }
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_SYNC_WANT_BUILD, b"/", adv, 0, adv.len() as u32)?;
         let len = copy_work_data(&reply, out)?;
         Ok((len, value64(&reply, 16)))
@@ -595,6 +676,7 @@ impl Client {
         if want.is_empty() {
             return Err(ERR_INVALID_ARG);
         }
+        let _g = rpc_lock();
         let reply = self.send_request(
             CMD_SYNC_DELTA_FROM_WANT,
             branch,
@@ -615,6 +697,7 @@ impl Client {
         if delta.is_empty() {
             return Err(ERR_INVALID_ARG);
         }
+        let _g = rpc_lock();
         let reply = self.send_request(
             CMD_SYNC_APPLY_RAW_DELTA,
             target_branch,
@@ -626,17 +709,20 @@ impl Client {
     }
 
     pub fn gc_compact(&mut self) -> Result<GcCompactInfo, u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_GC_COMPACT, b"/", &[], 0, 0)?;
         decode_gc_compact_reply(&reply.payload, CMD_GC_COMPACT).map_err(|_| ERR_STORE)
     }
 
     pub fn volume_usage(&mut self) -> Result<VolumeUsageInfo, u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_VOLUME_USAGE, b"/", &[], 0, 0)?;
         decode_volume_usage_reply(&reply.payload, CMD_VOLUME_USAGE).map_err(|_| ERR_STORE)
     }
 
     /// ADR-T1：读取当前分支已提交的 Workspace Base 环境（规范 `count: u32 LE | K=V\0...`），返回 `(bytes_len, revision)`。
     pub fn ws_env_load(&mut self, out: &mut [u8]) -> Result<(usize, u32), u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_WS_ENV_LOAD, b"/", &[], 0, 0)?;
         let len = copy_work_data(&reply, out)?;
         let rev = value64(&reply, 16) as u32;
@@ -654,6 +740,7 @@ impl Client {
         if packed.len() < 4 || packed.len() > shared::startup::ENV_SIZE {
             return Err((ERR_INVALID_ARG, 0));
         }
+        let _g = rpc_lock();
         self.ensure_work_block().map_err(|e| (e, 0))?;
         unsafe {
             core::ptr::copy_nonoverlapping(b"/".as_ptr(), (app_fs::WORK_VA + PATH_OFF) as *mut u8, 1);
@@ -706,6 +793,7 @@ impl Client {
                 pos += 1;
             }
         }
+        let _g = rpc_lock();
         let reply = self.send_request(CMD_OCI_INGEST, dst_ocim, &buf[..pos], flags, pos as u32)?;
         let v0 = value64(&reply, 8);
         let v1 = value64(&reply, 16);
@@ -731,6 +819,7 @@ impl Client {
         if inner_path.len() > 255 || inner_path.contains(&0) {
             return Err(ERR_BADPATH);
         }
+        let _g = rpc_lock();
         let reply = self.send_request(
             CMD_OCI_INSPECT,
             ocim_path,
@@ -758,6 +847,7 @@ impl Client {
         if inner_path.is_empty() || inner_path.len() > 255 || inner_path.contains(&0) {
             return Err(ERR_BADPATH);
         }
+        let _g = rpc_lock();
         self.ensure_work_block()?;
         unsafe {
             core::ptr::copy_nonoverlapping(
@@ -789,6 +879,7 @@ impl Client {
         if (flags & MOUNT_OPT_BIND) != 0 {
             app_fs::check_path(bind_src)?;
         }
+        let _g = rpc_lock();
         self.send_request(CMD_MOUNT, target, bind_src, flags, bind_src.len() as u32)?;
         Ok(())
     }
@@ -796,12 +887,14 @@ impl Client {
     /// 受控运行时动态卸载（有活跃打开 FD 时返回 `ERR_NOTEMPTY`）。
     pub fn umount(&mut self, target: &[u8]) -> Result<(), u32> {
         app_fs::check_path(target)?;
+        let _g = rpc_lock();
         self.send_request(CMD_UMOUNT, target, &[], 0, 0)?;
         Ok(())
     }
 
     /// 查询当前工作区活跃动态挂载表（`<mountpoint> <fstype> <ro|rw> <source>\n`）。
     pub fn list_mounts(&mut self, out: &mut [u8]) -> Result<(usize, usize), u32> {
+        let _g = rpc_lock();
         let reply = self.request(CMD_LIST_MOUNTS, b"/", &[], 0, 0)?;
         let len = copy_work_data(&reply, out)?;
         let count = value64(&reply, 16) as usize;
@@ -847,7 +940,6 @@ impl Client {
             return Err(ERR_NOSPC);
         }
         self.ensure_work_block()?;
-        // 路径按显式长度写入自身 2MiB 工作块租约（在线 `gpa == 0`），VFS 经 MM 按真实发送者归属解析。
         unsafe {
             core::ptr::copy_nonoverlapping(
                 path.as_ptr(),
@@ -924,7 +1016,6 @@ fn copy_work_data(reply: &Message, out: &mut [u8]) -> Result<usize, u32> {
     if n > app_fs::CAPACITY {
         return Err(ERR_NOSPC);
     }
-    // VFS 已经回包，本次实例独占工作块，可读取其返回的有效前缀。
     unsafe {
         core::ptr::copy_nonoverlapping(
             (app_fs::WORK_VA + DATA_OFF) as *const u8,

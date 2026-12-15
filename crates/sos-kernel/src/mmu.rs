@@ -457,14 +457,18 @@ pub fn is_user_mapped(pid: usize, va: usize) -> bool {
 }
 
 pub fn translate_user(pid: usize, va: usize) -> Option<usize> {
-    translate_user_perm(pid, va, false)
+    translate_user_perm(pid, va, false, false)
 }
 
 pub fn translate_user_write(pid: usize, va: usize) -> Option<usize> {
-    translate_user_perm(pid, va, true)
+    translate_user_perm(pid, va, true, false)
 }
 
-fn translate_user_perm(pid: usize, va: usize, need_write: bool) -> Option<usize> {
+pub fn translate_user_exec(pid: usize, va: usize) -> Option<usize> {
+    translate_user_perm(pid, va, false, true)
+}
+
+fn translate_user_perm(pid: usize, va: usize, need_write: bool, need_exec: bool) -> Option<usize> {
     if pid >= proc::MAX_PROCS || !(USER_VBASE..USER_VEND).contains(&va) {
         return None;
     }
@@ -493,6 +497,9 @@ fn translate_user_perm(pid: usize, va: usize, need_write: bool) -> Option<usize>
             return None;
         }
         if need_write && (pte & PTE_W) == 0 {
+            return None;
+        }
+        if need_exec && (pte & PTE_X) == 0 {
             return None;
         }
         // S 态内核仅恒等映射 Workspace RAM（可读写）与共享包缓存（只读）；拒绝 MMIO/RAMDISK GPA 防止 S 态缺页 panic。

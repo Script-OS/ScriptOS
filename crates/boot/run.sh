@@ -305,7 +305,7 @@ check_max_size "$FAT_ROOT/wasi_demo.wasm" 65537
 if [ "$MODE" = "test" ]; then
     (
         cd "$ROOT_DIR"
-        for example in hello context repeat checksum fileop schedule frame status; do
+        for example in hello context repeat checksum fileop schedule frame status coro_demo; do
             RUSTFLAGS="-C relocation-model=pic -C panic=abort -C opt-level=s" \
                 cargo rustc -q -p sos-app --example "$example" --release --target riscv64gc-unknown-none-elf -- \
                     -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=--strip-all
@@ -416,6 +416,8 @@ SOS
     cp "$ROOT_DIR/target/wasm32v1-none/release/examples/fileop.wasm" "$FAT_ROOT/fileop.wasm"
     cp "$REL_DIR/examples/schedule" "$FAT_ROOT/schedule.elf"
     cp "$ROOT_DIR/target/wasm32v1-none/release/examples/schedule.wasm" "$FAT_ROOT/schedule.wasm"
+    cp "$REL_DIR/examples/coro_demo" "$FAT_ROOT/coro_demo.elf"
+    cp "$ROOT_DIR/target/wasm32v1-none/release/examples/coro_demo.wasm" "$FAT_ROOT/coro_demo.wasm"
     cp "$REL_DIR/examples/frame" "$FAT_ROOT/frame.elf"
     cp "$ROOT_DIR/target/wasm32v1-none/release/examples/frame.wasm" "$FAT_ROOT/frame.wasm"
     cat > "$FAT_ROOT/frame-a.sos" <<'SOS'
@@ -1476,6 +1478,10 @@ ps ipc
 caps grants
 caps check-grant
 caps check-commit
+caps check-threads
+ps threads
+/mnt/disk/coro_demo.elf elf-coro
+run /mnt/disk/coro_demo.wasm wasm-coro
 ps maps
 free -c
 /mnt/disk/pie_demo.elf aslr-1
@@ -3771,7 +3777,7 @@ require(r"^ws - Manage ScriptOS workspaces$", "ws --help 标题")
 require(r"^lore - WorkspaceOverlay, branches, trash & CAS sync$", "lore --help 标题")
 require(r"^caps - Principal & scoped Grant Table, /safe leases, templates & policy$", "caps --help 标题")
 require(r"^top - Live 80x24 Workspace & S3 Process Telemetry Monitor$", "top --help 标题")
-require(r"^ps - Process list, IPC schemas, PIE ASLR maps & kernel telemetry$", "ps --help 标题")
+require(r"^ps - Process & thread list, IPC schemas, PIE ASLR maps & telemetry$", "ps --help 标题")
 require(r"^pkg - Cordis declarative package graph manager$", "pkg --help 标题")
 require(r"^run - Execute built-in demos, PIE ELF binaries, or \.wasm modules$", "run --help 标题")
 require(r"^dmesg - Print or clear the workspace boot and kernel log$", "dmesg --help 标题")
@@ -4319,6 +4325,11 @@ require(r"read\(blk->u64\)\[stable\]\[strm\]", "ADR-T4 ps ipc 展示 Stream 流�
 require(r"^caps grants pid 9 -> principal=\(uid=0x75736572, ws=0, pkg=0, pid=9\) base=0x03 active=[1-9]\d*$", "ADR-T5 caps grants 展示正交四元组 Principal 与活跃作用域化 Grant", st69, "ADR-T5-Boot1")
 require(r"^caps: grant-ipc verified \(handle-delegate=ok, hpa-spoof=CapDenied, path-prefix=ok, narrow-delegate=ok, svc-tag=ok, rollback-immunity=ok\)$", "ADR-T4/T5 代际句柄委托、HPA 伪造拦截、路径/服务作用域 Grant、单调收窄与回滚免疫自检", st69, "ADR-T4&T5-Boot1")
 require(r"^caps: adr-t7 verified \(aslr=DegradedNoEntropy, distinct-bases=ok, overcommit=NoSpace, commit-ledger=ok\)$", "ADR-T7 PIE ASLR 与零超售承诺账本自检", st69, "ADR-T7-Boot1")
+require(r"^caps: adr-t10 verified \(threads=3, isa=rv64gc\+rv64v\+accel, child-stack-grow=20KiB, futex\+vfs=ok, commit-reclaim=exact, coro=150\)$", "ADR-T10 1:1 抢占式线程、Futex、tp TLS、子线程弹性栈与无栈协程实机自检", st69, "ADR-T10-Boot1")
+require(r"^TID\s+PID\s+NAME\s+STATE\s+WT\s+ISA$", "ps threads 列头输出", st69, "ADR-T10-Boot1")
+require(r"^ps threads -> ok \([1-9]\d* threads\)$", "ps threads 汇总行输出", st69, "ADR-T10-Boot1")
+require(r"^elf-coro: dual-track coro ok \(tasks=2, msgs=4, sum=50\)$", "ADR-T10 原生 PIE 轨无栈协程运行通过", st69, "ADR-T10-Boot1")
+require(r"^wasm-coro: dual-track coro ok \(tasks=2, msgs=4, sum=50\)$", "ADR-T10 WASM 轨无栈协程运行通过", st69, "ADR-T10-Boot1")
 require(r"^ps maps -> ok \(\d+ procs, arena=0x44000000\.\.0x4fe00000, entropy=DegradedNoEntropy\)$", "ps maps 展示 PIE ASLR 布局与熵源状态", st69, "ADR-T7-Boot1")
 require(r"^commit \(4K\)\s+\d+ KiB\s+\d+ KiB\s+\d+ KiB\s+\d+/\d+ pages \(rsv=\d+p, no-overcommit\)$", "free -c 展示显式物理页承诺账本", st69, "ADR-T7-Boot1")
 aslr_m1 = re.search(r"^pie-elf: relocated ok base=(0x4[4-9a-f][0-9a-f]{6}) arg=aslr-1$", st69, re.M)

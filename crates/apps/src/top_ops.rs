@@ -551,7 +551,6 @@ fn compose_dashboard(
         hdr.push_str(" exp=");
         hdr.push_str(if exp { "on" } else { "off" });
     }
-    fb.draw_text(2, 1, 76, hdr.as_bytes(), Color::White, Color::Default, true);
 
     // 2. Workspaces 面板（行 3..=9）
     fb.draw_box(
@@ -703,6 +702,7 @@ fn compose_dashboard(
         mapped_pages: 0,
     }; MAX_PROC_SAMPLES];
     let mut pn = 0usize;
+    let mut total_threads = 0usize;
     let mut max_pages = 32usize;
     let mut proc_seen_now = [false; shared::MAX_PROCS];
 
@@ -713,6 +713,7 @@ fn compose_dashboard(
         let Some(s) = query_proc_stats(pid) else {
             continue;
         };
+        total_threads += ((s.state >> 8) as usize).max(1);
         let delta_sys = if snap.initialized && snap.prev_proc_seen[pid] {
             if s.syscalls >= snap.prev_proc_sys[pid] {
                 s.syscalls - snap.prev_proc_sys[pid]
@@ -744,6 +745,10 @@ fn compose_dashboard(
         };
         pn += 1;
     }
+    hdr.push_str(" | ");
+    hdr.push_dec(total_threads.max(proc_count) as u64);
+    hdr.push_str(" thr");
+    fb.draw_text(2, 1, 76, hdr.as_bytes(), Color::White, Color::Default, true);
     snap.prev_proc_seen = proc_seen_now;
     snap.prev_ticks = ticks;
     snap.initialized = true;

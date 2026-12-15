@@ -154,6 +154,8 @@ pub struct TieredFramePool {
     pub active_frames: usize,
     pub boot_pages: usize,
     pub committed_reserve: [u16; shared::MAX_PROCS],
+    /// ADR-T10：每进程 16 个子线程栈槽（`0x4140_0000..0x4150_0000`）活跃占用位图。
+    pub thread_stack_mask: [u16; shared::MAX_PROCS],
     pub frames: [FrameMeta; MAX_FRAMES],
     pub cache_slots: [CacheSlot; CACHE_SLOTS],
     pub cache_slots_used: u16,
@@ -171,6 +173,7 @@ impl TieredFramePool {
             active_frames: BASE_FRAMES,
             boot_pages: 0,
             committed_reserve: [0; shared::MAX_PROCS],
+            thread_stack_mask: [0; shared::MAX_PROCS],
             frames: [FrameMeta::EMPTY; MAX_FRAMES],
             cache_slots: [CacheSlot::EMPTY; CACHE_SLOTS],
             cache_slots_used: 0,
@@ -243,6 +246,57 @@ impl TieredFramePool {
     pub fn avail_commit_pages(&self, active: usize) -> usize {
         self.capacity_pages(active)
             .saturating_sub(self.committed_pages(active))
+    }
+
+    /// ADR-T10 × ADR-T7：校验并为 `pid` 挑选一个空闲子线程栈槽（`req_slot == 0xFF` 自动分配，否则指定 `0..16`），
+    /// 同时强制检查工作区物理承诺余额足以覆盖完整 `THREAD_STACK_TOTAL_PAGES`（2 页立即物化 + 13 页弹性栈预承诺 = 15 页，零无担保 Overcommit）。
+    pub fn can_alloc_thread_stack(
+        &self,
+        active: usize,
+        pid: usize,
+        req_slot: u8,
+    ) -> Result<usize, Error> {
+        if pid == 0 || pid >= shared::MAX_PROCS {
+            return Err(Error::InvalidPid);
+        }
+        let mask = self.thread_stack_mask[pid];
+        let slot = if req_slot == 0xFF {
+            (0..shared::MAX_CHILD_THREAD_SLOTS)
+                .find(|&s| (mask & (1u16 << s)) == 0)
+                .ok_or(Error::NoFreeSlot)?
+        } else {
+            let s = req_slot as usize;
+            if s >= shared::MAX_CHILD_THREAD_SLOTS {
+                return Err(Error::InvalidArg);
+            }
+            if (mask & (1u16 << s)) != 0 {
+                return Err(Error::NoFreeSlot);
+            }
+            s
+        };
+        let next_reserve = (self.committed_reserve[pid] as usize)
+            .checked_add(shared::THREAD_STACK_RESERVE_PAGES)
+            .ok_or(Error::InvalidArg)?;
+        if next_reserve > crate::mm_protocol::MAX_PROC_COMMIT_PAGES {
+            return Err(Error::NoSpace);
+        }
+        let active = active.min(MAX_FRAMES);
+        if self.avail_commit_pages(active) < shared::THREAD_STACK_TOTAL_PAGES {
+            return Err(Error::NoSpace);
+        }
+        Ok(slot)
+    }
+
+    /// ADR-T10：校验 `va` 是否落在 `pid` 当前已激活的子线程弹性栈可增长窗口内（拒绝 Guard Page 或未申请槽位）。
+    #[inline]
+    pub fn valid_child_stack_fault_va(&self, pid: usize, va: usize) -> bool {
+        matches!(
+            shared::thread_stack_slot_of_va(va),
+            Some((slot, false))
+                if pid > 0
+                    && pid < shared::MAX_PROCS
+                    && (self.thread_stack_mask[pid] & (1u16 << slot)) != 0
+        )
     }
 
     /// 从缓存目录精确释放单个槽位及其物理 4 KiB 页记录。
@@ -856,5 +910,25 @@ mod tests {
         assert_eq!(pool.drop_all_discardable(), 1);
         assert_eq!(pool.cache_slots_used, 0);
         assert_eq!(pool.dropped_pages, 3);
+    }
+
+    #[test]
+    fn child_thread_stack_admission_enforces_slots_guard_va_and_zero_overcommit() {
+        let mut pool = boxed_pool();
+        let pid = 11usize;
+        let slot0 = pool.can_alloc_thread_stack(BASE_FRAMES, pid, 0xFF).unwrap();
+        assert_eq!(slot0, 0);
+        pool.thread_stack_mask[pid] |= 1 << slot0;
+        pool.committed_reserve[pid] += shared::THREAD_STACK_RESERVE_PAGES as u16;
+
+        assert!(!pool.valid_child_stack_fault_va(pid, shared::thread_stack_guard_va(0)));
+        assert!(pool.valid_child_stack_fault_va(pid, shared::thread_stack_elastic_min_va(0)));
+        assert!(!pool.valid_child_stack_fault_va(pid, shared::thread_stack_elastic_min_va(1)));
+
+        pool.committed_reserve[pid] = (crate::mm_protocol::MAX_PROC_COMMIT_PAGES - 4) as u16;
+        assert_eq!(
+            pool.can_alloc_thread_stack(BASE_FRAMES, pid, 0xFF),
+            Err(Error::NoSpace)
+        );
     }
 }

@@ -860,6 +860,7 @@ pub fn caps() -> u32 {
             "revoke-safe" => return revoke_safe(),
             "check-handle" => return check_handle_semantics(),
             "check-commit" => return check_commit_and_aslr(),
+            "check-threads" => return check_threads_and_coro(),
             "supervise-fault" => return caps_supervise_fault(),
             "probe-stack-grow" => {
                 if stack_grow_recurse(6) {
@@ -1680,5 +1681,250 @@ fn check_grant_and_lease() -> u32 {
     }
 
     putstr("caps: grant-ipc verified (handle-delegate=ok, hpa-spoof=CapDenied, path-prefix=ok, narrow-delegate=ok, svc-tag=ok, rollback-immunity=ok)\n");
+    0
+}
+
+#[inline(never)]
+fn ct_fail(step: usize) -> u32 {
+    putstr("caps: check-threads failed at step ");
+    putdec(step);
+    putstr("\n");
+    1
+}
+
+/// ADR-T10 端到端实机并发验收（`caps check-threads`）：
+/// 1. 1:1 抢占式子线程派生（`ISA_TAG_RV64V` + `ISA_TAG_ACCEL`）、RISC-V `tp` TLS 零系统调用隔离与线程注意力权重调节；
+/// 2. 子线程独立弹性栈越过 8KiB 初始映射触发真实 `MAGIC_PAGE_FAULT(fault_tid)` 按需扩容（5 层 × 4KiB = 20KiB 逐字节校验）；
+/// 3. `FutexMutex` + `FutexCondvar(FUTEX_OP_REQUEUE)` + `Parker` 多线程竞争同步与同进程多线程并发 VFS 读写（`FutexLock` 保护共享 `WORK_VA`）；
+/// 4. 存活期 `CMD_THREAD_LIST` 观测到 `>= 3` 个线程及异构 `IsaTag`，`JoinHandle::join` 后防 ABA 句柄立即失效且 `service-mm` 物理承诺零泄漏；
+/// 5. `sos_app::coro::LocalExecutor` 无栈协程执行器驱动 `join2` + `yield_now` + `sleep_ticks` + 有界异步 `Channel`。
+fn check_threads_and_coro() -> u32 {
+    use sos_app::coro::{join2, sleep_ticks, yield_now as coro_yield, Channel, LocalExecutor};
+    use sos_app::sync::{FutexCondvar, FutexMutex, Parker};
+    use sos_app::thread;
+
+    static SHARED: FutexMutex<(u32, u32)> = FutexMutex::new((0, 0));
+    static CV_READY: FutexCondvar = FutexCondvar::new();
+    static CV_GO: FutexCondvar = FutexCondvar::new();
+    static DONE_PARKER: Parker = Parker::new();
+
+    // 先预热进程级 VFS `WORK_VA` 2MiB 工作块与主线程栈帧，使后续子线程栈申请/释放前后的承诺账本对比排除主进程首次初始化开销。
+    let _ = Client::new().stat(b"/tmp");
+    let _ = stack_grow_recurse(2);
+    let (qerr0, base_res, base_comm, cap_pages) = mm_commit_call(COMMIT_OP_QUERY, 0, 0);
+    if qerr0 != Error::Success || cap_pages == 0 {
+        return ct_fail(1);
+    }
+    {
+        let mut g = SHARED.lock();
+        *g = (0, 0);
+    }
+    thread::tls_set(0xCAFE_0000);
+
+    let Ok(h1) = thread::spawn_tagged(shared::ISA_TAG_RV64V, || -> u32 {
+        if thread::tls_get() != 0 || thread::raw_tp() == 0 {
+            return 101;
+        }
+        thread::tls_set(0x1111_AAAA);
+        let Ok(info) = thread::current_info() else {
+            return 102;
+        };
+        if info.isa_tag != shared::ISA_TAG_RV64V {
+            return 103;
+        }
+        if !stack_grow_recurse(5) {
+            return 104;
+        }
+        {
+            let mut g = SHARED.lock();
+            g.1 |= 1;
+            CV_READY.notify_one();
+            while (g.1 & 4) == 0 {
+                g = CV_GO.wait(g);
+            }
+        }
+        let mut vfs = Client::new();
+        let mut rbuf = [0u8; 32];
+        for _ in 0..3 {
+            if vfs.write(b"/tmp/_thr_w1.txt", b"rv64v-vfs-ok") != Ok(12) {
+                return 105;
+            }
+            thread::yield_now();
+            if vfs.read(b"/tmp/_thr_w1.txt", &mut rbuf) != Ok(12)
+                || &rbuf[..12] != b"rv64v-vfs-ok"
+            {
+                return 106;
+            }
+        }
+        let _ = vfs.remove(b"/tmp/_thr_w1.txt");
+        for i in 0..200u32 {
+            let mut g = SHARED.lock();
+            g.0 += 1;
+            drop(g);
+            if (i & 31) == 0 {
+                thread::yield_now();
+            }
+        }
+        if thread::tls_get() != 0x1111_AAAA {
+            return 107;
+        }
+        11
+    }) else {
+        return ct_fail(2);
+    };
+
+    let Ok(h2) = thread::spawn_tagged(shared::ISA_TAG_ACCEL, || -> u32 {
+        if thread::tls_get() != 0 || thread::raw_tp() == 0 {
+            return 201;
+        }
+        thread::tls_set(0x2222_BBBB);
+        if thread::set_weight(200).is_err() {
+            return 202;
+        }
+        let Ok(info) = thread::current_info() else {
+            return 203;
+        };
+        if info.isa_tag != shared::ISA_TAG_ACCEL {
+            return 204;
+        }
+        {
+            let mut g = SHARED.lock();
+            g.1 |= 2;
+            CV_READY.notify_one();
+            while (g.1 & 4) == 0 {
+                g = CV_GO.wait(g);
+            }
+        }
+        let mut vfs = Client::new();
+        let mut rbuf = [0u8; 32];
+        for _ in 0..3 {
+            if vfs.write(b"/tmp/_thr_w2.txt", b"accel-vfs-ok!") != Ok(13) {
+                return 205;
+            }
+            thread::yield_now();
+            if vfs.read(b"/tmp/_thr_w2.txt", &mut rbuf) != Ok(13)
+                || &rbuf[..13] != b"accel-vfs-ok!"
+            {
+                return 206;
+            }
+        }
+        let _ = vfs.remove(b"/tmp/_thr_w2.txt");
+        for i in 0..200u32 {
+            let mut g = SHARED.lock();
+            g.0 += 1;
+            drop(g);
+            if (i & 31) == 15 {
+                thread::yield_now();
+            }
+        }
+        DONE_PARKER.unpark();
+        if thread::tls_get() != 0x2222_BBBB {
+            return 207;
+        }
+        29
+    }) else {
+        let _ = h1.join();
+        return ct_fail(3);
+    };
+
+    {
+        let mut g = SHARED.lock();
+        while (g.1 & 3) != 3 {
+            g = CV_READY.wait(g);
+        }
+    }
+    let self_pid = (sos_services::syscall::thread_self_packed() >> 24) & 0xFF;
+    let (_, live_res, live_comm, _) = mm_commit_call(COMMIT_OP_QUERY, 0, 0);
+    if live_comm < base_comm + (2 * shared::THREAD_STACK_TOTAL_PAGES as u32) || live_res <= base_res {
+        let mut g = SHARED.lock();
+        g.1 |= 4;
+        drop(g);
+        CV_GO.notify_all_on(&SHARED);
+        let _ = h1.join();
+        let _ = h2.join();
+        return ct_fail(4);
+    }
+    let mut cursor = 0u8;
+    let mut my_threads = 0usize;
+    let mut saw_rv64v = false;
+    let mut saw_accel = false;
+    while (cursor as usize) < shared::MAX_THREADS {
+        let Ok((entries, count, next_tid)) = super::query_thread_list_page(cursor, self_pid as u8)
+        else {
+            break;
+        };
+        for e in entries.iter().take(count) {
+            if e.snap.pid as usize == self_pid {
+                my_threads += 1;
+                if e.snap.isa_tag == shared::ISA_TAG_RV64V {
+                    saw_rv64v = true;
+                }
+                if e.snap.isa_tag == shared::ISA_TAG_ACCEL {
+                    saw_accel = true;
+                }
+            }
+        }
+        if next_tid <= cursor || (next_tid as usize) >= shared::MAX_THREADS {
+            break;
+        }
+        cursor = next_tid;
+    }
+
+    {
+        let mut g = SHARED.lock();
+        g.1 |= 4;
+    }
+    CV_GO.notify_all_on(&SHARED);
+    DONE_PARKER.park();
+
+    let stale_tref = h1.tref();
+    let r1 = h1.join();
+    let r2 = h2.join();
+    if my_threads != 3 || !saw_rv64v || !saw_accel {
+        return ct_fail(5);
+    }
+    if r1 != Ok(11) || r2 != Ok(29) {
+        return ct_fail(6);
+    }
+    if SHARED.lock().0 != 400 || thread::tls_get() != 0xCAFE_0000 {
+        return ct_fail(7);
+    }
+    if sos_services::syscall::thread_join(stale_tref).0 != Error::InvalidPid {
+        return ct_fail(8);
+    }
+    let (qerr1, after_res, after_comm, _) = mm_commit_call(COMMIT_OP_QUERY, 0, 0);
+    if qerr1 != Error::Success || after_res != base_res || after_comm != base_comm {
+        return ct_fail(9);
+    }
+
+    let ex = LocalExecutor::new();
+    let ch: Channel<u32, 2> = Channel::new();
+    let (sent, sum) = ex.block_on(join2(
+        async {
+            let mut n = 0u32;
+            for v in [10u32, 20, 30, 40, 50] {
+                if ch.send(v).await.is_err() {
+                    return 0;
+                }
+                n += 1;
+                coro_yield().await;
+            }
+            ch.close();
+            n
+        },
+        async {
+            let mut acc = 0u32;
+            while let Some(v) = ch.recv().await {
+                acc += v;
+            }
+            sleep_ticks(15_000).await;
+            acc
+        },
+    ));
+    if sent != 5 || sum != 150 || ex.polls() < 3 {
+        return ct_fail(10);
+    }
+
+    putstr("caps: adr-t10 verified (threads=3, isa=rv64gc+rv64v+accel, child-stack-grow=20KiB, futex+vfs=ok, commit-reclaim=exact, coro=150)\n");
     0
 }

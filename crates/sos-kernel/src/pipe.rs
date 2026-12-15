@@ -1,8 +1,8 @@
 //! 微内核静态流式环形管道（`MAX_PIPES = 8 × 4 KiB = 32 KiB`，零堆分配）。
 //!
-//! 生产者与消费者真正并发运行：
-//! - 环空且写端存活时读者进入 `BlockedPipeRead`（零忙等）；
-//! - 环满且读端存活时写者进入 `BlockedPipeWrite`（真实背压）；
+//! 生产者与消费者真正并发运行（支持同进程多线程读写，按 `tid` 精准阻塞/唤醒）：
+//! - 环空且写端存活时读者线程进入 `BlockedPipeRead`（零忙等）；
+//! - 环满且读端存活时写者线程进入 `BlockedPipeWrite`（真实背压）；
 //! - 写端关闭/退出且环已排空时读者收到 `0`（EOF）；
 //! - 读端关闭/退出时写者收到 `Error::BrokenPipe`；
 //! - `proc::exit_process(pid)` 无条件调用 [`on_process_exit`]，崩溃或 `Ctrl-C`/`kill` 永不死锁下游。
@@ -26,8 +26,8 @@ struct KernelPipe {
     writer_pid: u8,
     reader_gen: u16,
     writer_gen: u16,
-    blocked_reader: u8,
-    blocked_writer: u8,
+    blocked_reader_tid: u8,
+    blocked_writer_tid: u8,
 }
 
 impl KernelPipe {
@@ -41,8 +41,8 @@ impl KernelPipe {
         writer_pid: 0,
         reader_gen: 0,
         writer_gen: 0,
-        blocked_reader: 0,
-        blocked_writer: 0,
+        blocked_reader_tid: 0,
+        blocked_writer_tid: 0,
     };
 
     #[inline]
@@ -55,8 +55,8 @@ impl KernelPipe {
         self.writer_pid = 0;
         self.reader_gen = 0;
         self.writer_gen = 0;
-        self.blocked_reader = 0;
-        self.blocked_writer = 0;
+        self.blocked_reader_tid = 0;
+        self.blocked_writer_tid = 0;
     }
 
     #[inline]
@@ -133,11 +133,11 @@ pub fn create(reader_pid: usize, writer_pid: usize) -> Result<usize, Error> {
 }
 
 /// 从管道环读取最多 `max_len` 字节至用户态 `buf_va`。
-pub fn read(cur: usize, pipe_id: usize, buf_va: usize, max_len: usize) -> PipeIoOutcome {
+pub fn read(cur_tid: usize, cur_pid: usize, pipe_id: usize, buf_va: usize, max_len: usize) -> PipeIoOutcome {
     let Some(pipe) = (unsafe { pipe_mut(pipe_id) }) else {
         return PipeIoOutcome::Done(Error::InvalidArg, 0);
     };
-    if pipe.reader_pid as usize != cur || pipe.reader_gen != proc::generation(cur) {
+    if pipe.reader_pid as usize != cur_pid || pipe.reader_gen != proc::generation(cur_pid) {
         return PipeIoOutcome::Done(Error::CapDenied, 0);
     }
     if max_len == 0 {
@@ -147,13 +147,13 @@ pub fn read(cur: usize, pipe_id: usize, buf_va: usize, max_len: usize) -> PipeIo
         if pipe.writer_pid == 0 {
             return PipeIoOutcome::Done(Error::Success, 0);
         }
-        if mmu::translate_user_write(cur, buf_va).is_none() {
+        if mmu::translate_user_write(cur_pid, buf_va).is_none() {
             return PipeIoOutcome::Done(Error::InvalidArg, 0);
         }
-        pipe.blocked_reader = cur as u8;
+        pipe.blocked_reader_tid = cur_tid as u8;
         let wp = pipe.writer_pid as usize;
         if wp != IDLE_PID && proc::is_alive(wp) {
-            proc::donate_attention(cur, wp);
+            proc::donate_attention_to_proc(cur_tid, wp);
         }
         return PipeIoOutcome::BlockedRead;
     }
@@ -165,12 +165,12 @@ pub fn read(cur: usize, pipe_id: usize, buf_va: usize, max_len: usize) -> PipeIo
     let first_page_rem = PAGE_SIZE - (buf_va & (PAGE_SIZE - 1));
     let n0 = take.min(first_page_rem);
     let n1 = take - n0;
-    let Some(gpa0) = mmu::translate_user_write(cur, buf_va) else {
+    let Some(gpa0) = mmu::translate_user_write(cur_pid, buf_va) else {
         return PipeIoOutcome::Done(Error::InvalidArg, 0);
     };
     let gpa1 = if n1 > 0 {
         let next_va = (end_incl) & !(PAGE_SIZE - 1);
-        let Some(g) = mmu::translate_user_write(cur, next_va) else {
+        let Some(g) = mmu::translate_user_write(cur_pid, next_va) else {
             return PipeIoOutcome::Done(Error::InvalidArg, 0);
         };
         g
@@ -178,26 +178,25 @@ pub fn read(cur: usize, pipe_id: usize, buf_va: usize, max_len: usize) -> PipeIo
         0
     };
 
-    // 从环形缓冲拷贝至已校验的 1..=2 个用户物理页。
     copy_from_ring(pipe, gpa0, n0);
     if n1 > 0 {
         copy_from_ring(pipe, gpa1, n1);
     }
 
-    if pipe.blocked_writer != 0 {
-        let wp = pipe.blocked_writer as usize;
-        pipe.blocked_writer = 0;
-        proc::wake_pipe_writer(wp);
+    if pipe.blocked_writer_tid != 0 {
+        let wt = pipe.blocked_writer_tid as usize;
+        pipe.blocked_writer_tid = 0;
+        proc::wake_pipe_writer_tid(wt);
     }
     PipeIoOutcome::Done(Error::Success, take)
 }
 
 /// 向管道环写入最多 `len` 字节（源地址为用户态 `buf_va`）。
-pub fn write(cur: usize, pipe_id: usize, buf_va: usize, len: usize) -> PipeIoOutcome {
+pub fn write(cur_tid: usize, cur_pid: usize, pipe_id: usize, buf_va: usize, len: usize) -> PipeIoOutcome {
     let Some(pipe) = (unsafe { pipe_mut(pipe_id) }) else {
         return PipeIoOutcome::Done(Error::InvalidArg, 0);
     };
-    if pipe.writer_pid as usize != cur || pipe.writer_gen != proc::generation(cur) {
+    if pipe.writer_pid as usize != cur_pid || pipe.writer_gen != proc::generation(cur_pid) {
         return PipeIoOutcome::Done(Error::CapDenied, 0);
     }
     if pipe.reader_pid == 0 {
@@ -208,13 +207,13 @@ pub fn write(cur: usize, pipe_id: usize, buf_va: usize, len: usize) -> PipeIoOut
     }
     let space = PIPE_BUF_SIZE - pipe.len;
     if space == 0 {
-        if mmu::translate_user(cur, buf_va).is_none() {
+        if mmu::translate_user(cur_pid, buf_va).is_none() {
             return PipeIoOutcome::Done(Error::InvalidArg, 0);
         }
-        pipe.blocked_writer = cur as u8;
+        pipe.blocked_writer_tid = cur_tid as u8;
         let rp = pipe.reader_pid as usize;
         if rp != IDLE_PID && proc::is_alive(rp) {
-            proc::donate_attention(cur, rp);
+            proc::donate_attention_to_proc(cur_tid, rp);
         }
         return PipeIoOutcome::BlockedWrite;
     }
@@ -226,12 +225,12 @@ pub fn write(cur: usize, pipe_id: usize, buf_va: usize, len: usize) -> PipeIoOut
     let first_page_rem = PAGE_SIZE - (buf_va & (PAGE_SIZE - 1));
     let n0 = take.min(first_page_rem);
     let n1 = take - n0;
-    let Some(gpa0) = mmu::translate_user(cur, buf_va) else {
+    let Some(gpa0) = mmu::translate_user(cur_pid, buf_va) else {
         return PipeIoOutcome::Done(Error::InvalidArg, 0);
     };
     let gpa1 = if n1 > 0 {
         let next_va = end_incl & !(PAGE_SIZE - 1);
-        let Some(g) = mmu::translate_user(cur, next_va) else {
+        let Some(g) = mmu::translate_user(cur_pid, next_va) else {
             return PipeIoOutcome::Done(Error::InvalidArg, 0);
         };
         g
@@ -239,59 +238,87 @@ pub fn write(cur: usize, pipe_id: usize, buf_va: usize, len: usize) -> PipeIoOut
         0
     };
 
-    // 从已校验的用户物理页读入环形缓冲（SUM=1 兼容只读缓存页 U=1 与工作区 RAM）。
     copy_to_ring(pipe, gpa0, n0);
     if n1 > 0 {
         copy_to_ring(pipe, gpa1, n1);
     }
 
-    if pipe.blocked_reader != 0 {
-        let rp = pipe.blocked_reader as usize;
-        pipe.blocked_reader = 0;
-        proc::wake_pipe_reader(rp);
+    if pipe.blocked_reader_tid != 0 {
+        let rt = pipe.blocked_reader_tid as usize;
+        pipe.blocked_reader_tid = 0;
+        proc::wake_pipe_reader_tid(rt);
     }
     PipeIoOutcome::Done(Error::Success, take)
 }
 
 /// 关闭管道的一端，唤醒阻塞对端并在两端均关闭时释放槽位。
-pub fn close(cur: usize, pipe_id: usize, end: u32, is_priv: bool) -> Error {
+pub fn close(cur_pid: usize, pipe_id: usize, end: u32, is_priv: bool) -> Error {
     let Some(pipe) = (unsafe { pipe_mut(pipe_id) }) else {
         return Error::InvalidArg;
     };
     match end {
         PIPE_END_READ => {
-            let owns = pipe.reader_pid as usize == cur && pipe.reader_gen == proc::generation(cur);
+            let owns = pipe.reader_pid as usize == cur_pid && pipe.reader_gen == proc::generation(cur_pid);
             if !owns && !is_priv {
                 return Error::CapDenied;
             }
             pipe.reader_pid = 0;
             pipe.reader_gen = 0;
-            pipe.blocked_reader = 0;
-            if pipe.blocked_writer != 0 {
-                let wp = pipe.blocked_writer as usize;
-                pipe.blocked_writer = 0;
-                proc::wake_pipe_writer(wp);
+            if pipe.blocked_reader_tid != 0 {
+                let rt = pipe.blocked_reader_tid as usize;
+                pipe.blocked_reader_tid = 0;
+                proc::wake_pipe_reader_tid(rt);
+            }
+            if pipe.blocked_writer_tid != 0 {
+                let wt = pipe.blocked_writer_tid as usize;
+                pipe.blocked_writer_tid = 0;
+                proc::wake_pipe_writer_tid(wt);
             }
             pipe.maybe_free();
             Error::Success
         }
         PIPE_END_WRITE => {
-            let owns = pipe.writer_pid as usize == cur && pipe.writer_gen == proc::generation(cur);
+            let owns = pipe.writer_pid as usize == cur_pid && pipe.writer_gen == proc::generation(cur_pid);
             if !owns && !is_priv {
                 return Error::CapDenied;
             }
             pipe.writer_pid = 0;
             pipe.writer_gen = 0;
-            pipe.blocked_writer = 0;
-            if pipe.blocked_reader != 0 {
-                let rp = pipe.blocked_reader as usize;
-                pipe.blocked_reader = 0;
-                proc::wake_pipe_reader(rp);
+            if pipe.blocked_writer_tid != 0 {
+                let wt = pipe.blocked_writer_tid as usize;
+                pipe.blocked_writer_tid = 0;
+                proc::wake_pipe_writer_tid(wt);
+            }
+            if pipe.blocked_reader_tid != 0 {
+                let rt = pipe.blocked_reader_tid as usize;
+                pipe.blocked_reader_tid = 0;
+                proc::wake_pipe_reader_tid(rt);
             }
             pipe.maybe_free();
             Error::Success
         }
         _ => Error::InvalidArg,
+    }
+}
+
+/// 单子线程退出钩子：清理其可能在管道上的阻塞槽位。
+pub fn on_thread_exit(tid: usize) {
+    if tid == proc::IDLE_TID {
+        return;
+    }
+    unsafe {
+        let pipes = &mut *PIPES.0.get();
+        for pipe in pipes.iter_mut() {
+            if !pipe.in_use {
+                continue;
+            }
+            if pipe.blocked_reader_tid as usize == tid {
+                pipe.blocked_reader_tid = 0;
+            }
+            if pipe.blocked_writer_tid as usize == tid {
+                pipe.blocked_writer_tid = 0;
+            }
+        }
     }
 }
 
@@ -309,25 +336,21 @@ pub fn on_process_exit(pid: usize) {
             if pipe.reader_pid as usize == pid {
                 pipe.reader_pid = 0;
                 pipe.reader_gen = 0;
-                if pipe.blocked_reader as usize == pid {
-                    pipe.blocked_reader = 0;
-                }
-                if pipe.blocked_writer != 0 {
-                    let wp = pipe.blocked_writer as usize;
-                    pipe.blocked_writer = 0;
-                    proc::wake_pipe_writer(wp);
+                pipe.blocked_reader_tid = 0;
+                if pipe.blocked_writer_tid != 0 {
+                    let wt = pipe.blocked_writer_tid as usize;
+                    pipe.blocked_writer_tid = 0;
+                    proc::wake_pipe_writer_tid(wt);
                 }
             }
             if pipe.writer_pid as usize == pid {
                 pipe.writer_pid = 0;
                 pipe.writer_gen = 0;
-                if pipe.blocked_writer as usize == pid {
-                    pipe.blocked_writer = 0;
-                }
-                if pipe.blocked_reader != 0 {
-                    let rp = pipe.blocked_reader as usize;
-                    pipe.blocked_reader = 0;
-                    proc::wake_pipe_reader(rp);
+                pipe.blocked_writer_tid = 0;
+                if pipe.blocked_reader_tid != 0 {
+                    let rt = pipe.blocked_reader_tid as usize;
+                    pipe.blocked_reader_tid = 0;
+                    proc::wake_pipe_reader_tid(rt);
                 }
             }
             pipe.maybe_free();

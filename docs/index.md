@@ -25,7 +25,7 @@
    - `OpcodeSpec` 零膨胀通道分级（`Stable` / `Experimental` / `Deprecated`）与受控 `SYSTEM` 开关治理
 6. **[权威架构决策集（ADR）](decisions/index.md)**
    - [治理总纲与索引](decisions/index.md)：明确 **MVP 安全与极简治理红线**（舍弃过度内部密码学仪式，任何启动签名或重型密码学方案必须经用户显式裁决后方可立项）
-   - [核心基础架构决策（D2–D64）](decisions/foundations.md) 与 [目标架构演进决策（ADR-T1..ADR-T8）](decisions/target-architecture.md)
+   - [核心基础架构决策（D2–D64）](decisions/foundations.md) 与 [目标架构演进决策（ADR-T1..ADR-T10）](decisions/target-architecture.md)
 7. **[演进路线图](roadmap.md)**
    - Phase 1、Phase 2、Foundation 1..5 及 `ADR-T1` 三层版本化环境变量 + 用户态微网络工具集完整闭环基线及 Phase 3 长期实验线
 

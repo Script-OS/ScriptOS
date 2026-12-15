@@ -23,8 +23,9 @@ use sos_services::mm_protocol::{
     CACHE_DROP_ALL, CACHE_DROP_SELF, CACHE_OP_DROP, CACHE_OP_GET, CACHE_OP_PUT, CACHE_OP_STATS,
     CMD_ALLOC, CMD_ALLOC_PAGE, CMD_FREE, CMD_FREE_PAGE, CMD_LEASE_BIND, CMD_MAP, CMD_MEM_INFO,
     CMD_MM_CACHE, CMD_MM_COMMIT, CMD_MM_SHRINK, CMD_MM_STATS, CMD_RECLAIM, CMD_SHUTDOWN,
-    COMMIT_OP_ADD, COMMIT_OP_QUERY, COMMIT_OP_SET, COMMIT_OP_SUB, MAX_PROC_COMMIT_PAGES,
-    MM_MAP_OWNER_VERIFIED_PROXY, PAGE_SIZE, PERM_R, PERM_RW,
+    CMD_THREAD_STACK, COMMIT_OP_ADD, COMMIT_OP_QUERY, COMMIT_OP_SET, COMMIT_OP_SUB,
+    MAX_PROC_COMMIT_PAGES, MM_MAP_OWNER_VERIFIED_PROXY, PAGE_SIZE, PERM_R, PERM_RW,
+    THREAD_STACK_OP_ALLOC, THREAD_STACK_OP_FREE,
 };
 use sos_services::mm_tier::{
     frame_gpa, frame_index, is_page_discardable, page_owner, pinned_page_va, TieredFramePool,
@@ -139,6 +140,7 @@ fn dispatch_cmd(sender: usize, msg: &Message) {
         CMD_MM_COMMIT => handle_mm_commit(sender, msg),
         CMD_LEASE_BIND => handle_lease_bind(sender, msg),
         CMD_MM_CACHE => handle_mm_cache(sender, msg),
+        CMD_THREAD_STACK => handle_thread_stack(sender, msg),
         CMD_SHUTDOWN => {
             if sender != PM_PID {
                 reply(sender, CMD_SHUTDOWN, Error::CapDenied, 0, 0);
@@ -452,6 +454,14 @@ fn handle_alloc_page(sender: usize, msg: &Message) {
 
     let active = refresh_active_frames();
     let consume_commit = (flags & ALLOC_PAGE_CONSUME_COMMIT) != 0;
+    if consume_commit
+        && (shared::THREAD_STACK_ARENA_BASE_VA..shared::THREAD_STACK_ARENA_END_VA)
+            .contains(&target_va)
+        && !unsafe { (&*POOL.0.get()).valid_child_stack_fault_va(target_pid, target_va) }
+    {
+        reply(sender, CMD_ALLOC_PAGE, Error::InvalidArg, 0, 0);
+        return;
+    }
     let found = unsafe {
         (&mut *POOL.0.get()).plan_alloc_pinned_page(active, target_pid, consume_commit)
     };
@@ -796,6 +806,123 @@ fn handle_mm_cache(sender: usize, msg: &Message) {
     }
 }
 
+fn handle_thread_stack(sender: usize, msg: &Message) {
+    let op = msg.payload[1];
+    let active = refresh_active_frames();
+    match op {
+        THREAD_STACK_OP_ALLOC => {
+            let req_slot = msg.payload[2];
+            let slot = match unsafe {
+                (&*POOL.0.get()).can_alloc_thread_stack(active, sender, req_slot)
+            } {
+                Ok(s) => s,
+                Err(err) => {
+                    reply(sender, CMD_THREAD_STACK, err, 0, 0);
+                    return;
+                }
+            };
+            let stack_top = shared::thread_stack_top_va(slot);
+            let vas = [stack_top - 2 * PAGE_SIZE, stack_top - PAGE_SIZE];
+            let mut allocated: [(usize, usize, usize); 2] = [(0, 0, 0); 2];
+            let mut ok_count = 0usize;
+            for (idx, &va) in vas.iter().enumerate() {
+                let found =
+                    unsafe { (&mut *POOL.0.get()).plan_alloc_pinned_page(active, sender, false) };
+                let Some((f, p, _)) = found else {
+                    break;
+                };
+                let page_gpa = frame_gpa(f) + p * PAGE_SIZE;
+                if syscall::map_page(MM_PID, MM_SCRATCH_PAGE_VA, page_gpa, PERM_RW)
+                    != Error::Success
+                {
+                    break;
+                }
+                unsafe { core::ptr::write_bytes(MM_SCRATCH_PAGE_VA as *mut u8, 0, PAGE_SIZE) };
+                let _ = syscall::unmap_page(MM_PID, MM_SCRATCH_PAGE_VA);
+                if syscall::map_page(sender, va, page_gpa, PERM_RW) != Error::Success {
+                    break;
+                }
+                unsafe {
+                    (&mut *POOL.0.get()).commit_pinned_page(f, p, sender, va, false);
+                }
+                allocated[idx] = (f, p, va);
+                ok_count += 1;
+            }
+            if ok_count < 2 {
+                unsafe {
+                    let pool = &mut *POOL.0.get();
+                    for &(f, p, va) in &allocated[..ok_count] {
+                        let _ = syscall::unmap_page(sender, va);
+                        pool.frames[f].pages[p] = EMPTY_PAGE_ENTRY;
+                        pool.frames[f].used_pages = pool.frames[f].used_pages.saturating_sub(1);
+                    }
+                }
+                reply(sender, CMD_THREAD_STACK, Error::NoFreeSlot, 0, 0);
+                return;
+            }
+            let _ = syscall::unmap_page(sender, shared::thread_stack_guard_va(slot));
+            unsafe {
+                let pool = &mut *POOL.0.get();
+                pool.committed_reserve[sender] = pool.committed_reserve[sender]
+                    .saturating_add(shared::THREAD_STACK_RESERVE_PAGES as u16);
+                pool.thread_stack_mask[sender] |= 1u16 << slot;
+            }
+            reply(sender, CMD_THREAD_STACK, Error::Success, slot, stack_top);
+        }
+        THREAD_STACK_OP_FREE => {
+            let slot = msg.payload[2] as usize;
+            let raw_pid = u32::from_le_bytes(msg.payload[4..8].try_into().unwrap()) as usize;
+            let owner = if raw_pid == 0 { sender } else { raw_pid };
+            if sender != owner && sender != PM_PID {
+                reply(sender, CMD_THREAD_STACK, Error::CapDenied, 0, 0);
+                return;
+            }
+            if owner == 0
+                || owner >= shared::MAX_PROCS
+                || slot >= shared::MAX_CHILD_THREAD_SLOTS
+            {
+                reply(sender, CMD_THREAD_STACK, Error::InvalidArg, 0, 0);
+                return;
+            }
+            let min_va = shared::thread_stack_elastic_min_va(slot);
+            let max_va = shared::thread_stack_top_va(slot);
+            let mut freed_pages = 0usize;
+            unsafe {
+                let pool = &mut *POOL.0.get();
+                if (pool.thread_stack_mask[owner] & (1u16 << slot)) == 0 {
+                    reply(sender, CMD_THREAD_STACK, Error::NotFound, 0, 0);
+                    return;
+                }
+                let target = owner as u8;
+                for f in 0..active {
+                    let fr = &mut pool.frames[f];
+                    if fr.block_owner != BLOCK_FREE || fr.pinned_pages() == 0 {
+                        continue;
+                    }
+                    for p in 0..PAGES_PER_FRAME {
+                        let entry = fr.pages[p];
+                        if !is_page_discardable(entry) && page_owner(entry) == target {
+                            let va = pinned_page_va(entry);
+                            if (min_va..max_va).contains(&va) {
+                                let _ = syscall::unmap_page(owner, va);
+                                fr.pages[p] = EMPTY_PAGE_ENTRY;
+                                fr.used_pages = fr.used_pages.saturating_sub(1);
+                                freed_pages += 1;
+                            }
+                        }
+                    }
+                }
+                let unmaterialized = shared::THREAD_STACK_TOTAL_PAGES.saturating_sub(freed_pages);
+                pool.committed_reserve[owner] =
+                    pool.committed_reserve[owner].saturating_sub(unmaterialized as u16);
+                pool.thread_stack_mask[owner] &= !(1u16 << slot);
+            }
+            reply(sender, CMD_THREAD_STACK, Error::Success, freed_pages, 0);
+        }
+        _ => reply(sender, CMD_THREAD_STACK, Error::InvalidArg, 0, 0),
+    }
+}
+
 fn handle_reclaim(sender: usize, msg: &Message) {
     if sender != PM_PID {
         reply(sender, CMD_RECLAIM, Error::CapDenied, 0, 0);
@@ -814,6 +941,7 @@ fn handle_reclaim(sender: usize, msg: &Message) {
     unsafe {
         let pool = &mut *POOL.0.get();
         pool.committed_reserve[pid] = 0;
+        pool.thread_stack_mask[pid] = 0;
         let _ = pool.drop_owner_discardable(target);
         for f in 0..active {
             let fr = &mut pool.frames[f];

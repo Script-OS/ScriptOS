@@ -1,10 +1,10 @@
 //! `sos-kernel` —— ScriptOS 极简微内核（VS 模式）。
 //!
 //! 微内核回归“CPU & MMU Driver”本质，仅包含四项机制：
-//! 1. **IPC**：定长消息投递、阻塞/唤醒、弹性池扩容与调用方归因；
-//! 2. **调度**：本地时间片抢占轮转 + 空闲让出（idle）；
+//! 1. **IPC**：定长消息投递、线程级阻塞/唤醒、弹性池扩容与调用方归因；
+//! 2. **调度**：Process/Thread 解耦两级注意力 `vtime` 抢占调度 + Futex + 空闲让出（idle）；
 //! 3. **分页**：每进程独立 Sv39 地址空间原语（分配策略在用户态 `service-mm`）；
-//! 4. **中断与异常**：VS 定时器中断、12 个最小原语系统调用与用户态异常死亡转换/观察通知。
+//! 4. **中断与异常**：VS 定时器与外设中断、28 个正交原语系统调用与用户态异常死亡转换/缺页上调。
 
 #![no_std]
 #![no_main]
@@ -66,7 +66,7 @@ pub extern "C" fn rust_main(_hartid: usize, _opaque: usize) -> ! {
     let sstatus = (csr::read_sstatus() & !(1 << 8)) | (1 << 5);
     csr::write_sstatus(sstatus);
 
-    proc::switch_to(pm);
+    proc::switch_to_tid(proc::main_tid_of(pm));
     trap::arm_next_slice();
     unsafe { _enter_user() }
 }

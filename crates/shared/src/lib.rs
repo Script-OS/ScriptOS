@@ -168,11 +168,31 @@ pub const SYSCALL_PROC_ATTENTION: u32 = 24;
 /// - `PIPE_OP_WRITE(3)`：`a1 = pipe_id`, `a2 = buf_va`, `a3 = len` -> `a1 = bytes_written`（无读端返回 `BrokenPipe`）；
 /// - `PIPE_OP_CLOSE(4)`：`a1 = pipe_id`, `a2 = PIPE_END_READ(0) | PIPE_END_WRITE(1)`。
 pub const SYSCALL_PIPE: u32 = 25;
+/// 单 Workspace 线程表最大槽位数（`0 = idle` 执行流，`1..MAX_THREADS` 为系统服务与用户进程线程）。
+pub const MAX_THREADS: usize = 64;
+/// 单进程并发存活/待回收线程槽上限（1 个主线程 + 最多 15 个子线程）。
+pub const MAX_THREADS_PER_PROC: usize = 16;
+/// 子线程弹性栈区槽位数（`slot = 0..16`，每槽 64 KiB，合计 1 MiB 落于单张 Sv39 L0 页表窗口内）。
+pub const MAX_CHILD_THREAD_SLOTS: usize = 16;
+
 /// 用户态外设中断能力绑定、阻塞等待与 PLIC 重使能原语（`a0 = IRQ_OP_*`, `a1..a2` = 操作参数）：
 /// - `IRQ_OP_BIND(1)`（需 `KCAP_DEV_MAP`）：`a1 = irq (1..64)`, `a2 = owner_pid (0=解绑)`；
 /// - `IRQ_OP_WAIT(2)`（仅限 `irq_owner[irq] == cur_pid`）：`a1 = irq`, `a2 = timeout_ticks (0=无限等待)` -> 触发返回 `(Success, 1)`，超时返回 `(NoData, 0)`；
 /// - `IRQ_OP_ACK(3)`（仅限 `irq_owner[irq] == cur_pid`）：`a1 = irq` -> 通知 HS HiveBase 在 PLIC 中重新取消遮罩。
 pub const SYSCALL_IRQ: u32 = 26;
+/// 微内核线程生命周期与控制多路复用原语（`ADR-T10`：`a0 = THREAD_OP_*`, `a1..a5` = 操作参数）：
+/// - `THREAD_OP_SPAWN(1)`：在调用方自身进程地址空间内创建新线程（`a1=entry_va, a2=stack_sp, a3=tls_tp, a4=arg0, a5=flags | (isa_tag << 8)`）-> `(Success, tref)`；
+/// - `THREAD_OP_EXIT(2)`：退出当前线程（`a1 = exit_code_u32`；若为进程末线程则自动转为整进程正常退出）；
+/// - `THREAD_OP_JOIN(3)`：阻塞等待同进程目标非 Detached 子线程 `a1 = tref` 退出并回收其 TCB -> `(Success, exit_code)`；
+/// - `THREAD_OP_SELF(4)`：查询当前 `(pid, tref)` -> `(Success, (pid << 24) | tref)`；
+/// - `THREAD_OP_CTL(5)`：线程元数据查询、设置 `IsaTag` 或在进程权重上限内调节相对注意力权重（`a1=tref_or_tid, a2=THREAD_CTL_*, a3=val`）；
+/// - `THREAD_OP_IPC_TRY_RECV(6)`：从本进程 `MessageQueue` 非阻塞取消息（`a1 = *mut Message`，空队列立即返回 `NoData`，供用户态协程执行器轮询）。
+pub const SYSCALL_THREAD: u32 = 27;
+/// 微内核零对象分配原子等待/唤醒原语（`ADR-T10`：`a0 = FUTEX_OP_*`，按物理字节地址 `GPA` 索引，天然贯通同进程多线程与跨进程共享内存页）：
+/// - `FUTEX_OP_WAIT(1)`：`a1=u32_va (4B对齐), a2=expected_u32, a3=timeout_ticks (0=无限)` -> 唤醒 `(Success, 0)` / 值已变 `(Success, 1)` / 超时 `(NoData, 0)`；
+/// - `FUTEX_OP_WAKE(2)`：`a1=u32_va, a2=max_wake` -> `(Success, woken_count)`；
+/// - `FUTEX_OP_REQUEUE(3)`：`a1=src_va, a2=dst_va, a3=wake_n, a4=move_n` -> `(Success, woken_count)`。
+pub const SYSCALL_FUTEX: u32 = 28;
 
 /// `SYSCALL_PIPE` 操作码与端点标识。
 pub const PIPE_OP_CREATE: u32 = 1;
@@ -188,17 +208,183 @@ pub const IRQ_OP_WAIT: u32 = 2;
 pub const IRQ_OP_ACK: u32 = 3;
 pub const MAX_IRQS: usize = 64;
 
+/// `SYSCALL_THREAD` 子操作码、派生标志与控制码。
+pub const THREAD_OP_SPAWN: u32 = 1;
+pub const THREAD_OP_EXIT: u32 = 2;
+pub const THREAD_OP_JOIN: u32 = 3;
+pub const THREAD_OP_SELF: u32 = 4;
+pub const THREAD_OP_CTL: u32 = 5;
+pub const THREAD_OP_IPC_TRY_RECV: u32 = 6;
+
+/// `THREAD_OP_SPAWN` 标志位（传入 `a5` 低 8 位）。
+pub const THREAD_FLAG_DETACHED: usize = 1 << 0;
+pub const THREAD_FLAG_CLEAR_TID: usize = 1 << 1;
+pub const THREAD_FLAGS_ALL: usize = THREAD_FLAG_DETACHED | THREAD_FLAG_CLEAR_TID;
+
+/// `THREAD_OP_CTL` 控制子操作码（传入 `a2`）。
+pub const THREAD_CTL_GET_INFO: usize = 0;
+pub const THREAD_CTL_SET_ISA: usize = 1;
+pub const THREAD_CTL_SET_WEIGHT: usize = 2;
+
+/// 线程指令集 / 执行类别标签（`IsaTag`，源自早期归档异构调度设计，编码于 `THREAD_OP_SPAWN` `a5[15:8]`）。
+pub const ISA_TAG_RV64GC: u8 = 0;
+pub const ISA_TAG_RV64V: u8 = 1;
+pub const ISA_TAG_WASM32: u8 = 2;
+pub const ISA_TAG_ACCEL: u8 = 3;
+pub const ISA_TAG_MAX: u8 = 3;
+
+/// 内核线程状态码（与 `sos-kernel::proc::ThreadState` `#[repr(u8)]` 严格 1:1 对齐）。
+pub const THREAD_STATE_FREE: u8 = 0;
+pub const THREAD_STATE_READY: u8 = 1;
+pub const THREAD_STATE_RUNNING: u8 = 2;
+pub const THREAD_STATE_WAITING_IPC: u8 = 3;
+pub const THREAD_STATE_SUSPENDED: u8 = 4;
+pub const THREAD_STATE_FAULTED: u8 = 5;
+pub const THREAD_STATE_BLOCKED_PIPE_R: u8 = 6;
+pub const THREAD_STATE_BLOCKED_PIPE_W: u8 = 7;
+pub const THREAD_STATE_BLOCKED_IRQ: u8 = 8;
+pub const THREAD_STATE_BLOCKED_FUTEX: u8 = 9;
+pub const THREAD_STATE_BLOCKED_JOIN: u8 = 10;
+pub const THREAD_STATE_ZOMBIE: u8 = 11;
+
+#[inline]
+pub const fn isa_tag_label(tag: u8) -> &'static str {
+    match tag {
+        ISA_TAG_RV64GC => "rv64gc",
+        ISA_TAG_RV64V => "rv64v",
+        ISA_TAG_WASM32 => "wasm32",
+        ISA_TAG_ACCEL => "accel",
+        _ => "unknown",
+    }
+}
+
+#[inline]
+pub const fn isa_tag_name(tag: u8) -> &'static str {
+    isa_tag_label(tag)
+}
+
+/// 打包/解包防 ABA 代际线程引用 `tref = ((tid_gen as usize) << 8) | (tid & 0xFF)`。
+#[inline]
+pub const fn pack_tref(tid: usize, tid_gen: u16) -> usize {
+    ((tid_gen as usize) << 8) | (tid & 0xFF)
+}
+
+#[inline]
+pub const fn unpack_tref(tref: usize) -> (usize, u16) {
+    (tref & 0xFF, ((tref >> 8) & 0xFFFF) as u16)
+}
+
+/// `THREAD_CTL_GET_INFO` 返回的 64 位线程状态快照字编解码（零指针拷贝）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadInfoSnap {
+    pub tid: u8,
+    pub pid: u8,
+    pub state: u8,
+    pub isa_tag: u8,
+    pub eff_weight: u16,
+    pub tid_gen: u16,
+}
+
+impl ThreadInfoSnap {
+    #[inline]
+    pub const fn state_name(&self) -> &'static str {
+        match self.state {
+            THREAD_STATE_FREE => "Free",
+            THREAD_STATE_READY => "Ready",
+            THREAD_STATE_RUNNING => "Running",
+            THREAD_STATE_WAITING_IPC => "WaitIPC",
+            THREAD_STATE_SUSPENDED => "Suspend",
+            THREAD_STATE_FAULTED => "Faulted",
+            THREAD_STATE_BLOCKED_PIPE_R => "PipeRd",
+            THREAD_STATE_BLOCKED_PIPE_W => "PipeWr",
+            THREAD_STATE_BLOCKED_IRQ => "WaitIRQ",
+            THREAD_STATE_BLOCKED_FUTEX => "Futex",
+            THREAD_STATE_BLOCKED_JOIN => "Join",
+            THREAD_STATE_ZOMBIE => "Zombie",
+            _ => "Unknown",
+        }
+    }
+    #[inline]
+    pub const fn pack(self) -> u64 {
+        (self.tid as u64)
+            | ((self.pid as u64) << 8)
+            | ((self.state as u64) << 16)
+            | ((self.isa_tag as u64) << 24)
+            | ((self.eff_weight as u64) << 32)
+            | ((self.tid_gen as u64) << 48)
+    }
+
+    #[inline]
+    pub const fn unpack(word: u64) -> Self {
+        Self {
+            tid: (word & 0xFF) as u8,
+            pid: ((word >> 8) & 0xFF) as u8,
+            state: ((word >> 16) & 0xFF) as u8,
+            isa_tag: ((word >> 24) & 0xFF) as u8,
+            eff_weight: ((word >> 32) & 0xFFFF) as u16,
+            tid_gen: ((word >> 48) & 0xFFFF) as u16,
+        }
+    }
+}
+
+/// `SYSCALL_FUTEX` 子操作码与等待唤醒原因码。
+pub const FUTEX_OP_WAIT: u32 = 1;
+pub const FUTEX_OP_WAKE: u32 = 2;
+pub const FUTEX_OP_REQUEUE: u32 = 3;
+pub const FUTEX_WAIT_WOKEN: usize = 0;
+pub const FUTEX_WAIT_MISMATCH: usize = 1;
+
 /// `SYSCALL_FAULT_REPLY` 动作码。
 pub const FAULT_ACTION_RESUME: u32 = 0;
 pub const FAULT_ACTION_KILL: u32 = 1;
 
-/// 4KiB 弹性用户栈与硬件护栏页虚拟地址契约（`sos-kernel` 与 `sos-services` 单一事实源）。
+/// 4KiB 弹性主用户栈与硬件护栏页虚拟地址契约（`sos-kernel` 与 `sos-services` 单一事实源）。
 /// - 初始映射顶部 2 页（8 KiB：`0x402F_E000..0x4030_0000`）；
 /// - 按需经微内核 `MAGIC_PAGE_FAULT` 上调弹性扩容至最多 16 页（64 KiB：`0x402F_0000..0x4030_0000`）；
 /// - `USER_STACK_GUARD_VA`（`0x402E_F000`）永久未映射作为硬件护栏页。
 pub const USER_STACK_TOP_VA: usize = 0x4030_0000;
 pub const USER_STACK_ELASTIC_MIN_VA: usize = 0x402F_0000;
 pub const USER_STACK_GUARD_VA: usize = 0x402E_F000;
+
+/// 子线程弹性栈区虚拟地址契约（`ADR-T10`：`0x4140_0000..0x4150_0000`，共 16 槽 × 64 KiB = 1 MiB，
+/// 2 MiB 对齐，与 `0x4040_0000..0x4120_0000` 工作/目录区及 `0x4200_0000+` RAMDISK/ASLR/堆区零重叠）：
+/// - 每槽底部 4 KiB（`slot_base..slot_base + 0x1000`）永久未映射作为硬件 Guard Page；
+/// - 顶部 15 页（60 KiB：`slot_base + 0x1000..slot_base + 0x1_0000`）为显式承诺弹性栈区（初始物化栈顶 2 页 = 8 KiB，预承诺 13 页 = 52 KiB）。
+pub const THREAD_STACK_ARENA_BASE_VA: usize = 0x4140_0000;
+pub const THREAD_STACK_SLOT_STRIDE: usize = 0x0001_0000;
+pub const THREAD_STACK_ARENA_END_VA: usize =
+    THREAD_STACK_ARENA_BASE_VA + MAX_CHILD_THREAD_SLOTS * THREAD_STACK_SLOT_STRIDE;
+pub const THREAD_STACK_TOTAL_PAGES: usize = 15;
+pub const THREAD_STACK_INITIAL_PAGES: usize = 2;
+pub const THREAD_STACK_RESERVE_PAGES: usize =
+    THREAD_STACK_TOTAL_PAGES - THREAD_STACK_INITIAL_PAGES;
+
+#[inline]
+pub const fn thread_stack_guard_va(slot: usize) -> usize {
+    THREAD_STACK_ARENA_BASE_VA + slot * THREAD_STACK_SLOT_STRIDE
+}
+
+#[inline]
+pub const fn thread_stack_elastic_min_va(slot: usize) -> usize {
+    thread_stack_guard_va(slot) + 4096
+}
+
+#[inline]
+pub const fn thread_stack_top_va(slot: usize) -> usize {
+    thread_stack_guard_va(slot) + THREAD_STACK_SLOT_STRIDE
+}
+
+/// 若 `va` 落在子线程栈区 `[0x4140_0000, 0x4150_0000)` 内，返回 `Some((slot_idx, is_guard_page))`。
+#[inline]
+pub const fn thread_stack_slot_of_va(va: usize) -> Option<(usize, bool)> {
+    if va < THREAD_STACK_ARENA_BASE_VA || va >= THREAD_STACK_ARENA_END_VA {
+        return None;
+    }
+    let rel = va - THREAD_STACK_ARENA_BASE_VA;
+    let slot = rel / THREAD_STACK_SLOT_STRIDE;
+    let in_slot = rel % THREAD_STACK_SLOT_STRIDE;
+    Some((slot, in_slot < 4096))
+}
 
 /// 页权限位（供 `map_page` / `map_block` 使用）。
 pub const PAGE_PERM_R: usize = 0b001;
@@ -432,7 +618,7 @@ pub const DEATH_CAUSE_OFF: usize = 4;
 pub const DEATH_STATUS_OFF: usize = 8;
 
 /// 微内核缺页上调魔数（`"PFLT"`，payload[0..4] LE，sender 恒为 `0`）。
-/// 布局：`[0..4]=MAGIC_PAGE_FAULT, [4..8]=fault_pid, [8..12]=scause, [12..16]=0, [16..24]=stval, [24..32]=sepc`。
+/// 布局：`[0..4]=MAGIC_PAGE_FAULT, [4..8]=fault_pid, [8..12]=scause, [12..16]=fault_tid, [16..24]=stval, [24..32]=sepc`。
 pub const MAGIC_PAGE_FAULT: u32 = 0x5046_4C54;
 
 /// 微内核前台 `Ctrl-C` (`0x03`) 中断通知魔数（`"INTR"`，payload[0..4] LE，sender 恒为 `0`）。
@@ -518,6 +704,10 @@ const _: () = {
     assert!(USER_STACK_GUARD_VA % 4096 == 0);
     assert!(USER_STACK_TOP_VA - USER_STACK_ELASTIC_MIN_VA == 16 * 4096);
     assert!(USER_STACK_GUARD_VA + 4096 == USER_STACK_ELASTIC_MIN_VA);
+    assert!(THREAD_STACK_ARENA_BASE_VA % (2 * 1024 * 1024) == 0);
+    assert!(THREAD_STACK_SLOT_STRIDE == 16 * 4096);
+    assert!(THREAD_STACK_ARENA_END_VA == 0x4150_0000);
+    assert!(MAX_THREADS == 64 && MAX_THREADS_PER_PROC == 16 && MAX_CHILD_THREAD_SLOTS == 16);
     assert!(
         (WS_STATUS_FLAG_DAEMON
             | WS_STATUS_FLAG_INTERACTIVE
@@ -547,11 +737,24 @@ mod abi_tests {
         assert_eq!(SYSCALL_PROC_ATTENTION, 24);
         assert_eq!(SYSCALL_PIPE, 25);
         assert_eq!(SYSCALL_IRQ, 26);
+        assert_eq!(SYSCALL_THREAD, 27);
+        assert_eq!(SYSCALL_FUTEX, 28);
+        assert_eq!(THREAD_OP_SPAWN, 1);
+        assert_eq!(THREAD_OP_EXIT, 2);
+        assert_eq!(THREAD_OP_JOIN, 3);
+        assert_eq!(THREAD_OP_SELF, 4);
+        assert_eq!(THREAD_OP_CTL, 5);
+        assert_eq!(THREAD_OP_IPC_TRY_RECV, 6);
+        assert_eq!(FUTEX_OP_WAIT, 1);
+        assert_eq!(FUTEX_OP_WAKE, 2);
+        assert_eq!(FUTEX_OP_REQUEUE, 3);
         assert_eq!(IRQ_OP_BIND, 1);
         assert_eq!(IRQ_OP_WAIT, 2);
         assert_eq!(IRQ_OP_ACK, 3);
         assert_eq!(MAX_IRQS, 64);
         assert_eq!(MAX_PROCS, 32);
+        assert_eq!(MAX_THREADS, 64);
+        assert_eq!(MAX_THREADS_PER_PROC, 16);
         assert_eq!(MAX_PIPES, 8);
         assert_eq!(PIPE_BUF_SIZE, 4096);
         assert_eq!(PIPE_OP_CREATE, 1);
@@ -573,6 +776,33 @@ mod abi_tests {
         assert_eq!(USER_STACK_GUARD_VA, 0x402E_F000);
         assert_eq!(USER_STACK_TOP_VA - USER_STACK_ELASTIC_MIN_VA, 64 * 1024);
         assert_eq!(USER_STACK_ELASTIC_MIN_VA - USER_STACK_GUARD_VA, 4096);
+
+        // ADR-T10 thread tref, ThreadInfoSnap, IsaTag & child stack arena checks.
+        let tref = pack_tref(17, 0x42A5);
+        assert_eq!(unpack_tref(tref), (17, 0x42A5));
+        let tsnap = ThreadInfoSnap {
+            tid: 17,
+            pid: 11,
+            state: 2,
+            isa_tag: ISA_TAG_RV64V,
+            eff_weight: 400,
+            tid_gen: 7,
+        };
+        assert_eq!(ThreadInfoSnap::unpack(tsnap.pack()), tsnap);
+        assert_eq!(isa_tag_label(ISA_TAG_RV64GC), "rv64gc");
+        assert_eq!(isa_tag_label(ISA_TAG_RV64V), "rv64v");
+        assert_eq!(isa_tag_label(ISA_TAG_WASM32), "wasm32");
+        assert_eq!(isa_tag_label(ISA_TAG_ACCEL), "accel");
+        assert_eq!(thread_stack_slot_of_va(0x413F_FFFF), None);
+        assert_eq!(thread_stack_slot_of_va(0x4150_0000), None);
+        assert_eq!(thread_stack_slot_of_va(0x4140_0000), Some((0, true)));
+        assert_eq!(thread_stack_slot_of_va(0x4140_0FFC), Some((0, true)));
+        assert_eq!(thread_stack_slot_of_va(0x4140_1000), Some((0, false)));
+        assert_eq!(thread_stack_slot_of_va(0x414F_F000), Some((15, false)));
+        assert_eq!(thread_stack_top_va(0), 0x4141_0000);
+        assert_eq!(thread_stack_elastic_min_va(0), 0x4140_1000);
+        assert_eq!(thread_stack_guard_va(15), 0x414F_0000);
+
         assert_eq!(WS_CREATE_INTERACTIVE, 0);
         assert_eq!(WS_CREATE_COMPUTE, 1);
         assert_eq!(WS_CREATE_QUARANTINE, 2);

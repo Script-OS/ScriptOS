@@ -1,11 +1,14 @@
 //! ScriptOS 双轨 Rust 应用的启动环境、标准流、文件访问、调度与 Workspace 邮箱。
 #![no_std]
 
+pub mod coro;
 pub mod fs;
 mod scheduling;
 mod startup;
 mod stdin;
 mod stdout;
+pub mod sync;
+pub mod thread;
 mod workspace;
 pub use startup::{arg, var};
 pub use scheduling::{monotonic_ticks, yield_now, yield_wait};

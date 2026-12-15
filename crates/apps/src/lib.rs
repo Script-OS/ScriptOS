@@ -1162,7 +1162,7 @@ ScriptOS Shell - Command Reference
 Workspaces & Monitor:
   ws <subcmd>         Manage interactive workspaces & compute workers
   top [-b|-n|-d]      Live 80x24 workspace & process telemetry monitor
-  ps [ipc|stats]      List processes, IPC schemas, or kernel telemetry
+  ps [ipc|stats]      List processes, 1:1 threads, IPC schemas & telemetry
   kill <pid|%job>     Terminate a user process or background job
   poweroff / shutdown Drain all workspaces, flush disks & power off ScriptOS
   lsdev [-v]          Inspect FDT hardware topology, user drivers & PLIC IRQs
@@ -1665,6 +1665,7 @@ Isolation Self-Tests:
   check-handle                  Verify ABA handles & kernel cap boundary
   check-grant                   Verify ADR-T4/T5 Grants & rollback immunity
   check-commit                  Verify PIE ASLR & no-overcommit ledger
+  check-threads                 Verify 1:1 threads, Futex, TLS & coroutines
   supervise-fault <svc>         Inject fault & verify supervision recovery
   system probe                  Run 6 adversarial SystemTicket checks
   probe-stack-grow              Test K2 on-demand elastic stack growth
@@ -1707,18 +1708,20 @@ Examples:
 
     /// `/bin/ps` 80 列分组帮助菜单。
     pub const PS_HELP: &str = "\
-ps - Process list, IPC schemas, PIE ASLR maps & kernel telemetry
+ps - Process & thread list, IPC schemas, PIE ASLR maps & telemetry
 
 Usage: ps [subcommand]
 
 Subcommands:
   (none)                   List active processes in this workspace
+  threads | -t [pid]       List 1:1 kernel threads, states, weights & ISA
   ipc | -i                 Show IPC-Reg tri-modal schemas & driver contracts
   stats | -s [pid]         Show S3 kernel syscall/IPC/page/cap/weight stats
   maps | -m [pid]          Show ADR-T7 PIE ASLR load base & stack commit
 
 Examples:
   ps                       List running services and user processes
+  ps threads               Inspect active 1:1 kernel threads & IsaTag
   ps ipc                   Inspect service opcodes and channel tags
   ps stats 9               Show live telemetry for shell (pid 9)
   ps maps                  Inspect randomized PIE bases & entropy status

@@ -1,6 +1,6 @@
-# 目标演进架构决策（Target Architecture：ADR-T1 至 ADR-T9）
+# 目标演进架构决策（Target Architecture：ADR-T1 至 ADR-T10）
 
-本文档从前期架构推演（原 `D66–D139`）中去芜存菁，剥离过度密码学验证与繁琐的跨虚机自举仪式，并针对终端会话重入与硬件设备/用户态驱动闭环补齐规范，提炼出 **9 组高度契合 ScriptOS 设计哲学**的核心演进 ADR，作为当前及后续迭代的权威设计指南。
+本文档从前期架构推演（原 `D66–D139`）中去芜存菁，剥离过度密码学验证与繁琐的跨虚机自举仪式，并针对终端会话重入、硬件设备/用户态驱动闭环以及双层并发（1:1 线程 + 双轨无栈协程）补齐规范，提炼出 **10 组高度契合 ScriptOS 设计哲学**的核心演进 ADR，作为当前及后续迭代的权威设计指南。
 
 ## ADR-T1：三层版本化环境变量与“环境零特权”铁律（源自 D116 / D103）
 
@@ -71,3 +71,11 @@
      - `sos-kernel` 开启 `sie.SEIE`，在 VS 外部中断陷阱中经 `WS_OP_IRQ_CONSUME` 拉取本 Workspace 待决 IRQ 位图，唤醒阻塞在 `SYSCALL_IRQ(IRQ_OP_WAIT)` 上的已绑定用户态驱动进程；
      - 用户态驱动（`service-blk` / `service-net`，均保持 `kernel_caps == 0`）读取设备寄存器并写入 `INTERRUPT_ACK` 清空设备侧中断电平后，调用 `SYSCALL_IRQ(IRQ_OP_ACK)` -> `WS_OP_IRQ_ACK` 由 `hivebase` 重新解除 PLIC 该 IRQ 屏蔽，形成零轮询、零中断风暴的闭环。
   3. **动态 `(MMIO, DMA, IRQ)` 设备能力授权与类型化 `/bin/lsdev`**：`service-pm` 在启动与故障自愈重启（`supervise-fault`）期间依据 `WS_OP_DEV_INFO` 动态向用户态驱动授予精确的 4 KiB MMIO 页、DMA 物理块与 `IRQ_OP_BIND` 绑定（进程退出时内核自动解绑回收）。硬件拓扑、驱动绑定 PID 与实时中断计数统一经 `CMD_DEV_LIST` 类型化 RPC 由可参与管道的 `/bin/lsdev` 呈现，**绝不引入 `/dev/*` 或 `/proc/interrupts`、`/sys/*` 伪文件**。
+
+## ADR-T10：seL4 / Zircon 式极简 1:1 内核线程（Process/Thread 解耦 + Futex + IsaTag）与双轨零堆无栈协程
+
+- **背景与问题**：单执行流 `Process` 模型将“安全与地址空间容器”和“CPU 调度阻塞实体”绑定在同一结构中，既无法在同一地址空间内并发推进阻塞 I/O 与计算或提供零系统调用快路径同步原语，也缺乏在 RISC-V 原生 PIE 与 WebAssembly 双轨之间同源通用的协作式异步并发抽象；反之，若照搬 POSIX `pthread` 信号掩码、内核重互斥锁或有栈绿色线程（M:N），又会严重破坏微内核极简边界与 `W^X` 零超售内存纪律。
+- **核心决策（已落地）**：
+  1. **微内核 `Process` / `Thread` 正交解耦与 +2 复用系统调用（26 -> 28 项）**：`sos-kernel` 保持每 Workspace 单 vCPU（跨 Workspace 4 核对称 SMP 仍归 `hivebase`）与单 `2 MiB` 映像红线，将 `Process`（`MAX_PROCS = 32`）收敛为纯粹资源与能力容器（Sv39 `satp`、16 槽代际 `CapHandle`、每进程 `MessageQueue`、`watcher`、`kernel_caps`、`ProcMetrics`），将 `Thread`（`MAX_THREADS = 64`，每进程上限 `MAX_THREADS_PER_PROC = 16`）确立为唯一执行与阻塞调度实体（独立 `TrapFrame` 含 `tp/x4` TLS 指针与继承主线程 `gp/x3`、独立注意力加权 `SchedState` `vtime`、异构算力亲和标签 `IsaTag::{Rv64Gc, Rv64V, Wasm32, Accel}`、`sleep_until`、`futex_gpa` 及退出自动唤醒 `clear_tid_va`），全线程共享 16 KiB Run-to-Completion 内核陷入栈。仅新增 **2 个**正交多路复用原语：`SYSCALL_THREAD(27)`（`SPAWN / EXIT / JOIN / SELF / CTL / IPC_TRY_RECV`）与 `SYSCALL_FUTEX(28)`（`WAIT / WAKE / REQUEUE`，按物理地址 `GPA` 索引并复用 Tickless `sleep_until` 定时唤醒）；主线程退出或进程级致命异常原子终结并回收同进程全部活跃兄弟线程。
+  2. **子线程弹性栈显式物理承诺（`ADR-T7` 零超售延续）与用户态快路径 `FutexLock`**：在用户地址空间 `0x4140_0000..0x4150_0000` 划分 16 个 64 KiB 子线程栈槽（每槽底端 4 KiB 永久未映射硬件 Guard Page + 60 KiB 弹性栈：初始映射栈顶 2 页 RW 并经 `service-mm::CMD_THREAD_STACK(15)` 预承诺 13 页懒加载配额，子线程回收时精确归还已物化页与剩余预承诺）；`MAGIC_PAGE_FAULT` 携带 `fault_tid` 并由 `service-pm` 经 `SYSCALL_FAULT_REPLY` 按 `fault_pid | (fault_tid << 16)` 精准恢复缺页子线程。用户态客户端（`sos_services::sync::FutexLock` / `app_vfs::Client`）通过 4 字节 Drepper 三态原子锁在无竞争快路径零系统调用串行化同进程多线程 VFS/IPC 数据面请求。`ps threads [pid]`（或 `ps -t [pid]`，经 `CMD_THREAD_LIST = 0x24`）、`ps stats`（多线程时附加 `thr=<n>`）与 `/bin/top`（顶栏 `| <Y> thr`）提供完整线程与 `IsaTag` 可观测性。
+  3. **`sos-app` 双层并发 SDK（1:1 线程原语 + 原生/WASM 双轨零堆无栈协程）**：`sos_app::sync` 提供 `FutexMutex`、`FutexCondvar`（基于 `FUTEX_OP_REQUEUE` 消除广播惊群）与 `Parker`；`sos_app::thread` 封装子线程栈承诺申请/释放、`tp` TLS、`IsaTag` 标注与 `JoinHandle`；`sos_app::coro` 基于 Rust 编译期生成的 `core::future::Future` 状态机实现零堆分配、零汇编写栈切换的单线程无栈协程执行器（`LocalExecutor`、`block_on`、`yield_now`、`sleep_ticks`、`join2`/`join3`、有界异步 `Channel`），在 `riscv64gc-unknown-none-elf` 4 KiB W^X PIE 与 `wasm32v1-none`（零 `call_indirect` 原生兼容 `service-exec`）双轨及宿主单测下同源一致运行。

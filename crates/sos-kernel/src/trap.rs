@@ -1,16 +1,18 @@
-//! 微内核 Trap 分发：VS 定时器抢占轮转、最小机制系统调用（4KiB W^X 分页 + 防 ABA 能力句柄 IPC）与用户态异常隔离。
+//! 微内核 Trap 分发：VS 定时器抢占轮转、最小机制系统调用（4KiB W^X 分页 + 防 ABA 能力句柄 IPC + ADR-T10 线程/Futex）与用户态异常隔离。
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use shared::{
-    DeathCause, Error, IRQ_OP_ACK, IRQ_OP_BIND, IRQ_OP_WAIT, PIPE_OP_CLOSE, PIPE_OP_CREATE,
-    PIPE_OP_READ, PIPE_OP_WRITE, SYSCALL_FAULT_REPLY, SYSCALL_GETCHAR, SYSCALL_HANDLE_DROP,
+    DeathCause, Error, FUTEX_OP_REQUEUE, FUTEX_OP_WAIT, FUTEX_OP_WAKE, FUTEX_WAIT_MISMATCH,
+    IRQ_OP_ACK, IRQ_OP_BIND, IRQ_OP_WAIT, PIPE_OP_CLOSE, PIPE_OP_CREATE, PIPE_OP_READ,
+    PIPE_OP_WRITE, SYSCALL_FAULT_REPLY, SYSCALL_FUTEX, SYSCALL_GETCHAR, SYSCALL_HANDLE_DROP,
     SYSCALL_HANDLE_GRANT, SYSCALL_HANDLE_MINT, SYSCALL_HANDLE_SEND, SYSCALL_IPC_RECV,
     SYSCALL_IPC_SEND, SYSCALL_IRQ, SYSCALL_KLOG, SYSCALL_MAP_BLOCK, SYSCALL_MAP_PAGE, SYSCALL_PIPE,
     SYSCALL_PRINT, SYSCALL_PROCESS_ABORT, SYSCALL_PROCESS_CREATE, SYSCALL_PROCESS_EXIT,
-    SYSCALL_PROCESS_START, SYSCALL_PROC_ATTENTION, SYSCALL_PROC_METRICS, SYSCALL_TIME,
-    SYSCALL_UNMAP_BLOCK, SYSCALL_UNMAP_PAGE, SYSCALL_WATCH, SYSCALL_WORKSPACE, SYSCALL_YIELD,
-    USER_STACK_ELASTIC_MIN_VA, USER_STACK_TOP_VA, WEIGHT_PROC_FG,
+    SYSCALL_PROCESS_START, SYSCALL_PROC_ATTENTION, SYSCALL_PROC_METRICS, SYSCALL_THREAD,
+    SYSCALL_TIME, SYSCALL_UNMAP_BLOCK, SYSCALL_UNMAP_PAGE, SYSCALL_WATCH, SYSCALL_WORKSPACE,
+    SYSCALL_YIELD, THREAD_OP_CTL, THREAD_OP_EXIT, THREAD_OP_IPC_TRY_RECV, THREAD_OP_JOIN,
+    THREAD_OP_SELF, THREAD_OP_SPAWN, USER_STACK_ELASTIC_MIN_VA, USER_STACK_TOP_VA, WEIGHT_PROC_FG,
 };
 
 use crate::console::{
@@ -111,12 +113,12 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 let _ = dispatch_vsext_irqs();
             }
             let _ = check_foreground_interrupt();
-            let cur = proc::current_pid();
+            let cur_tid = proc::current_tid();
             let now = csr::rdtime() as u64;
-            proc::charge_running(cur, now, false);
-            proc::make_ready(cur);
-            let next = proc::pick_next_ready(cur, now);
-            proc::switch_to(next);
+            proc::charge_running_tid(cur_tid, now, false);
+            proc::make_ready_tid(cur_tid);
+            let next_tid = proc::pick_next_ready(cur_tid, now);
+            proc::switch_to_tid(next_tid);
             arm_next_slice();
             return 1;
         }
@@ -124,12 +126,12 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             let woke = dispatch_vsext_irqs();
             if woke {
                 PENDING_WAKE_HINT.store(true, Ordering::Relaxed);
-                let cur = proc::current_pid();
+                let cur_tid = proc::current_tid();
                 let now = csr::rdtime() as u64;
-                proc::charge_running(cur, now, false);
-                proc::make_ready(cur);
-                let next = proc::pick_next_ready(cur, now);
-                proc::switch_to(next);
+                proc::charge_running_tid(cur_tid, now, false);
+                proc::make_ready_tid(cur_tid);
+                let next_tid = proc::pick_next_ready(cur_tid, now);
+                proc::switch_to_tid(next_tid);
                 return 1;
             }
             return 0;
@@ -140,39 +142,42 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
         halt();
     }
 
-    let cur = proc::current_pid();
+    let cur_tid = proc::current_tid();
+    let cur_pid = proc::current_pid();
     match scause {
         8 => {
-            proc::record_syscall(cur);
-            let (a7, a0, a1, a2, a3) = {
-                let ctx = unsafe { proc::frame_mut(cur) };
+            proc::record_syscall(cur_pid);
+            let (a7, a0, a1, a2, a3, a4, a5) = {
+                let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                 (
                     ctx.regs[17] as u32,
                     ctx.regs[10],
                     ctx.regs[11],
                     ctx.regs[12],
                     ctx.regs[13],
+                    ctx.regs[14],
+                    ctx.regs[15],
                 )
             };
             match a7 {
                 SYSCALL_PRINT => {
                     putchar(a0 as u8);
-                    unsafe { proc::frame_mut(cur).sepc += 4 };
+                    unsafe { proc::thread_frame_mut(cur_tid).sepc += 4 };
                     0
                 }
                 SYSCALL_YIELD => {
-                    unsafe { proc::frame_mut(cur).sepc += 4 };
+                    unsafe { proc::thread_frame_mut(cur_tid).sepc += 4 };
                     let now = csr::rdtime() as u64;
-                    proc::charge_running(cur, now, a0 == 0);
-                    proc::make_ready(cur);
+                    proc::charge_running_tid(cur_tid, now, a0 == 0);
+                    proc::make_ready_tid(cur_tid);
                     if a0 > 0 {
                         let clamped = (a0 as u64).clamp(IDLE_MIN_TICKS, IDLE_MAX_TICKS);
                         let wake = now.saturating_add(clamped);
-                        if cur != proc::IDLE_PID {
-                            proc::set_sleep_until(cur, wake);
+                        if cur_tid != proc::IDLE_TID {
+                            proc::set_sleep_until_tid(cur_tid, wake);
                         }
-                        let mut next = proc::pick_next_ready(cur, now);
-                        if next == proc::IDLE_PID {
+                        let mut next_tid = proc::pick_next_ready(cur_tid, now);
+                        if next_tid == proc::IDLE_TID {
                             let target_wake = proc::earliest_sleep_deadline(now)
                                 .map_or(wake, |earliest| earliest.min(wake));
                             let early_wake = idle_wfi(target_wake);
@@ -181,51 +186,51 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                             }
                             let _ = check_foreground_interrupt();
                             let after = csr::rdtime() as u64;
-                            next = proc::pick_next_ready(cur, after);
+                            next_tid = proc::pick_next_ready(cur_tid, after);
                         }
-                        proc::switch_to(next);
+                        proc::switch_to_tid(next_tid);
                         1
                     } else {
-                        let next = proc::pick_next_ready(cur, now);
-                        proc::switch_to(next);
+                        let next_tid = proc::pick_next_ready(cur_tid, now);
+                        proc::switch_to_tid(next_tid);
                         1
                     }
                 }
                 SYSCALL_IPC_SEND => {
-                    let err = unsafe { crate::ipc::ipc_send(cur, a0, a1) };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let err = unsafe { crate::ipc::ipc_send(cur_tid, cur_pid, a0, a1) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
-                SYSCALL_IPC_RECV => match unsafe { crate::ipc::ipc_recv(cur, a0) } {
+                SYSCALL_IPC_RECV => match unsafe { crate::ipc::ipc_recv(cur_tid, cur_pid, a0) } {
                     Ok(crate::ipc::RecvOutcome::Ok) => {
-                        unsafe { proc::frame_mut(cur).sepc += 4 };
+                        unsafe { proc::thread_frame_mut(cur_tid).sepc += 4 };
                         0
                     }
                     Ok(crate::ipc::RecvOutcome::Blocked) => {
-                        unsafe { proc::frame_mut(cur).sepc += 4 };
+                        unsafe { proc::thread_frame_mut(cur_tid).sepc += 4 };
                         let now = csr::rdtime() as u64;
-                        proc::charge_running(cur, now, false);
-                        let next = proc::pick_next_ready(cur, now);
-                        proc::switch_to(next);
+                        proc::charge_running_tid(cur_tid, now, false);
+                        let next_tid = proc::pick_next_ready(cur_tid, now);
+                        proc::switch_to_tid(next_tid);
                         1
                     }
                     Err(e) => {
-                        let ctx = unsafe { proc::frame_mut(cur) };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                         ctx.regs[10] = e as usize;
                         ctx.sepc += 4;
                         0
                     }
                 },
                 SYSCALL_PROCESS_CREATE => {
-                    let ctx = unsafe { proc::frame_mut(cur) };
-                    if !proc::has_kernel_cap(cur, proc::KCAP_PROC) {
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                    if !proc::has_kernel_cap(cur_pid, proc::KCAP_PROC) {
                         ctx.regs[10] = Error::CapDenied as usize;
                         ctx.regs[11] = 0;
                     } else if a0 == 0 && a1 != 0 {
                         // 空地址空间 4KiB 进程受控根能力转授：仅允许同时持 KCAP_PROC|KCAP_MINT_GRANT 的 PM 转授 KCAP_MINT_GRANT（供 ipc-reg 拉起与崩溃恢复）。
-                        if !proc::has_kernel_cap(cur, proc::KCAP_MINT_GRANT) {
+                        if !proc::has_kernel_cap(cur_pid, proc::KCAP_MINT_GRANT) {
                             ctx.regs[10] = Error::CapDenied as usize;
                             ctx.regs[11] = 0;
                         } else if a1 != (proc::KCAP_MINT_GRANT as usize) {
@@ -259,82 +264,82 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     0
                 }
                 SYSCALL_MAP_BLOCK => {
-                    let err = if proc::has_kernel_cap(cur, proc::KCAP_MAP) {
-                        let allow_dev = proc::has_kernel_cap(cur, proc::KCAP_DEV_MAP);
+                    let err = if proc::has_kernel_cap(cur_pid, proc::KCAP_MAP) {
+                        let allow_dev = proc::has_kernel_cap(cur_pid, proc::KCAP_DEV_MAP);
                         crate::mmu::map_block(a0, a1, a2, a3, allow_dev)
                     } else {
                         Error::CapDenied
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_UNMAP_BLOCK => {
-                    let err = if proc::has_kernel_cap(cur, proc::KCAP_MAP) || a0 == cur {
+                    let err = if proc::has_kernel_cap(cur_pid, proc::KCAP_MAP) || a0 == cur_pid {
                         crate::mmu::unmap_block(a0, a1)
                     } else {
                         Error::CapDenied
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_MAP_PAGE => {
-                    let err = if proc::has_kernel_cap(cur, proc::KCAP_MAP) {
-                        let allow_dev = proc::has_kernel_cap(cur, proc::KCAP_DEV_MAP);
+                    let err = if proc::has_kernel_cap(cur_pid, proc::KCAP_MAP) {
+                        let allow_dev = proc::has_kernel_cap(cur_pid, proc::KCAP_DEV_MAP);
                         crate::mmu::map_page(a0, a1, a2, a3, allow_dev)
                     } else {
                         Error::CapDenied
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_UNMAP_PAGE => {
-                    let err = if proc::has_kernel_cap(cur, proc::KCAP_MAP) || a0 == cur {
+                    let err = if proc::has_kernel_cap(cur_pid, proc::KCAP_MAP) || a0 == cur_pid {
                         crate::mmu::unmap_page(a0, a1)
                     } else {
                         Error::CapDenied
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_PROCESS_START => {
-                    let err = if proc::has_kernel_cap(cur, proc::KCAP_PROC) {
+                    let err = if proc::has_kernel_cap(cur_pid, proc::KCAP_PROC) {
                         proc::start_process(a0, a1, a2)
                     } else {
                         Error::CapDenied
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_PROCESS_ABORT => {
-                    let err = if proc::has_kernel_cap(cur, proc::KCAP_PROC) {
+                    let err = if proc::has_kernel_cap(cur_pid, proc::KCAP_PROC) {
                         proc::abort_process(a0)
                     } else {
                         Error::CapDenied
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_HANDLE_MINT => {
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     if (a1 & shared::HANDLE_RIGHT_GRANT) != 0
-                        && !proc::has_kernel_cap(cur, proc::KCAP_MINT_GRANT)
+                        && !proc::has_kernel_cap(cur_pid, proc::KCAP_MINT_GRANT)
                     {
                         ctx.regs[10] = Error::CapDenied as usize;
                         ctx.regs[11] = 0;
                     } else {
-                        match proc::handle_mint(cur, a0, a1) {
+                        match proc::handle_mint(cur_pid, a0, a1) {
                             Ok(slot) => {
                                 ctx.regs[10] = Error::Success as usize;
                                 ctx.regs[11] = slot;
@@ -349,15 +354,15 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     0
                 }
                 SYSCALL_HANDLE_SEND => {
-                    let err = unsafe { crate::ipc::ipc_handle_send(cur, a0, a1) };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let err = unsafe { crate::ipc::ipc_handle_send(cur_tid, cur_pid, a0, a1) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_HANDLE_GRANT => {
-                    let ctx = unsafe { proc::frame_mut(cur) };
-                    match proc::handle_grant(cur, a0, a1, a2) {
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                    match proc::handle_grant(cur_pid, a0, a1, a2) {
                         Ok(slot) => {
                             ctx.regs[10] = Error::Success as usize;
                             ctx.regs[11] = slot;
@@ -371,53 +376,53 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     0
                 }
                 SYSCALL_HANDLE_DROP => {
-                    let err = proc::handle_drop(cur, a0);
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let err = proc::handle_drop(cur_pid, a0);
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_PROCESS_EXIT => {
-                    death_convert(cur, DeathCause::Exit, a0 as u32);
-                    death_switch(cur)
+                    death_convert(cur_pid, DeathCause::Exit, a0 as u32);
+                    death_switch(cur_tid)
                 }
                 SYSCALL_WATCH => {
-                    let err = if proc::has_kernel_cap(cur, proc::KCAP_PROC) {
-                        proc::watch(a0, a1, cur)
+                    let err = if proc::has_kernel_cap(cur_pid, proc::KCAP_PROC) {
+                        proc::watch(a0, a1, cur_pid)
                     } else {
                         Error::CapDenied
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_TIME => {
                     let t = csr::rdtime();
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = t & 0xFFFF_FFFF;
                     ctx.regs[11] = t >> 32;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_GETCHAR => {
-                    if cur >= shared::FIRST_NON_SERVICE_PID + 1
-                        && proc::base_weight(cur) >= WEIGHT_PROC_FG
+                    if cur_pid >= shared::FIRST_NON_SERVICE_PID + 1
+                        && proc::base_weight(cur_pid) >= WEIGHT_PROC_FG
                         && check_foreground_interrupt()
                     {
-                        let ctx = unsafe { proc::frame_mut(cur) };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                         ctx.regs[10] = Error::NoData as usize;
                         ctx.sepc += 4;
                         let now = csr::rdtime() as u64;
-                        proc::charge_running(cur, now, false);
-                        proc::make_ready(cur);
-                        let next = proc::pick_next_ready(cur, now);
-                        proc::switch_to(next);
+                        proc::charge_running_tid(cur_tid, now, false);
+                        proc::make_ready_tid(cur_tid);
+                        let next_tid = proc::pick_next_ready(cur_tid, now);
+                        proc::switch_to_tid(next_tid);
                         1
                     } else {
                         PENDING_WAKE_HINT.store(false, Ordering::Relaxed);
                         let c = crate::console::ecall_getchar();
-                        let ctx = unsafe { proc::frame_mut(cur) };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                         if (c as u32) == u32::MAX {
                             ctx.regs[10] = Error::NoData as usize;
                         } else {
@@ -429,9 +434,9 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     }
                 }
                 SYSCALL_WORKSPACE => {
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     let (err, data) = if !ws_op_unprivileged(a0)
-                        && !proc::has_kernel_cap(cur, proc::KCAP_PROC)
+                        && !proc::has_kernel_cap(cur_pid, proc::KCAP_PROC)
                     {
                         (Error::CapDenied as usize, 0)
                     } else {
@@ -443,25 +448,25 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     0
                 }
                 SYSCALL_FAULT_REPLY => {
-                    let err = if !proc::has_kernel_cap(cur, proc::KCAP_PROC) {
+                    let err = if !proc::has_kernel_cap(cur_pid, proc::KCAP_PROC) {
                         Error::CapDenied
                     } else {
                         match proc::fault_reply(a0, a1) {
                             Ok(proc::FaultReplyOutcome::Resumed) => Error::Success,
-                            Ok(proc::FaultReplyOutcome::Kill) => {
-                                death_convert(a0, DeathCause::Fault, 0);
+                            Ok(proc::FaultReplyOutcome::Kill(kill_pid)) => {
+                                death_convert(kill_pid, DeathCause::Fault, 0);
                                 Error::Success
                             }
                             Err(e) => e,
                         }
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_PROC_METRICS => {
-                    let (err, state_code) = if !proc::has_kernel_cap(cur, proc::KCAP_PROC) {
+                    let (err, state_code) = if !proc::has_kernel_cap(cur_pid, proc::KCAP_PROC) {
                         (Error::CapDenied, 0)
                     } else if let Some((m, st)) = proc::metrics(a0) {
                         let mut raw = [0u8; 40];
@@ -470,7 +475,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                         raw[16..24].copy_from_slice(&m.ipc_bytes.to_le_bytes());
                         raw[24..32].copy_from_slice(&m.syscalls.to_le_bytes());
                         raw[32..40].copy_from_slice(&m.page_faults.to_le_bytes());
-                        if write_user_bytes(cur, a1, &raw) {
+                        if write_user_bytes(cur_pid, a1, &raw) {
                             (Error::Success, st as usize)
                         } else {
                             (Error::InvalidArg, 0)
@@ -478,25 +483,26 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     } else {
                         (Error::InvalidPid, 0)
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.regs[11] = state_code;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_KLOG => {
-                    let err = if cur == proc::IDLE_PID || cur >= shared::FIRST_NON_SERVICE_PID {
+                    let err = if cur_pid == proc::IDLE_PID || cur_pid >= shared::FIRST_NON_SERVICE_PID
+                    {
                         Error::CapDenied
                     } else {
-                        handle_user_klog(cur, a0, a1)
+                        handle_user_klog(cur_pid, a0, a1)
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.sepc += 4;
                     0
                 }
                 SYSCALL_PROC_ATTENTION => {
-                    let (err, eff_weight) = if !proc::has_kernel_cap(cur, proc::KCAP_PROC) {
+                    let (err, eff_weight) = if !proc::has_kernel_cap(cur_pid, proc::KCAP_PROC) {
                         (Error::CapDenied, 0)
                     } else {
                         match proc::set_or_query_attention(a0, a1) {
@@ -504,7 +510,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                             Err(e) => (e, 0),
                         }
                     };
-                    let ctx = unsafe { proc::frame_mut(cur) };
+                    let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                     ctx.regs[10] = err as usize;
                     ctx.regs[11] = eff_weight;
                     ctx.sepc += 4;
@@ -512,7 +518,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 }
                 SYSCALL_PIPE => match a0 as u32 {
                     PIPE_OP_CREATE => {
-                        let (err, pipe_id) = if !proc::has_kernel_cap(cur, proc::KCAP_PROC) {
+                        let (err, pipe_id) = if !proc::has_kernel_cap(cur_pid, proc::KCAP_PROC) {
                             (Error::CapDenied, 0)
                         } else {
                             match crate::pipe::create(a1, a2) {
@@ -520,15 +526,15 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                                 Err(e) => (e, 0),
                             }
                         };
-                        let ctx = unsafe { proc::frame_mut(cur) };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                         ctx.regs[10] = err as usize;
                         ctx.regs[11] = pipe_id;
                         ctx.sepc += 4;
                         0
                     }
-                    PIPE_OP_READ => match crate::pipe::read(cur, a1, a2, a3) {
+                    PIPE_OP_READ => match crate::pipe::read(cur_tid, cur_pid, a1, a2, a3) {
                         crate::pipe::PipeIoOutcome::Done(err, count) => {
-                            let ctx = unsafe { proc::frame_mut(cur) };
+                            let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                             ctx.regs[10] = err as usize;
                             ctx.regs[11] = count;
                             ctx.sepc += 4;
@@ -537,17 +543,17 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                         crate::pipe::PipeIoOutcome::BlockedRead => {
                             // 保持 sepc 指向 ecall 指令，对端唤醒后自动重试完整读写语义。
                             let now = csr::rdtime() as u64;
-                            proc::charge_running(cur, now, false);
-                            proc::mark_blocked_pipe_read(cur);
-                            let next = proc::pick_next_ready(cur, now);
-                            proc::switch_to(next);
+                            proc::charge_running_tid(cur_tid, now, false);
+                            proc::mark_blocked_pipe_read_tid(cur_tid);
+                            let next_tid = proc::pick_next_ready(cur_tid, now);
+                            proc::switch_to_tid(next_tid);
                             1
                         }
                         crate::pipe::PipeIoOutcome::BlockedWrite => unreachable!(),
                     },
-                    PIPE_OP_WRITE => match crate::pipe::write(cur, a1, a2, a3) {
+                    PIPE_OP_WRITE => match crate::pipe::write(cur_tid, cur_pid, a1, a2, a3) {
                         crate::pipe::PipeIoOutcome::Done(err, count) => {
-                            let ctx = unsafe { proc::frame_mut(cur) };
+                            let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                             ctx.regs[10] = err as usize;
                             ctx.regs[11] = count;
                             ctx.sepc += 4;
@@ -556,25 +562,25 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                         crate::pipe::PipeIoOutcome::BlockedWrite => {
                             // 保持 sepc 指向 ecall 指令，对端读出腾空后自动重试。
                             let now = csr::rdtime() as u64;
-                            proc::charge_running(cur, now, false);
-                            proc::mark_blocked_pipe_write(cur);
-                            let next = proc::pick_next_ready(cur, now);
-                            proc::switch_to(next);
+                            proc::charge_running_tid(cur_tid, now, false);
+                            proc::mark_blocked_pipe_write_tid(cur_tid);
+                            let next_tid = proc::pick_next_ready(cur_tid, now);
+                            proc::switch_to_tid(next_tid);
                             1
                         }
                         crate::pipe::PipeIoOutcome::BlockedRead => unreachable!(),
                     },
                     PIPE_OP_CLOSE => {
-                        let is_priv = proc::has_kernel_cap(cur, proc::KCAP_PROC);
-                        let err = crate::pipe::close(cur, a1, a2 as u32, is_priv);
-                        let ctx = unsafe { proc::frame_mut(cur) };
+                        let is_priv = proc::has_kernel_cap(cur_pid, proc::KCAP_PROC);
+                        let err = crate::pipe::close(cur_pid, a1, a2 as u32, is_priv);
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                         ctx.regs[10] = err as usize;
                         ctx.regs[11] = 0;
                         ctx.sepc += 4;
                         0
                     }
                     _ => {
-                        let ctx = unsafe { proc::frame_mut(cur) };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                         ctx.regs[10] = Error::InvalidArg as usize;
                         ctx.regs[11] = 0;
                         ctx.sepc += 4;
@@ -583,7 +589,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 },
                 SYSCALL_IRQ => match a0 as u32 {
                     IRQ_OP_BIND => {
-                        let err = if !proc::has_kernel_cap(cur, proc::KCAP_DEV_MAP) {
+                        let err = if !proc::has_kernel_cap(cur_pid, proc::KCAP_DEV_MAP) {
                             Error::CapDenied
                         } else {
                             match proc::irq_bind(a1, a2) {
@@ -604,7 +610,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                                 Err(e) => e,
                             }
                         };
-                        let ctx = unsafe { proc::frame_mut(cur) };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                         ctx.regs[10] = err as usize;
                         ctx.regs[11] = 0;
                         ctx.sepc += 4;
@@ -612,23 +618,23 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                     }
                     IRQ_OP_WAIT => {
                         let now = csr::rdtime() as u64;
-                        match proc::irq_wait(cur, a1, a2 as u64, now) {
+                        match proc::irq_wait(cur_tid, a1, a2 as u64, now) {
                             Ok(proc::IrqWaitOutcome::Ready) => {
-                                let ctx = unsafe { proc::frame_mut(cur) };
+                                let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                                 ctx.regs[10] = Error::Success as usize;
                                 ctx.regs[11] = 1;
                                 ctx.sepc += 4;
                                 0
                             }
                             Ok(proc::IrqWaitOutcome::Blocked) => {
-                                unsafe { proc::frame_mut(cur).sepc += 4 };
-                                proc::charge_running(cur, now, false);
-                                let next = proc::pick_next_ready(cur, now);
-                                proc::switch_to(next);
+                                unsafe { proc::thread_frame_mut(cur_tid).sepc += 4 };
+                                proc::charge_running_tid(cur_tid, now, false);
+                                let next_tid = proc::pick_next_ready(cur_tid, now);
+                                proc::switch_to_tid(next_tid);
                                 1
                             }
                             Err(e) => {
-                                let ctx = unsafe { proc::frame_mut(cur) };
+                                let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                                 ctx.regs[10] = e as usize;
                                 ctx.regs[11] = 0;
                                 ctx.sepc += 4;
@@ -637,7 +643,7 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                         }
                     }
                     IRQ_OP_ACK => {
-                        let err = if !proc::irq_clear_pending(a1, cur) {
+                        let err = if !proc::irq_clear_pending(a1, cur_pid) {
                             Error::CapDenied as usize
                         } else {
                             crate::console::ecall_workspace(
@@ -647,14 +653,158 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                             )
                             .0
                         };
-                        let ctx = unsafe { proc::frame_mut(cur) };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                         ctx.regs[10] = err;
                         ctx.regs[11] = 0;
                         ctx.sepc += 4;
                         0
                     }
                     _ => {
-                        let ctx = unsafe { proc::frame_mut(cur) };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                        ctx.regs[10] = Error::InvalidArg as usize;
+                        ctx.regs[11] = 0;
+                        ctx.sepc += 4;
+                        0
+                    }
+                },
+                SYSCALL_THREAD => match a0 as u32 {
+                    THREAD_OP_SPAWN => {
+                        let (err, tref) = match proc::thread_spawn(cur_tid, a1, a2, a3, a4, a5) {
+                            Ok(tr) => (Error::Success, tr),
+                            Err(e) => (e, 0),
+                        };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                        ctx.regs[10] = err as usize;
+                        ctx.regs[11] = tref;
+                        ctx.sepc += 4;
+                        0
+                    }
+                    THREAD_OP_EXIT => {
+                        let code = a1 as u32;
+                        let now = csr::rdtime() as u64;
+                        proc::charge_running_tid(cur_tid, now, false);
+                        match proc::thread_exit(cur_tid, code) {
+                            proc::ThreadExitOutcome::SwitchNext => {
+                                let next_tid = proc::pick_next_ready(cur_tid, now);
+                                proc::switch_to_tid(next_tid);
+                                1
+                            }
+                            proc::ThreadExitOutcome::ProcessExited => {
+                                death_convert(cur_pid, DeathCause::Exit, code);
+                                death_switch(cur_tid)
+                            }
+                        }
+                    }
+                    THREAD_OP_JOIN => match proc::thread_join(cur_tid, a1) {
+                        Ok(proc::ThreadJoinOutcome::Joined(code)) => {
+                            let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                            ctx.regs[10] = Error::Success as usize;
+                            ctx.regs[11] = code as usize;
+                            ctx.sepc += 4;
+                            0
+                        }
+                        Ok(proc::ThreadJoinOutcome::Blocked) => {
+                            unsafe { proc::thread_frame_mut(cur_tid).sepc += 4 };
+                            let now = csr::rdtime() as u64;
+                            proc::charge_running_tid(cur_tid, now, false);
+                            let next_tid = proc::pick_next_ready(cur_tid, now);
+                            proc::switch_to_tid(next_tid);
+                            1
+                        }
+                        Err(e) => {
+                            let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                            ctx.regs[10] = e as usize;
+                            ctx.regs[11] = 0;
+                            ctx.sepc += 4;
+                            0
+                        }
+                    },
+                    THREAD_OP_SELF => {
+                        let packed = proc::thread_self_packed(cur_tid);
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                        ctx.regs[10] = Error::Success as usize;
+                        ctx.regs[11] = packed;
+                        ctx.sepc += 4;
+                        0
+                    }
+                    THREAD_OP_CTL => {
+                        let (err, val) = match proc::thread_ctl(cur_tid, a1, a2, a3) {
+                            Ok(v) => (Error::Success, v),
+                            Err(e) => (e, 0),
+                        };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                        ctx.regs[10] = err as usize;
+                        ctx.regs[11] = val;
+                        ctx.sepc += 4;
+                        0
+                    }
+                    THREAD_OP_IPC_TRY_RECV => {
+                        let err = unsafe { crate::ipc::ipc_try_recv(cur_tid, cur_pid, a1) };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                        ctx.regs[10] = err as usize;
+                        ctx.regs[11] = 0;
+                        ctx.sepc += 4;
+                        0
+                    }
+                    _ => {
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                        ctx.regs[10] = Error::InvalidArg as usize;
+                        ctx.regs[11] = 0;
+                        ctx.sepc += 4;
+                        0
+                    }
+                },
+                SYSCALL_FUTEX => match a0 as u32 {
+                    FUTEX_OP_WAIT => {
+                        let now = csr::rdtime() as u64;
+                        match proc::futex_wait(cur_tid, a1, a2 as u32, a3 as u64, now) {
+                            Ok(proc::FutexWaitOutcome::Mismatch) => {
+                                let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                                ctx.regs[10] = Error::Success as usize;
+                                ctx.regs[11] = FUTEX_WAIT_MISMATCH;
+                                ctx.sepc += 4;
+                                0
+                            }
+                            Ok(proc::FutexWaitOutcome::Blocked) => {
+                                unsafe { proc::thread_frame_mut(cur_tid).sepc += 4 };
+                                proc::charge_running_tid(cur_tid, now, false);
+                                let next_tid = proc::pick_next_ready(cur_tid, now);
+                                proc::switch_to_tid(next_tid);
+                                1
+                            }
+                            Err(e) => {
+                                let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                                ctx.regs[10] = e as usize;
+                                ctx.regs[11] = 0;
+                                ctx.sepc += 4;
+                                0
+                            }
+                        }
+                    }
+                    FUTEX_OP_WAKE => {
+                        let (err, woken) = match proc::futex_wake(cur_pid, a1, a2) {
+                            Ok(n) => (Error::Success, n),
+                            Err(e) => (e, 0),
+                        };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                        ctx.regs[10] = err as usize;
+                        ctx.regs[11] = woken;
+                        ctx.sepc += 4;
+                        0
+                    }
+                    FUTEX_OP_REQUEUE => {
+                        let (err, woken) = match proc::futex_requeue(cur_pid, a1, a2, a3, a4) {
+                            Ok(n) => (Error::Success, n),
+                            Err(e) => (e, 0),
+                        };
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
+                        ctx.regs[10] = err as usize;
+                        ctx.regs[11] = woken;
+                        ctx.sepc += 4;
+                        0
+                    }
+                    _ => {
+                        let ctx = unsafe { proc::thread_frame_mut(cur_tid) };
                         ctx.regs[10] = Error::InvalidArg as usize;
                         ctx.regs[11] = 0;
                         ctx.sepc += 4;
@@ -663,34 +813,41 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
                 },
                 other => {
                     log_both_str("[sos-kernel] fatal: pid ");
-                    log_both_dec(cur);
+                    log_both_dec(cur_pid);
+                    log_both_str(" tid ");
+                    log_both_dec(cur_tid);
                     log_both_str(" unknown syscall a7=");
                     log_both_hex(other as usize);
                     log_both_str(" @ sepc=");
                     log_both_hex(sepc);
                     log_both_str("\n");
-                    death_convert(cur, DeathCause::Fault, 0);
-                    death_switch(cur)
+                    death_convert(cur_pid, DeathCause::Fault, 0);
+                    death_switch(cur_tid)
                 }
             }
         }
         13 | 15 => {
-            proc::record_page_fault(cur);
-            if (USER_STACK_ELASTIC_MIN_VA..USER_STACK_TOP_VA).contains(&stval)
-                && !crate::mmu::is_user_mapped(cur, stval)
-            {
-                if let Some(watcher) = proc::park_page_fault(cur) {
-                    if crate::ipc::deliver_page_fault(watcher, cur, scause, stval, sepc) {
+            proc::record_page_fault(cur_pid);
+            let is_elastic_stack_va = (USER_STACK_ELASTIC_MIN_VA..USER_STACK_TOP_VA)
+                .contains(&stval)
+                || matches!(shared::thread_stack_slot_of_va(stval), Some((_, false)));
+            if is_elastic_stack_va && !crate::mmu::is_user_mapped(cur_pid, stval) {
+                if let Some(watcher) = proc::park_page_fault_tid(cur_tid) {
+                    if crate::ipc::deliver_page_fault(
+                        watcher, cur_pid, cur_tid, scause, stval, sepc,
+                    ) {
                         let now = csr::rdtime() as u64;
-                        proc::charge_running(cur, now, false);
-                        let next = proc::pick_next_ready(cur, now);
-                        proc::switch_to(next);
+                        proc::charge_running_tid(cur_tid, now, false);
+                        let next_tid = proc::pick_next_ready(cur_tid, now);
+                        proc::switch_to_tid(next_tid);
                         return 1;
                     }
                 }
             }
             log_both_str("[sos-kernel] fatal: pid ");
-            log_both_dec(cur);
+            log_both_dec(cur_pid);
+            log_both_str(" tid ");
+            log_both_dec(cur_tid);
             log_both_str(" trap scause=");
             log_both_dec(scause);
             log_both_str(" sepc=");
@@ -698,15 +855,17 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             log_both_str(" stval=");
             log_both_hex(stval);
             log_both_str("\n");
-            death_convert(cur, DeathCause::Fault, 0);
-            death_switch(cur)
+            death_convert(cur_pid, DeathCause::Fault, 0);
+            death_switch(cur_tid)
         }
         2 | 12 => {
             if scause == 12 {
-                proc::record_page_fault(cur);
+                proc::record_page_fault(cur_pid);
             }
             log_both_str("[sos-kernel] fatal: pid ");
-            log_both_dec(cur);
+            log_both_dec(cur_pid);
+            log_both_str(" tid ");
+            log_both_dec(cur_tid);
             log_both_str(" trap scause=");
             log_both_dec(scause);
             log_both_str(" sepc=");
@@ -714,8 +873,8 @@ extern "C" fn kernel_trap_handle(scause: usize, sepc: usize, stval: usize) -> us
             log_both_str(" stval=");
             log_both_hex(stval);
             log_both_str("\n");
-            death_convert(cur, DeathCause::Fault, 0);
-            death_switch(cur)
+            death_convert(cur_pid, DeathCause::Fault, 0);
+            death_switch(cur_tid)
         }
         other => {
             log_both_str("[sos-kernel] PANIC: unhandled trap scause=");
@@ -745,7 +904,7 @@ fn ws_op_unprivileged(op: usize) -> bool {
         || op == shared::WS_OP_SCHED_INFO as usize
 }
 
-/// 一帧的所有 HS 分片都在本次 VU 陷入内完成。同一 Workspace 在返回前不会调度其他用户进程。
+/// 一帧的所有 HS 分片都在本次 VU 陷入内完成。同一 Workspace 在返回前不会调度其他用户线程。
 fn workspace(regs: &mut [usize; 32]) -> (usize, usize) {
     use crate::console::{ecall_workspace, ecall_workspace3};
     let op = regs[10];
@@ -913,14 +1072,14 @@ fn death_convert(pid: usize, cause: DeathCause, status: u32) {
     }
 }
 
-fn death_switch(after_pid: usize) -> usize {
+fn death_switch(after_tid: usize) -> usize {
     if !proc::has_live_user_processes() {
         log_both_str("[sos-kernel] all userland processes exited, requesting workspace shutdown\n");
         ecall_shutdown();
         halt();
     }
-    let next = proc::pick_next_ready(after_pid, csr::rdtime() as u64);
-    proc::switch_to(next);
+    let next_tid = proc::pick_next_ready(after_tid, csr::rdtime() as u64);
+    proc::switch_to_tid(next_tid);
     1
 }
 

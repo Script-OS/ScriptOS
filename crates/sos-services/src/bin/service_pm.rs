@@ -103,16 +103,16 @@ use sos_services::package_image::{
 use sos_services::pm_caps::{AppPackage, ProcessCaps};
 use sos_services::pm_protocol::{
     encode_dev_list_entry_reply, encode_dev_list_summary_reply, encode_job_info_reply,
-    encode_proc_maps_reply, encode_proc_stats_reply, JobInfo, ProcMapInfo, ProcStats,
-    BLUEPRINT_OP_CLEAR, BLUEPRINT_OP_STAGE, BLUEPRINT_OP_STATUS, CMD_BLUEPRINT, CMD_CHECK_HANDLE,
-    CMD_DEV_LIST, CMD_DROP_CACHES, CMD_EXEC_BG, CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS,
-    CMD_MIRROR_ACTION, CMD_PIPE_GO, CMD_PIPE_STAGE, CMD_PROC_MAPS, CMD_PROC_STATS,
-    CMD_QUARANTINE_TRIAL, CMD_SHELL_INIT,
-    CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_WAIT_JOB, CMD_WS_OP, DEV_LIST_OP_ENTRY,
-    DEV_LIST_OP_SUMMARY, IP_PID, JOB_NAME_MAX, JOB_STATE_DONE, JOB_STATE_RUNNING, KILL_TARGET_JOB,
-    KILL_TARGET_PID, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP, MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK,
-    MAX_JOBS, MAX_SHELL_SESSIONS, MM_PID, PM_PID, SHELL_INIT_FLAG_FIRST_BOOT,
-    SHELL_INIT_FLAG_TOP_LEVEL,
+    encode_proc_maps_reply, encode_proc_stats_reply, encode_thread_list_reply, JobInfo,
+    ProcMapInfo, ProcStats, ThreadListEntry, BLUEPRINT_OP_CLEAR, BLUEPRINT_OP_STAGE,
+    BLUEPRINT_OP_STATUS, CMD_BLUEPRINT, CMD_CHECK_HANDLE, CMD_DEV_LIST, CMD_DROP_CACHES,
+    CMD_EXEC_BG, CMD_INJECT_FAULT, CMD_KILL_JOB, CMD_LIST_JOBS, CMD_MIRROR_ACTION, CMD_PIPE_GO,
+    CMD_PIPE_STAGE, CMD_PROC_MAPS, CMD_PROC_STATS, CMD_QUARANTINE_TRIAL, CMD_SHELL_INIT,
+    CMD_SUPERVISE_FAULT, CMD_SYSTEM_SHUTDOWN, CMD_THREAD_LIST, CMD_WAIT_JOB, CMD_WS_OP,
+    DEV_LIST_OP_ENTRY, DEV_LIST_OP_SUMMARY, IP_PID, JOB_NAME_MAX, JOB_STATE_DONE,
+    JOB_STATE_RUNNING, KILL_TARGET_JOB, KILL_TARGET_PID, LIST_JOBS_OP_GET, LIST_JOBS_OP_REAP,
+    MAGIC_WITHDRAW, MAGIC_WITHDRAW_ACK, MAX_JOBS, MAX_SHELL_SESSIONS, MM_PID, PM_PID,
+    SHELL_INIT_FLAG_FIRST_BOOT, SHELL_INIT_FLAG_TOP_LEVEL,
 };
 use sos_services::protocol::{CMD_CREATE, CMD_EXIT_REQUEST};
 use sos_services::reg_protocol::{
@@ -762,6 +762,7 @@ pub extern "C" fn rust_main() -> ! {
             CMD_PS => handle_ps(sender),
             CMD_PROC_STATS => handle_proc_stats(sender, &msg),
             CMD_PROC_MAPS => handle_proc_maps(sender, &msg),
+            CMD_THREAD_LIST => handle_thread_list(sender, &msg),
             CMD_RUN => handle_run(sender, &msg),
             CMD_EXEC => handle_exec(sender, &msg),
             CMD_EXEC_BG => handle_exec_bg(sender, &msg),
@@ -1948,15 +1949,17 @@ fn service_page_fault(msg: &Message) {
     unsafe { *IN_PAGE_FAULT.0.get() = 0 };
 }
 
-/// K2 用户态弹性栈按需缺页处理器（仅响应微内核 `sender == 0` 的 `MAGIC_PAGE_FAULT` 上调）。
+/// K2 × ADR-T10 用户态主线程/子线程弹性栈按需缺页处理器（仅响应微内核 `sender == 0` 的 `MAGIC_PAGE_FAULT` 上调）。
 fn handle_page_fault(msg: &Message) {
     let fault_pid = payload_u32(msg, 4) as usize;
+    let fault_tid = payload_u32(msg, 12) as usize;
+    let reply_target = fault_pid | (fault_tid << 16);
     let stval = payload_u64(msg, 16) as usize;
-    if fault_pid == 0 || fault_pid >= MAX_PROCS {
+    if fault_pid == 0 || fault_pid >= MAX_PROCS || fault_tid >= shared::MAX_THREADS {
         return;
     }
     if fault_pid == MM_PID {
-        let _ = syscall::fault_reply(MM_PID, FAULT_ACTION_KILL as usize);
+        let _ = syscall::fault_reply(reply_target, FAULT_ACTION_KILL as usize);
         return;
     }
     let page_va = stval & !(ELF_PAGE_SIZE - 1);
@@ -1964,30 +1967,34 @@ fn handle_page_fault(msg: &Message) {
         let o = (*OBS.0.get())[fault_pid];
         (o.is_pie, o.mapped_pages as usize)
     };
+    let is_main_stack = (USER_STACK_ELASTIC_MIN_VA..USER_STACK_TOP_VA).contains(&page_va);
+    let is_child_stack = matches!(shared::thread_stack_slot_of_va(page_va), Some((_, false)));
     if !is_pie
-        || !(USER_STACK_ELASTIC_MIN_VA..USER_STACK_TOP_VA).contains(&page_va)
-        || mapped_pages >= MAX_MAPPED_PAGES
+        || (!is_main_stack && !is_child_stack)
+        || (is_main_stack && mapped_pages >= MAX_MAPPED_PAGES)
     {
-        let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_KILL as usize);
+        let _ = syscall::fault_reply(reply_target, FAULT_ACTION_KILL as usize);
         return;
     }
     let Some(page_gpa) =
         mm_alloc_page_with_flags(fault_pid, page_va, 0, ALLOC_PAGE_CONSUME_COMMIT)
     else {
-        let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_KILL as usize);
+        let _ = syscall::fault_reply(reply_target, FAULT_ACTION_KILL as usize);
         return;
     };
     if syscall::map_page(fault_pid, page_va, page_gpa, PAGE_PERM_RW) != Error::Success {
         let _ = mm_free_page(page_gpa);
-        let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_KILL as usize);
+        let _ = syscall::fault_reply(reply_target, FAULT_ACTION_KILL as usize);
         return;
     }
     unsafe {
         let o = &mut (*OBS.0.get())[fault_pid];
-        o.mapped_pages = o.mapped_pages.saturating_add(1);
+        if is_main_stack {
+            o.mapped_pages = o.mapped_pages.saturating_add(1);
+        }
         o.stack_grows = o.stack_grows.saturating_add(1);
     }
-    let _ = syscall::fault_reply(fault_pid, FAULT_ACTION_RESUME as usize);
+    let _ = syscall::fault_reply(reply_target, FAULT_ACTION_RESUME as usize);
 }
 
 /// 判断指定 `ShellSession` 是否正等待某个嵌套子 `ShellSession`（用于将 `Ctrl-C` 精准路由至最内层叶子前台任务）。
@@ -4570,6 +4577,57 @@ fn handle_proc_maps(sender: usize, msg: &Message) {
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     encode_proc_maps_reply(&mut reply.payload, Error::Success, Some(&info));
+    let _ = syscall::ipc_send(sender, reply);
+}
+
+/// ADR-T10：分页查询工作区活跃内核线程快照（`SYSCALL_THREAD(THREAD_OP_CTL, THREAD_CTL_GET_INFO)`，仅授权活跃 Shell 会话、封存 `/bin/ps`、`/bin/top` 或 `/bin/caps`）。
+fn handle_thread_list(sender: usize, msg: &Message) {
+    let reply = unsafe { &mut *REPLY.0.get() };
+    *reply = Message::new();
+    if !is_shell_session(sender) && !is_ps_or_top_command(sender) && !is_caps_command(sender) {
+        obs_cap_check(sender, true);
+        encode_thread_list_reply(&mut reply.payload, Error::CapDenied, &[], 0);
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+    let start_tid = msg.payload[1] as usize;
+    let filter_pid = msg.payload[2] as usize;
+    if filter_pid >= MAX_PROCS {
+        encode_thread_list_reply(&mut reply.payload, Error::InvalidPid, &[], 0);
+        let _ = syscall::ipc_send(sender, reply);
+        return;
+    }
+    let mut entries = [ThreadListEntry::default(); 2];
+    let mut count = 0usize;
+    let mut tid = start_tid.max(1).min(shared::MAX_THREADS);
+    while tid < shared::MAX_THREADS && count < 2 {
+        let (err, raw) = syscall::thread_ctl(tid, shared::THREAD_CTL_GET_INFO, 0);
+        tid += 1;
+        if err != Error::Success {
+            continue;
+        }
+        let snap = shared::ThreadInfoSnap::unpack(raw as u64);
+        if snap.state == shared::THREAD_STATE_FREE {
+            continue;
+        }
+        let pid = snap.pid as usize;
+        if filter_pid != 0 && pid != filter_pid {
+            continue;
+        }
+        let proc_tag = if pid > 0 && pid < MAX_PROCS {
+            unsafe { (*OBS.0.get())[pid].tag }
+        } else {
+            0
+        };
+        entries[count] = ThreadListEntry { snap, proc_tag };
+        count += 1;
+    }
+    encode_thread_list_reply(
+        &mut reply.payload,
+        Error::Success,
+        &entries[..count],
+        tid.min(shared::MAX_THREADS) as u8,
+    );
     let _ = syscall::ipc_send(sender, reply);
 }
 

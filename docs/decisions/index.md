@@ -15,7 +15,7 @@
 | 分卷文档 | 覆盖范围 | 核心内容 |
 | :--- | :--- | :--- |
 | **[基础定型决策（Foundations）](foundations.md)** | `D2–D50`、`D56–D64` 精炼定本 | RISC-V H 扩展四特权级、`HiveBase` 与 `sos-kernel` 最小 CPU 驱动边界、Workspace 统一抽象、自研 `no_std` Lore CAS 底座、Capability 租约主干、多核注意力调度、指标驱动 `Channel` 网络抽象与 Cordis 可逆包装配。 |
-| **[目标演进架构决策（Target Architecture）](target-architecture.md)** | `ADR-T1` 至 `ADR-T9`（提炼自 `D66–D137` 正确内核并补齐会话/驱动闭环） | 三层版本化环境变量与“环境零特权”铁律、原生七根命名空间与 `data/safe/tmp` 所有权、`Assembler` ActionView 与无二进制直接 RPC、代际端点句柄与三态 IPC、对象级 `Grant` 与身份脱离快照回滚、可重入终端会话栈与 `exit`/`shutdown` 解耦、PIE 随机化与显式内存承诺、每 VM 本地自治与启动蓝图下次生效边界、FDT 硬件拓扑发现与 PLIC 用户态中断驱动基础设施。 |
+| **[目标演进架构决策（Target Architecture）](target-architecture.md)** | `ADR-T1` 至 `ADR-T10`（提炼自 `D66–D137` 正确内核并补齐会话/驱动/并发闭环） | 三层版本化环境变量与“环境零特权”铁律、原生七根命名空间与 `data/safe/tmp` 所有权、`Assembler` ActionView 与无二进制直接 RPC、代际端点句柄与三态 IPC、对象级 `Grant` 与身份脱离快照回滚、可重入终端会话栈与 `exit`/`shutdown` 解耦、PIE 随机化与显式内存承诺、每 VM 本地自治与启动蓝图下次生效边界、FDT 硬件拓扑发现与 PLIC 用户态中断驱动基础设施、1:1 内核线程（Process/Thread 解耦 + Futex + IsaTag）与双轨无栈协程。 |
 
 ## 3. 决策维护准则
 
