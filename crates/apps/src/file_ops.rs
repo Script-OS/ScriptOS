@@ -3,7 +3,7 @@
 //! 所有大缓冲与递归每层数组均放在函数局部 `.bss`（`static mut`），避免占用 4KiB PIE 的 16KiB 栈，
 //! 同时让 `--gc-sections` 仅链接当前命令用到的缓冲。
 
-use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::cmd::{
     cmp_first_diff, compute_ls_grid, hex_lower, is_help_opt, is_help_opt_bytes, is_safe_path,
@@ -12,7 +12,15 @@ use crate::cmd::{
     FIND_MAX_DEPTH, LS_TERM_WIDTH, SHELL_PATH_MAX,
 };
 use crate::file_readers::{collect_args, print_vfs_cmd_err, STDIN_LABEL};
-use sos_app::{is_stdout_captured, stdin_is_present, write};
+use crate::mt_logic::{
+    parse_blake3_args, parse_blake3_manifest_line, Blake3ArgErr, Blake3Cmd, BLAKE3SUM_HELP,
+    MT_MAX_JOBS,
+};
+use sos_app::{
+    is_stdout_captured, stdin_is_present,
+    thread::{self, JoinHandle},
+    write,
+};
 use sos_services::{
     app_vfs::Client,
     console::putstr,
@@ -504,84 +512,440 @@ Example: cmp /tmp/a /tmp/b\n",
     rc
 }
 
-pub fn blake3sum() -> u32 {
-    const CHUNK: usize = 4096;
-    static mut BUF: [u8; CHUNK] = [0; CHUNK];
-    static mut HASHER: MaybeUninit<blake3::Hasher> = MaybeUninit::uninit();
+const MAX_B3_ITEMS: usize = 128;
 
-    let mut argv = [""; ARGC_MAX];
-    let Some(argc) = collect_args(&mut argv) else {
-        putstr("blake3sum: usage: blake3sum [path]\n");
-        return 1;
+#[derive(Clone, Copy)]
+struct B3WorkItem {
+    path: [u8; SHELL_PATH_MAX],
+    path_len: u8,
+    is_stdin: bool,
+    expected: [u8; 32],
+    actual: [u8; 32],
+    err_code: u32,
+}
+
+impl B3WorkItem {
+    const EMPTY: Self = Self {
+        path: [0; SHELL_PATH_MAX],
+        path_len: 0,
+        is_stdin: false,
+        expected: [0; 32],
+        actual: [0; 32],
+        err_code: 0,
     };
-    if argc == 1 && is_help_opt(argv[0]) {
-        putstr(
-            "blake3sum - Compute the BLAKE3 cryptographic hash of a file or stdin\n\n\
-Usage: blake3sum [path]\n\n\
-Example: blake3sum /mnt/disk/README.TXT\n",
-        );
-        return 0;
+
+    #[inline]
+    fn path_bytes(&self) -> &[u8] {
+        &self.path[..self.path_len as usize]
     }
-    let path = match &argv[..argc] {
-        [path] if !path.is_empty() => Some(*path),
-        [] if stdin_is_present() => None,
-        _ => {
-            putstr("blake3sum: usage: blake3sum [path]\n");
-            return 1;
+
+    #[inline]
+    fn path_str(&self) -> &str {
+        core::str::from_utf8(self.path_bytes()).unwrap_or("")
+    }
+}
+
+static mut B3_ITEMS: [B3WorkItem; MAX_B3_ITEMS] = [B3WorkItem::EMPTY; MAX_B3_ITEMS];
+static B3_ITEM_COUNT: AtomicUsize = AtomicUsize::new(0);
+static B3_NEXT_IDX: AtomicUsize = AtomicUsize::new(0);
+
+fn b3_hash_stdin() -> [u8; 32] {
+    let mut buf = [0u8; 4096];
+    let mut hasher = blake3::Hasher::new();
+    loop {
+        let n = sos_app::read(&mut buf);
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn b3_hash_file(vfs: &mut Client, path: &[u8]) -> Result<[u8; 32], u32> {
+    let mut buf = [0u8; 4096];
+    let (fd, _) = vfs.open(path, VFS_OPEN_RDONLY)?;
+    let mut hasher = blake3::Hasher::new();
+    loop {
+        match vfs.read_fd(fd, &mut buf) {
+            Ok((0, _)) => break,
+            Ok((n, _)) => {
+                hasher.update(&buf[..n]);
+                if n < buf.len() {
+                    break;
+                }
+            }
+            Err(code) => {
+                let _ = vfs.close(fd);
+                return Err(code);
+            }
+        }
+    }
+    let _ = vfs.close(fd);
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn b3_worker_loop() {
+    let total = B3_ITEM_COUNT.load(Ordering::Relaxed);
+    let mut vfs = Client::new();
+    loop {
+        let idx = B3_NEXT_IDX.fetch_add(1, Ordering::Relaxed);
+        if idx >= total {
+            break;
+        }
+        // SAFETY: 每个 idx 由 fetch_add 唯一认领，各线程写入互不重叠的 `B3_ITEMS[idx]`。
+        let item = unsafe { &mut (&mut *(&raw mut B3_ITEMS))[idx] };
+        if item.is_stdin || item.err_code != 0 {
+            continue;
+        }
+        match b3_hash_file(&mut vfs, item.path_bytes()) {
+            Ok(digest) => item.actual = digest,
+            Err(code) => item.err_code = code,
+        }
+    }
+}
+
+fn b3_collect_recursive(
+    vfs: &mut Client,
+    dir: &[u8],
+    depth: usize,
+    items: &mut [B3WorkItem; MAX_B3_ITEMS],
+    count: &mut usize,
+    had_err: &mut bool,
+) {
+    if depth >= FIND_MAX_DEPTH || *count >= MAX_B3_ITEMS {
+        return;
+    }
+    let mut listing = [0u8; TREE_LIST_CAP];
+    let (len, _) = match vfs.list_entries(dir, &mut listing) {
+        Ok(v) => v,
+        Err(code) => {
+            if depth == 0 {
+                if let Ok(s) = core::str::from_utf8(dir) {
+                    print_vfs_cmd_err("blake3sum", s, code, false);
+                }
+                *had_err = true;
+            }
+            return;
         }
     };
-    let source = path.unwrap_or(STDIN_LABEL);
-    // SAFETY: 独立单线程进程，仅在入口初始化并借用一次。
-    let buf = unsafe { &mut *(&raw mut BUF) };
-    let hasher = unsafe { (&mut *(&raw mut HASHER)).write(blake3::Hasher::new()) };
+    let mut spans = [(0usize, 0usize); MAX_LS_ENTRIES];
+    let mut order = [0usize; MAX_LS_ENTRIES];
+    let raw_n = line_spans(&listing[..len], &mut spans);
+    let mut n = 0usize;
+    for i in 0..raw_n {
+        let (s, e) = spans[i];
+        if parse_ls_entry(&listing[s..e]).is_some() {
+            spans[n] = (s, e);
+            n += 1;
+        }
+    }
+    sort_span_order(&listing[..len], &spans[..n], &mut order);
 
-    match path {
-        Some(path) => {
-            let mut vfs = Client::new();
-            let (fd, _) = match vfs.open(path.as_bytes(), VFS_OPEN_RDONLY) {
-                Ok(v) => v,
-                Err(code) => {
-                    print_vfs_cmd_err("blake3sum", path, code, false);
-                    return 1;
-                }
-            };
-            loop {
-                let n = match vfs.read_fd(fd, buf) {
-                    Ok((n, _)) => n,
-                    Err(code) => {
-                        let _ = vfs.close(fd);
-                        print_vfs_cmd_err("blake3sum", path, code, false);
-                        return 1;
+    for &ord_idx in &order[..n] {
+        if *count >= MAX_B3_ITEMS {
+            break;
+        }
+        let (s, e) = spans[ord_idx];
+        let Some((name, is_dir)) = parse_ls_entry(&listing[s..e]) else {
+            continue;
+        };
+        let mut child = [0u8; SHELL_PATH_MAX];
+        let cl = resolve_path(dir, name, &mut child);
+        if cl == 0 {
+            continue;
+        }
+        if is_dir {
+            b3_collect_recursive(vfs, &child[..cl], depth + 1, items, count, had_err);
+        } else {
+            let mut item = B3WorkItem::EMPTY;
+            item.path[..cl].copy_from_slice(&child[..cl]);
+            item.path_len = cl as u8;
+            items[*count] = item;
+            *count += 1;
+        }
+    }
+}
+
+fn b3_load_manifest(
+    vfs: &mut Client,
+    source: Option<&str>,
+    items: &mut [B3WorkItem; MAX_B3_ITEMS],
+    count: &mut usize,
+) -> Result<(), ()> {
+    static mut MANIFEST_BUF: [u8; 16 * 1024] = [0; 16 * 1024];
+    // SAFETY: 主线程在派生子线程前顺序读取清单。
+    let mbuf = unsafe { &mut *(&raw mut MANIFEST_BUF) };
+    let total = match source {
+        Some(p) => match vfs.open(p.as_bytes(), VFS_OPEN_RDONLY) {
+            Ok((fd, _)) => {
+                let mut off = 0usize;
+                while off < mbuf.len() {
+                    match vfs.read_fd(fd, &mut mbuf[off..]) {
+                        Ok((0, _)) => break,
+                        Ok((n, _)) => off += n,
+                        Err(code) => {
+                            let _ = vfs.close(fd);
+                            print_vfs_cmd_err("blake3sum", p, code, false);
+                            return Err(());
+                        }
                     }
-                };
+                }
+                let _ = vfs.close(fd);
+                off
+            }
+            Err(code) => {
+                print_vfs_cmd_err("blake3sum", p, code, false);
+                return Err(());
+            }
+        },
+        None => {
+            let mut off = 0usize;
+            while off < mbuf.len() {
+                let n = sos_app::read(&mut mbuf[off..]);
                 if n == 0 {
                     break;
                 }
-                hasher.update(&buf[..n]);
-                if n < CHUNK {
-                    break;
+                off += n;
+            }
+            off
+        }
+    };
+
+    let data = &mbuf[..total];
+    let mut start = 0usize;
+    for i in 0..=data.len() {
+        if i == data.len() || data[i] == b'\n' {
+            let line = &data[start..i];
+            start = i + 1;
+            match parse_blake3_manifest_line(line) {
+                Ok(None) => {}
+                Ok(Some((expected, path))) => {
+                    if *count >= MAX_B3_ITEMS {
+                        putstr("blake3sum: manifest exceeds 128 entries\n");
+                        return Err(());
+                    }
+                    let mut item = B3WorkItem::EMPTY;
+                    item.path[..path.len()].copy_from_slice(path);
+                    item.path_len = path.len() as u8;
+                    item.expected = expected;
+                    items[*count] = item;
+                    *count += 1;
+                }
+                Err(()) => {
+                    putstr("blake3sum: improperly formatted BLAKE3 checksum line\n");
+                    return Err(());
                 }
             }
-            let _ = vfs.close(fd);
         }
-        None => loop {
-            let n = sos_app::read(buf);
-            if n == 0 {
-                break;
+    }
+    Ok(())
+}
+
+pub fn blake3sum() -> u32 {
+    let mut argv = [""; ARGC_MAX];
+    let Some(argc) = collect_args(&mut argv) else {
+        putstr("blake3sum: usage: blake3sum [-r|-c] [-j N] [path...]\n");
+        return 1;
+    };
+    let opts = match parse_blake3_args(&argv[..argc]) {
+        Ok(Blake3Cmd::Help) => {
+            putstr(BLAKE3SUM_HELP);
+            return 0;
+        }
+        Ok(Blake3Cmd::Run(o)) => o,
+        Err(Blake3ArgErr::UnknownOption(ch)) => {
+            putstr("blake3sum: unknown option -");
+            if let Ok(s) = core::str::from_utf8(&[ch]) {
+                putstr(s);
             }
-            hasher.update(&buf[..n]);
-        },
+            putstr("\n");
+            return 1;
+        }
+        Err(Blake3ArgErr::Usage) => {
+            putstr("blake3sum: usage: blake3sum [-r|-c] [-j N] [path...]\n");
+            return 1;
+        }
+    };
+
+    if opts.path_count == 0 && (opts.recursive || !stdin_is_present()) {
+        putstr("blake3sum: usage: blake3sum [-r|-c] [-j N] [path...]\n");
+        return 1;
     }
 
-    let hash = hasher.finalize();
-    let mut hex_buf = [0u8; 64];
-    if let Some(hlen) = hex_lower(hash.as_bytes(), &mut hex_buf) {
-        write(&hex_buf[..hlen]);
-        write(b"  ");
-        write(source.as_bytes());
-        write(b"\n");
+    // 无文件参数且非 -c 清单模式：直接流式哈希标准输入（100% 兼容旧管道/重定向调用）。
+    if !opts.check && (opts.path_count == 0 || (opts.path_count == 1 && opts.paths[0] == "-")) {
+        if !stdin_is_present() {
+            putstr("blake3sum: usage: blake3sum [-r|-c] [-j N] [path...]\n");
+            return 1;
+        }
+        let digest = b3_hash_stdin();
+        let mut hex_buf = [0u8; 64];
+        if let Some(hlen) = hex_lower(&digest, &mut hex_buf) {
+            write(&hex_buf[..hlen]);
+            write(b"  ");
+            write(STDIN_LABEL.as_bytes());
+            write(b"\n");
+        }
+        return 0;
     }
-    0
+
+    // SAFETY: 主线程在派生工作线程前独占构建 B3_ITEMS，并在全部 join 完成后独占读取输出。
+    let items = unsafe { &mut *(&raw mut B3_ITEMS) };
+    let mut count = 0usize;
+    let mut had_err = false;
+    let mut vfs = Client::new();
+
+    if opts.check {
+        if opts.path_count == 0 {
+            if b3_load_manifest(&mut vfs, None, items, &mut count).is_err() {
+                return 1;
+            }
+        } else {
+            for &p in &opts.paths[..opts.path_count] {
+                let src = if p == "-" { None } else { Some(p) };
+                if b3_load_manifest(&mut vfs, src, items, &mut count).is_err() {
+                    had_err = true;
+                }
+            }
+        }
+        if count == 0 {
+            return if had_err { 1 } else { 0 };
+        }
+    } else {
+        for &p in &opts.paths[..opts.path_count] {
+            if count >= MAX_B3_ITEMS {
+                break;
+            }
+            if p == "-" {
+                let mut item = B3WorkItem::EMPTY;
+                let lbl = STDIN_LABEL.as_bytes();
+                item.path[..lbl.len()].copy_from_slice(lbl);
+                item.path_len = lbl.len() as u8;
+                item.is_stdin = true;
+                item.actual = b3_hash_stdin();
+                items[count] = item;
+                count += 1;
+                continue;
+            }
+            if opts.recursive {
+                match vfs.stat(p.as_bytes()) {
+                    Ok(st) if st.kind == 2 => {
+                        b3_collect_recursive(
+                            &mut vfs,
+                            p.as_bytes(),
+                            0,
+                            items,
+                            &mut count,
+                            &mut had_err,
+                        );
+                    }
+                    Ok(_) => {
+                        if p.len() <= SHELL_PATH_MAX {
+                            let mut item = B3WorkItem::EMPTY;
+                            item.path[..p.len()].copy_from_slice(p.as_bytes());
+                            item.path_len = p.len() as u8;
+                            items[count] = item;
+                            count += 1;
+                        }
+                    }
+                    Err(code) => {
+                        print_vfs_cmd_err("blake3sum", p, code, false);
+                        had_err = true;
+                    }
+                }
+            } else if p.len() <= SHELL_PATH_MAX {
+                let mut item = B3WorkItem::EMPTY;
+                item.path[..p.len()].copy_from_slice(p.as_bytes());
+                item.path_len = p.len() as u8;
+                items[count] = item;
+                count += 1;
+            } else {
+                print_vfs_cmd_err(
+                    "blake3sum",
+                    p,
+                    sos_services::vfs_protocol::ERR_NAMETOOLONG,
+                    false,
+                );
+                had_err = true;
+            }
+        }
+    }
+
+    B3_ITEM_COUNT.store(count, Ordering::Relaxed);
+    B3_NEXT_IDX.store(0, Ordering::Relaxed);
+
+    let workers = if count <= 1 {
+        1
+    } else {
+        opts.jobs.min(MT_MAX_JOBS).min(count)
+    };
+
+    let mut handles: [Option<JoinHandle>; MT_MAX_JOBS] = [const { None }; MT_MAX_JOBS];
+    let mut spawned = 0usize;
+    if workers > 1 {
+        for slot in handles.iter_mut().take(workers - 1) {
+            if let Ok(h) = thread::spawn_tagged(shared::ISA_TAG_RV64V, b3_worker_loop) {
+                *slot = Some(h);
+                spawned += 1;
+            }
+        }
+    }
+    b3_worker_loop();
+    for slot in handles.iter_mut().take(spawned) {
+        if let Some(h) = slot.take() {
+            let _ = h.join();
+        }
+    }
+
+    if opts.check {
+        let mut failed = 0usize;
+        for item in items.iter().take(count) {
+            if item.err_code != 0 {
+                print_vfs_cmd_err("blake3sum", item.path_str(), item.err_code, false);
+                write(item.path_bytes());
+                write(b": FAILED open or read\n");
+                failed += 1;
+            } else if item.actual == item.expected {
+                write(item.path_bytes());
+                write(b": OK\n");
+            } else {
+                write(item.path_bytes());
+                write(b": FAILED\n");
+                failed += 1;
+            }
+        }
+        if failed > 0 {
+            putstr("blake3sum: WARNING: ");
+            let mut dbuf = [0u8; 20];
+            if let Ok(ds) = core::str::from_utf8(format_u64_dec(failed as u64, &mut dbuf)) {
+                putstr(ds);
+            }
+            putstr(" computed checksum(s) did NOT match\n");
+            return 1;
+        }
+        return if had_err { 1 } else { 0 };
+    }
+
+    let mut hex_buf = [0u8; 64];
+    for item in items.iter().take(count) {
+        if item.err_code != 0 {
+            print_vfs_cmd_err("blake3sum", item.path_str(), item.err_code, false);
+            had_err = true;
+            continue;
+        }
+        if let Some(hlen) = hex_lower(&item.actual, &mut hex_buf) {
+            write(&hex_buf[..hlen]);
+            write(b"  ");
+            write(item.path_bytes());
+            write(b"\n");
+        }
+    }
+    if had_err {
+        1
+    } else {
+        0
+    }
 }
 
 fn write_ls_name(dir_path: &str, entry: &[u8], is_dir: bool, colorize: bool) {

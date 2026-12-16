@@ -45,12 +45,17 @@ pub mod sys_ops;
 pub mod text_filters;
 #[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
 pub mod top_ops;
+#[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
+pub mod mt_apps;
 
 /// `/bin/edit` 纯文档模型与按键解码（host 可测）+ riscv64 全屏编辑器。
 pub mod edit_ops;
 
 /// apps-shell 行编辑（Ctrl+A/E / 方向键 / Tab）；纯逻辑，host 可测。
 pub mod line_edit;
+
+/// 多线程 Linux 工具纯逻辑层（解析器、并行归并、BLAKE3 清单、du 格式化、零堆 LZ4 编解码，host 可测）。
+pub mod mt_logic;
 
 /// 命令应用模板库（D52 第三层 ABI：argv 块 + pm 退出协议）。
 pub mod cmd {
@@ -1163,6 +1168,7 @@ Workspaces & Monitor:
   ws <subcmd>         Manage interactive workspaces & compute workers
   top [-b|-n|-d]      Live 80x24 workspace & process telemetry monitor
   ps [ipc|stats]      List processes, 1:1 threads, IPC schemas & telemetry
+  stress [opts]       Run SMP CPU, elastic-stack, Futex & VFS workloads
   kill <pid|%job>     Terminate a user process or background job
   poweroff / shutdown Drain all workspaces, flush disks & power off ScriptOS
   lsdev [-v]          Inspect FDT hardware topology, user drivers & PLIC IRQs
@@ -1192,6 +1198,8 @@ Storage & Sync (Lore):
 
 Files & Text:
   ls [-l|-1] [path]   List directory entries (multi-column, colored)
+  du [opts] [path...] Parallel disk space usage summary (-s/-h/-a/-j)
+  lz4 [opts] <s> [d]  Parallel block LZ4 compressor & verifier (-d/-t/-j)
   cat / more          Display files or interactively page through text
   edit <path>         Full-screen 80x24 text editor (Ctrl-S/Ctrl-Q)
   head / tail         Display first or last lines or bytes of a file
@@ -1199,8 +1207,8 @@ Files & Text:
   mkdir / rm [-r]     Create or remove files and directories
   cp / mv / dd        Copy, move, or raw-copy files
   find / cmp          Search directories or compare two files
-  wc / grep / sort    Count, search, or sort lines (also uniq, cut, tr)
-  blake3sum [path]    Compute BLAKE3 content digest
+  wc / grep / sort    Count, parallel grep (-rni), or merge sort (-nru)
+  blake3sum [opts]    Parallel BLAKE3 file/tree digest & check (-r/-c/-j)
   test <expr>         Evaluate file (-f/-d) or string (-z/-n/=/!=) tests
   echo / pwd / clear  Print text, working directory, or clear screen
   sleep <secs>        Sleep for N seconds
@@ -2429,7 +2437,8 @@ Options:
     /// feat 各行（含 wc；尾句不指向 demo）。
     pub const FEAT_LINES: &[&str] = &[
         "ScriptOS features:\n",
-        "  fs:      ls/cat/mkdir/rm/write/wc/head/tail/touch/cmp/blake3sum/find/cp/mv + snapshot/rollback + lore (lorefs CoW snapshots at /, tmpfs at /tmp)\n",
+        "  fs:      ls/du/lz4/cat/mkdir/rm/write/wc/head/tail/touch/cmp/blake3sum/find/cp/mv + snapshot/rollback + lore (lorefs CoW snapshots at /, tmpfs at /tmp)\n",
+        "  threads: 1:1 SMP kernel threads + Futex + dual-track coroutines + multi-threaded grep/blake3sum/sort/du/lz4/stress (ADR-T10)\n",
         "  env:     env [status|base|set|unset|commit] + export/unset (ADR-T1 3-tier branch-versioned workspace environment)\n",
         "  caps:    caps [pid] - per-process cap snapshots + timeboxed grants + vfs interception + F5 service supervision\n",
         "  crash:   run crash - F1b death records, system survives (isolation)\n",
@@ -3212,16 +3221,18 @@ Options:
                     find_newer = false;
                     true
                 } else if is_opt {
-                    if (cmd == b"wc" || head_tail) && tok == b"--" {
+                    if (cmd == b"wc" || cmd == b"sort" || head_tail) && tok == b"--" {
                         options = false;
                     }
-                    count_value = head_tail && matches!(tok, b"-n" | b"-c");
+                    count_value = (head_tail && matches!(tok, b"-n" | b"-c")) || (cmd == b"sort" && tok == b"-j");
                     if cmd == b"find" && tok == b"-newer" {
                         find_newer = true;
                     }
                     false
                 } else if cmd == b"cp" || cmd == b"mv" {
                     true
+                } else if cmd == b"sort" && tok == b"-" {
+                    false
                 } else {
                     path_i == 0
                 };
@@ -3461,6 +3472,100 @@ Options:
                     }
                     argv_len = append(out, argv_len, word)?;
                 }
+            }
+            return Some(argv_len);
+        }
+        if cmd == b"grep" {
+            let mut hbuf = [0u8; 16];
+            if let Some(help) = single_help_token(arg, &mut hbuf) {
+                return append(out, 0, help);
+            }
+            let mut pos = 0usize;
+            let mut options = true;
+            let mut skip_next = false;
+            let mut pat_next = false;
+            let mut has_pattern = false;
+            while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                let word = &tok_buf[..tn];
+                if skip_next {
+                    skip_next = false;
+                    argv_len = append(out, argv_len, word)?;
+                    continue;
+                }
+                if pat_next {
+                    pat_next = false;
+                    has_pattern = true;
+                    argv_len = append(out, argv_len, word)?;
+                    continue;
+                }
+                if options && word.first() == Some(&b'-') && word.len() > 1 {
+                    if word == b"--" {
+                        options = false;
+                    } else if word == b"-j" {
+                        skip_next = true;
+                    } else if word == b"-e" {
+                        pat_next = true;
+                    }
+                    argv_len = append(out, argv_len, word)?;
+                    continue;
+                }
+                if !has_pattern {
+                    has_pattern = true;
+                    argv_len = append(out, argv_len, word)?;
+                } else if word == b"-" || word.is_empty() {
+                    argv_len = append(out, argv_len, word)?;
+                } else {
+                    let mut path = [0u8; SHELL_PATH_MAX];
+                    let n = resolve_path(cwd, word, &mut path);
+                    if n > 0 {
+                        argv_len = append(out, argv_len, &path[..n])?;
+                    } else {
+                        argv_len = append(out, argv_len, word)?;
+                    }
+                }
+            }
+            return Some(argv_len);
+        }
+        if matches!(cmd, b"blake3sum" | b"du" | b"lz4") {
+            let mut pos = 0usize;
+            let mut options = true;
+            let mut skip_next = false;
+            let mut path_count = 0usize;
+            let mut saw_help = false;
+            while let Some(tn) = next_unquoted_token(arg, &mut pos, &mut tok_buf).ok()? {
+                let word = &tok_buf[..tn];
+                if skip_next {
+                    skip_next = false;
+                    argv_len = append(out, argv_len, word)?;
+                    continue;
+                }
+                if options && word.first() == Some(&b'-') && word.len() > 1 {
+                    if word == b"--help" || (cmd != b"du" && word == b"-h") {
+                        saw_help = true;
+                    }
+                    if word == b"--" {
+                        options = false;
+                    } else if word == b"-j" {
+                        skip_next = true;
+                    }
+                    argv_len = append(out, argv_len, word)?;
+                    continue;
+                }
+                path_count += 1;
+                if word == b"-" || word.is_empty() {
+                    argv_len = append(out, argv_len, word)?;
+                } else {
+                    let mut path = [0u8; SHELL_PATH_MAX];
+                    let n = resolve_path(cwd, word, &mut path);
+                    if n > 0 {
+                        argv_len = append(out, argv_len, &path[..n])?;
+                    } else {
+                        argv_len = append(out, argv_len, word)?;
+                    }
+                }
+            }
+            if cmd == b"du" && !saw_help && path_count == 0 && !cwd.is_empty() {
+                argv_len = append(out, argv_len, cwd)?;
             }
             return Some(argv_len);
         }

@@ -231,15 +231,22 @@ fn launch_target_maps_known_apps_and_rejects_unknown() {
 fn bin_table_tags_are_unique() {
     use sos_services::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CURL, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG,
-        TAG_DNS, TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_LSDEV,
-        TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_PING, TAG_SHELL, TAG_SHUTDOWN, TAG_SORT, TAG_TOP,
-        TAG_TR, TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
+        TAG_DNS, TAG_DU, TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE,
+        TAG_LSDEV, TAG_LZ4, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_PING, TAG_SHELL, TAG_SHUTDOWN,
+        TAG_SORT, TAG_STRESS, TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC,
+        TAG_WHICH,
     };
-    assert_eq!(BIN_APPS.len(), 52);
+    assert_eq!(BIN_APPS.len(), 55);
     assert_eq!(BIN_APPS[50].name, "shutdown");
     assert_eq!(BIN_APPS[50].tag, TAG_SHUTDOWN);
     assert_eq!(BIN_APPS[51].name, "lsdev");
     assert_eq!(BIN_APPS[51].tag, TAG_LSDEV);
+    assert_eq!(BIN_APPS[52].name, "du");
+    assert_eq!(BIN_APPS[52].tag, TAG_DU);
+    assert_eq!(BIN_APPS[53].name, "lz4");
+    assert_eq!(BIN_APPS[53].tag, TAG_LZ4);
+    assert_eq!(BIN_APPS[54].name, "stress");
+    assert_eq!(BIN_APPS[54].tag, TAG_STRESS);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -2753,4 +2760,213 @@ fn mount_builtins_help_widths_and_lore_oci_argv_path_resolution() {
         &out[..n4],
         b"oci\0cat\0/data/oci/img.ocim\0etc/sos-oci-release\0"
     );
+}
+
+#[test]
+fn mt_linux_apps_cli_parsers_argv_mergesort_and_lz4_codec() {
+    use apps::cmd::{encode_exec_argv, SHELL_PATH_MAX};
+    use apps::mt_logic::{
+        dedup_sorted_indices, derive_lz4_dst_path, format_du_size, grep_line_matches,
+        line_spans_u32, lz4_compress_block, lz4_decompress_block, merge_sorted_runs,
+        parse_blake3_args, parse_blake3_manifest_line, parse_du_args, parse_grep_args,
+        parse_lz4_args, parse_sort_args, parse_stress_args, sort_chunk_indices, Blake3ArgErr,
+        Blake3Cmd, DuArgErr, DuCmd, GrepArgErr, GrepCmd, Lz4Cmd, SortCmd, StressCmd,
+        StressOpts, BLAKE3SUM_HELP, DU_HELP, GREP_HELP, LZ4_BLOCK_SIZE, LZ4_HASH_SLOTS,
+        LZ4_HELP, MT_DEFAULT_JOBS, SORT_HELP, STRESS_HELP,
+    };
+
+    // 1. All 6 multi-threaded app help menus fit strictly within <= 78 columns.
+    for (label, help) in [
+        ("GREP_HELP", GREP_HELP),
+        ("BLAKE3SUM_HELP", BLAKE3SUM_HELP),
+        ("SORT_HELP", SORT_HELP),
+        ("DU_HELP", DU_HELP),
+        ("LZ4_HELP", LZ4_HELP),
+        ("STRESS_HELP", STRESS_HELP),
+    ] {
+        for line in help.lines() {
+            assert!(
+                line.chars().count() <= 78,
+                "{label} line exceeds 78 columns ({}): {line:?}",
+                line.chars().count()
+            );
+        }
+    }
+
+    // 2. Shell encode_exec_argv path normalization & flag preservation.
+    let mut out = [0u8; 256];
+    let ng = encode_exec_argv(b"grep", b"-rni -j 4 -e -pat sub a.txt", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..ng], b"-rni\0-j\04\0-e\0-pat\0/data/sub\0/data/a.txt\0");
+
+    let nb = encode_exec_argv(b"blake3sum", b"-r -j 4 tree", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..nb], b"-r\0-j\04\0/tmp/tree\0");
+
+    let ns = encode_exec_argv(b"sort", b"-nru -j 4 nums.txt", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..ns], b"-nru\0-j\04\0/tmp/nums.txt\0");
+
+    // `du`: bare `du` & `du -sh` inject cwd; `du -h sub` resolves `sub`; `du --help` does NOT inject cwd!
+    let nd0 = encode_exec_argv(b"du", b"", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..nd0], b"/data\0");
+    let nd1 = encode_exec_argv(b"du", b"-sh -j 4", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..nd1], b"-sh\0-j\04\0/data\0");
+    let nd2 = encode_exec_argv(b"du", b"-h sub", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..nd2], b"-h\0/data/sub\0");
+    let ndh = encode_exec_argv(b"du", b"--help", b"/data", &mut out).unwrap();
+    assert_eq!(&out[..ndh], b"--help\0");
+
+    let nl = encode_exec_argv(b"lz4", b"-df -j 4 pkg.lz4 pkg.bin", b"/tmp", &mut out).unwrap();
+    assert_eq!(&out[..nl], b"-df\0-j\04\0/tmp/pkg.lz4\0/tmp/pkg.bin\0");
+
+    // 3. grep parser & matcher.
+    assert_eq!(parse_grep_args(&["--help"]), Ok(GrepCmd::Help));
+    assert_eq!(parse_grep_args(&["-h"]), Ok(GrepCmd::Help));
+    let GrepCmd::Run(go) = parse_grep_args(&["-rni", "-j", "6", "-e", "-err", "/a", "/b"]).unwrap()
+    else {
+        panic!("expected GrepCmd::Run");
+    };
+    assert!(go.recursive && go.line_number && go.ignore_case && !go.count_only && !go.files_with_matches);
+    assert_eq!(go.jobs, 6);
+    assert_eq!(go.pattern, "-err");
+    assert_eq!(&go.paths[..go.path_count], ["/a", "/b"]);
+    assert_eq!(parse_grep_args(&["-z", "pat"]), Err(GrepArgErr::UnknownOption(b'z')));
+    assert!(grep_line_matches(b"Fatal ERROR\r", b"error", true));
+    assert!(!grep_line_matches(b"Fatal ERROR\r", b"error", false));
+
+    // 4. blake3sum parser & manifest line parser.
+    let Blake3Cmd::Run(bo) = parse_blake3_args(&["-c", "-j", "3", "/tmp/sums.b3"]).unwrap() else {
+        panic!("expected Blake3Cmd::Run");
+    };
+    assert!(bo.check && !bo.recursive && bo.jobs == 3 && bo.path_count == 1);
+    assert_eq!(parse_blake3_args(&["-r", "-c", "/tmp"]), Err(Blake3ArgErr::Usage));
+    let sample_hex = b"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262  /tmp/empty\r";
+    let (digest, mpath) = parse_blake3_manifest_line(sample_hex).unwrap().unwrap();
+    assert_eq!(digest, *blake3::hash(b"").as_bytes());
+    assert_eq!(mpath, b"/tmp/empty");
+    assert_eq!(parse_blake3_manifest_line(b"  # comment"), Ok(None));
+    assert!(parse_blake3_manifest_line(b"badline").is_err());
+
+    // 5. sort parser + multi-chunk merge sort + deduplication.
+    let SortCmd::Run(so) = parse_sort_args(&["-nru", "-j", "4", "/tmp/in"]).unwrap() else {
+        panic!("expected SortCmd::Run");
+    };
+    assert!(so.numeric && so.reverse && so.unique && so.jobs == 4 && so.path == Some("/tmp/in"));
+    let raw_lines = b" 42 beta\n-7 neg\n42 beta\n100 top\n0 zero\n7 pos\n-7 neg\n9 mid\n";
+    let mut spans = [(0u32, 0u32); 16];
+    let line_cnt = line_spans_u32(raw_lines, &mut spans);
+    assert_eq!(line_cnt, 8);
+    let mut idx_a = [0u16, 1, 2, 3, 4, 5, 6, 7];
+    let mut idx_b = [0u16; 8];
+    sort_chunk_indices(raw_lines, &spans[..8], &mut idx_a[0..4], &mut idx_b[0..4], true, false);
+    sort_chunk_indices(raw_lines, &spans[..8], &mut idx_a[4..8], &mut idx_b[4..8], true, false);
+    merge_sorted_runs(
+        raw_lines,
+        &spans[..8],
+        &idx_a[0..4],
+        &idx_a[4..8],
+        &mut idx_b[0..8],
+        true,
+        false,
+    );
+    let uniq_cnt = dedup_sorted_indices(raw_lines, &spans[..8], &mut idx_b[0..8], true);
+    let rendered: Vec<&[u8]> = idx_b[..uniq_cnt]
+        .iter()
+        .map(|&i| &raw_lines[spans[i as usize].0 as usize..spans[i as usize].1 as usize])
+        .collect();
+    assert_eq!(
+        rendered,
+        vec![
+            &b"-7 neg"[..],
+            b"0 zero",
+            b"7 pos",
+            b"9 mid",
+            b" 42 beta",
+            b"42 beta",
+            b"100 top",
+        ]
+    );
+
+    // 6. du parser (`-h` human-readable, `--help` help) & size formatting.
+    assert_eq!(parse_du_args(&["--help"]), Ok(DuCmd::Help));
+    let DuCmd::Run(do_h) = parse_du_args(&["-sh"]).unwrap() else {
+        panic!("expected DuCmd::Run");
+    };
+    assert!(do_h.summarize && do_h.human && !do_h.raw_bytes && do_h.jobs == MT_DEFAULT_JOBS);
+    assert_eq!(parse_du_args(&["-sa", "/tmp"]), Err(DuArgErr::Usage));
+    let mut sbuf = [0u8; 24];
+    assert_eq!(format_du_size(512, false, true, &mut sbuf), b"512");
+    assert_eq!(format_du_size(512, false, false, &mut sbuf), b"1");
+    assert_eq!(format_du_size(512, true, false, &mut sbuf), b"512B");
+    assert_eq!(format_du_size(1536, true, false, &mut sbuf), b"1.5K");
+    assert_eq!(format_du_size(2 * 1024 * 1024, true, false, &mut sbuf), b"2.0M");
+
+    // 7. lz4 parser, default path derivation, and zero-heap block LZ4 roundtrip (RLE + mixed + incompressible).
+    let Lz4Cmd::Run(lo) = parse_lz4_args(&["-t", "-j", "4", "/tmp/a.lz4"]).unwrap() else {
+        panic!("expected Lz4Cmd::Run");
+    };
+    assert!(lo.decompress && lo.test_only && lo.jobs == 4 && lo.dst.is_none());
+    let mut dbuf = [0u8; SHELL_PATH_MAX];
+    let clen = derive_lz4_dst_path(b"/tmp/data.bin", false, &mut dbuf).unwrap();
+    assert_eq!(&dbuf[..clen], b"/tmp/data.bin.lz4");
+    let dlen = derive_lz4_dst_path(b"/tmp/data.bin.lz4", true, &mut dbuf).unwrap();
+    assert_eq!(&dbuf[..dlen], b"/tmp/data.bin");
+    assert!(derive_lz4_dst_path(b"/tmp/noext", true, &mut dbuf).is_none());
+
+    let mut payload = [0u8; LZ4_BLOCK_SIZE];
+    for i in 0..payload.len() {
+        // High repetition + RLE runs + varied phrases across full 8 KiB block
+        payload[i] = if i % 64 < 40 {
+            b'A' + ((i / 64) % 4) as u8
+        } else {
+            b"ScriptOS-SMP-LZ4-Block!"[i % 23]
+        };
+    }
+    let mut dict = [0u16; LZ4_HASH_SLOTS];
+    let mut comp = [0u8; LZ4_BLOCK_SIZE];
+    let comp_len = lz4_compress_block(&payload, &mut comp[..LZ4_BLOCK_SIZE - 1], &mut dict)
+        .expect("compressible 8 KiB block must compress smaller than raw");
+    assert!(comp_len < payload.len() / 2, "comp_len={comp_len}");
+    let mut decomp = [0u8; LZ4_BLOCK_SIZE];
+    let dec_len = lz4_decompress_block(&comp[..comp_len], &mut decomp).unwrap();
+    assert_eq!(dec_len, payload.len());
+    assert_eq!(&decomp[..], &payload[..]);
+
+    // High-entropy pseudo-random block returns None when dst is capped to raw_len - 1.
+    let mut noisy = [0u8; 512];
+    let mut x = 0x1234_5678_9ABC_DEF0u64;
+    for b in &mut noisy {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *b = (x & 0xFF) as u8;
+    }
+    let mut tiny_dst = [0u8; 511];
+    assert!(lz4_compress_block(&noisy, &mut tiny_dst, &mut dict).is_none());
+    // Corrupted offset=0 stream is cleanly rejected.
+    assert!(lz4_decompress_block(&[0x11, b'X', 0x00, 0x00], &mut decomp).is_err());
+
+    // 8. stress parser.
+    assert_eq!(
+        parse_stress_args(&[]),
+        Ok(StressCmd::Run(StressOpts {
+            cpu_threads: 2,
+            mem_threads: 1,
+            futex_threads: 2,
+            io_threads: 1,
+            duration_ms: 400,
+            short: false,
+        }))
+    );
+    assert_eq!(
+        parse_stress_args(&["-c", "4", "-f", "2", "-t", "1500", "-s"]),
+        Ok(StressCmd::Run(StressOpts {
+            cpu_threads: 4,
+            mem_threads: 0,
+            futex_threads: 2,
+            io_threads: 0,
+            duration_ms: 1500,
+            short: true,
+        }))
+    );
+    assert!(parse_stress_args(&["-c", "0", "-m", "0"]).is_err());
+    assert!(parse_stress_args(&["-c", "8", "-m", "8"]).is_err());
 }

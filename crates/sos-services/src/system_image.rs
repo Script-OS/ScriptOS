@@ -1,5 +1,5 @@
 //! 系统命令按 `BIN_APPS` 顺序存放于共享只读镜像区（`0x8902_0000`）。
-//! 目录每项为小端 `u32`，表示对应命令末尾相对载荷起点的偏移；所有 52 个 `/bin` PIE
+//! 目录每项为小端 `u32`，表示对应命令末尾相对载荷起点的偏移；所有 55 个 `/bin` PIE
 //! 共享统一架构容量上限 `IMAGE_CAP`（256 KiB，与单次 VFS 数据面分块 `FS_CONTENT_MAX` 正交解耦）。
 
 use crate::bin_protocol::{BIN_APPS, IMAGE_CAP};

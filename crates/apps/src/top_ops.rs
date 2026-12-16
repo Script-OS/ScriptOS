@@ -28,7 +28,8 @@ use sos_services::bin_protocol::BIN_APPS;
 use sos_services::cap_protocol::CMD_SYSTEM_POLICY;
 use sos_services::console::putstr;
 use sos_services::pm_protocol::{
-    decode_proc_stats_reply, ProcStats, CMD_PROC_STATS, CMD_WS_OP, PM_PID,
+    decode_proc_maps_reply, decode_proc_stats_reply, ProcStats, CMD_PROC_MAPS, CMD_PROC_STATS,
+    CMD_WS_OP, PM_PID,
 };
 use sos_services::shell_protocol::CMD_PS;
 use sos_services::syscall;
@@ -252,13 +253,29 @@ fn query_proc_stats(pid: usize) -> Option<ProcStats> {
     decode_proc_stats_reply(&reply.payload).ok()
 }
 
+fn query_proc_tag(pid: usize) -> Option<u32> {
+    let msg = client::send_msg_mut();
+    *msg = Message::new();
+    msg.payload[0] = CMD_PROC_MAPS;
+    msg.payload[4..8].copy_from_slice(&(pid as u32).to_le_bytes());
+    if syscall::ipc_send(PM_PID, msg) != Error::Success {
+        return None;
+    }
+    let reply = client::wait_reply(PM_PID, CMD_PROC_MAPS);
+    decode_proc_maps_reply(&reply.payload).ok().map(|m| m.tag)
+}
+
 fn tag_name(tag: u32) -> &'static str {
     for app in BIN_APPS {
         if app.tag == tag {
             return app.name;
         }
     }
-    "app"
+    if tag == 0x7761_736D {
+        "service-exec"
+    } else {
+        "app"
+    }
 }
 
 fn proc_name(pid: usize, e_pid: usize, e_tag: u32, j_pid: usize, j_tag: u32) -> &'static str {
@@ -274,7 +291,7 @@ fn proc_name(pid: usize, e_pid: usize, e_tag: u32, j_pid: usize, j_tag: u32) -> 
         9 => "shell",
         p if p == e_pid && e_pid != 0 => tag_name(e_tag),
         p if p == j_pid && j_pid != 0 => tag_name(j_tag),
-        _ => "app",
+        p => query_proc_tag(p).map_or("app", tag_name),
     }
 }
 

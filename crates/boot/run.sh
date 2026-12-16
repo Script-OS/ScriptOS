@@ -61,7 +61,7 @@ if [ "$FW_ACTUAL_SHA256" != "$FW_EXPECTED_SHA256" ]; then
     exit 1
 fi
 
-echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 52 PIE apps / fatimg..."
+echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 55 PIE apps / fatimg..."
 (cd "${ROOT_DIR}/crates/boot" && cargo build --target riscv64gc-unknown-none-elf --release -q)
 (cd "${ROOT_DIR}/crates/sos-kernel" && cargo build --target riscv64gc-unknown-none-elf --release -q)
 (cd "${ROOT_DIR}/crates/sos-services" && cargo build --bin service-hello --target riscv64gc-unknown-none-elf --release -q)
@@ -76,8 +76,8 @@ echo "[1/3] 编译 HiveBase / sos-kernel / 9 PIE sos-services / 52 PIE apps / fa
         clear touch mkdir blake3sum cp dd mv write test cmp rm ls find \
         netstat snapshot rollback lore ps caps ws blktest run shell top dmesg \
         df which free uptime uname more edit kill env ifconfig ping dns curl \
-        shutdown lsdev; do
-        RUSTFLAGS="-C relocation-model=pic -C panic=abort -C opt-level=s" \
+        shutdown lsdev du lz4 stress; do
+        RUSTFLAGS="-D warnings -C relocation-model=pic -C panic=abort -C opt-level=s" \
             cargo rustc -q --config 'profile.release.lto="fat"' -p apps --features sos-app --bin "$name" --release --target riscv64gc-unknown-none-elf -- \
                 -C link-arg=-pie -C link-arg=--no-dynamic-linker -C link-arg=--strip-all
     done
@@ -184,7 +184,7 @@ for app in echo pwd sleep wc cat head tail grep sort uniq cut tr \
     clear touch mkdir blake3sum cp dd mv write test cmp rm ls find \
     netstat snapshot rollback lore ps caps ws blktest run shell top dmesg \
     df which free uptime uname more edit kill env ifconfig ping dns curl \
-    shutdown lsdev; do
+    shutdown lsdev du lz4 stress; do
     check_max_size "${REL_DIR}/${app}" 262145
 done
 
@@ -266,6 +266,9 @@ def verify_commands(directory):
         "bin/curl",
         "bin/shutdown",
         "bin/lsdev",
+        "bin/du",
+        "bin/lz4",
+        "bin/stress",
     ):
         image = (directory / Path(path).name).read_bytes()
         if image[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", image, 16) != (3, 243):
@@ -1796,6 +1799,73 @@ rm /tmp/q-rb-ok.graph
 free -c
 echo e2-qbox-b2-end
 SOS
+    cat > "$FAT_ROOT/mt-apps.sos" <<'SOS'
+echo mt-apps-begin
+free -c
+which du lz4 stress
+grep --help | head -n 1
+blake3sum --help | head -n 1
+sort --help | head -n 1
+du --help | head -n 1
+lz4 --help | head -n 1
+stress --help | head -n 1
+mkdir /tmp/mt
+mkdir /tmp/mt/d1
+mkdir /tmp/mt/d2
+echo "ok start" > /tmp/mt/d1/a.log
+echo "Fatal ERROR alpha" >> /tmp/mt/d1/a.log
+echo "warn beta" > /tmp/mt/d1/b.log
+echo "minor error gamma" > /tmp/mt/d2/c.log
+echo "ERROR delta" >> /tmp/mt/d2/c.log
+grep -rni -j 4 error /tmp/mt | sort
+grep -rci -j 4 error /tmp/mt | sort
+grep -rli -j 4 error /tmp/mt | sort
+blake3sum -r -j 4 /tmp/mt > /tmp/mt.b3
+wc -l /tmp/mt.b3
+blake3sum -c -j 4 /tmp/mt.b3
+echo "tamper" >> /tmp/mt/d1/b.log
+blake3sum -c -j 4 /tmp/mt.b3 || echo b3-tamper-caught
+echo "warn beta" > /tmp/mt/d1/b.log
+du -sb -j 4 /tmp/mt
+du -sh -j 4 /tmp/mt
+du -ab -j 4 /tmp/mt
+du -sh /mnt/disk/input.bin
+echo "42 beta" > /tmp/nums.txt
+echo "-7 neg" >> /tmp/nums.txt
+echo "100 top" >> /tmp/nums.txt
+echo "0 zero" >> /tmp/nums.txt
+echo "42 beta" >> /tmp/nums.txt
+echo "7 pos" >> /tmp/nums.txt
+echo "-7 neg" >> /tmp/nums.txt
+echo "9 mid" >> /tmp/nums.txt
+echo "3 low" >> /tmp/nums.txt
+echo "88 high" >> /tmp/nums.txt
+sort -nu -j 4 /tmp/nums.txt
+sort -nru -j 4 /tmp/nums.txt | head -n 3
+lz4 -j 4 /mnt/disk/input.bin /tmp/in.lz4
+lz4 -j 4 /mnt/disk/input.bin /tmp/in.lz4 || echo lz4-exists-protected
+lz4 -t -j 4 /tmp/in.lz4
+lz4 -df -j 4 /tmp/in.lz4 /tmp/in.out
+cmp /mnt/disk/input.bin /tmp/in.out && echo lz4-roundtrip-cmp-ok
+echo "corrupted-frame-bytes" > /tmp/bad.lz4
+lz4 -t /tmp/bad.lz4 || echo lz4-corrupt-caught
+stress -t 150
+stress -s -c 2 -m 1 -f 2 -i 1 -t 2500 &
+sleep 1
+ps threads
+top -b
+fg
+echo stress-fg-rc-$?
+rm -r /tmp/mt
+rm /tmp/mt.b3
+rm /tmp/nums.txt
+rm /tmp/in.lz4
+rm /tmp/in.out
+rm /tmp/bad.lz4
+ps
+free -c
+echo mt-apps-end
+SOS
     awk 'BEGIN { for (i = 1; i <= 30; i++) printf "line %02d payload\n", i }' > "$FAT_ROOT/long30.txt"
 fi
 MEDIA_DIR=target
@@ -2575,6 +2645,7 @@ inject_regression() {
     send_cmd "ws switch 0" 0.2 "[ws0] / "
     send_cmd "/mnt/disk/track12-boot1.sos" 0.5 "[ws0] / "
     send_cmd "/mnt/disk/e2-qbox-boot1.sos" 0.8 "[ws0] / "
+    send_cmd "/mnt/disk/mt-apps.sos" 1.0 "[ws0] / "
     send_cmd "shell" 0.1 "[ws0] / "
     send_cmd "echo interactive-subshell-ok" 0.1 "[ws0] / "
     send_cmd "exit" 0.1 "[ws0] / "
@@ -2992,9 +3063,9 @@ for pat, desc in [
     (r"\[ws0\] / > echo -n abc \| wc -c\n3\n", "echo -n abc | wc -c == 3"),
     (r"\[ws0\] / > cat /tmp/echo-cfg\.txt\nhello world\n", "echo redirect + cat exact hello world"),
     (r"\[ws0\] / > wc -c /tmp/echo-cfg\.txt\n12\n", "echo \"hello world\" is exact 12 bytes"),
-    (r"\[ws0\] / > ls /bin \| wc -l\n52\n", "ls /bin | wc -l == 52"),
-    (r"\[ws0\] / > wc -l /tmp/ls-pipe\.txt\n52\n", "ls /bin > file has 52 plain lines"),
-    (r"\[ws0\] / > ls -1 /bin \| wc -l\n52\n", "ls -1 /bin | wc -l == 52"),
+    (r"\[ws0\] / > ls /bin \| wc -l\n55\n", "ls /bin | wc -l == 55"),
+    (r"\[ws0\] / > wc -l /tmp/ls-pipe\.txt\n55\n", "ls /bin > file has 55 plain lines"),
+    (r"\[ws0\] / > ls -1 /bin \| wc -l\n55\n", "ls -1 /bin | wc -l == 55"),
 ]:
     if not re.search(pat, sec_plain, re.M):
         sys.exit(f"UX-1 验收失败 [{desc}]: 未匹配 {pat!r}\n{sec_plain}")
@@ -3023,14 +3094,14 @@ for r in ls_bin_rows:
     if len(r) > 80:
         sys.exit(f"UX-1 验收失败: ls /bin 行宽超过 80 列 ({len(r)}): {r!r}")
 
-# 2d. Verify piped/redirected ls /bin produced ZERO ANSI escape codes (exact byte count of 52 plain names + newlines)
+# 2d. Verify piped/redirected ls /bin produced ZERO ANSI escape codes (exact byte count of 55 plain names + newlines)
 bin_names = [
     "echo", "ls", "cat", "mkdir", "rm", "write", "ps", "snapshot", "rollback", "caps",
     "blktest", "run", "ws", "shell", "wc", "touch", "pwd", "clear", "sleep", "cmp",
     "blake3sum", "find", "cp", "mv", "head", "tail", "grep", "test", "lore", "netstat",
     "sort", "uniq", "dd", "tr", "cut", "top", "dmesg",
     "df", "which", "free", "uptime", "uname", "more", "edit", "kill",
-    "env", "ifconfig", "ping", "dns", "curl", "shutdown", "lsdev",
+    "env", "ifconfig", "ping", "dns", "curl", "shutdown", "lsdev", "du", "lz4", "stress",
 ]
 expected_ls_bin_bytes = sum(len(n) + 1 for n in bin_names)
 if not re.search(rf"\[ws0\] / > wc -c /tmp/ls-pipe\.txt\n{expected_ls_bin_bytes}\n", sec_plain, re.M):
@@ -3047,7 +3118,7 @@ if not m_badge:
 
 print(
     f"[UX-1] quiet boot banner, dmesg+clear (PLIC IRQ 10), echo -n, 80-col colored ls /bin "
-    f"({len(ls_bin_rows)} rows, 52 plain piped), [ws0] red/green prompt verified"
+    f"({len(ls_bin_rows)} rows, 55 plain piped), [ws0] red/green prompt verified"
 )
 PYUX1
 # B 首次收到消息后启动。后台日志可能插在 A 提示符和 switch 命令之间。
@@ -3838,7 +3909,7 @@ def forbid(pat, desc, text=sec):
         sys.exit(f"UX-R1 验收失败 [{desc}]: 不应出现 {pat!r}\n--- UX-R1 section ---\n{text}")
 
 # 1. 16 KiB stdout pipe capture (no clipping on ls -l /bin or top -b)
-require(r"^52$", "ls -l /bin | wc -l 完整捕获 52 行")
+require(r"^55$", "ls -l /bin | wc -l 完整捕获 55 行")
 require(r"^24$", "top -b | wc -l 完整捕获 24 行")
 forbid(r"pipe output truncated", "ls -l /bin 与 top -b 不应触发 16 KiB 截断警告")
 
@@ -3999,7 +4070,7 @@ require(r"^/app\s+appfs\s+ro\s+current package manifest & payload$", "df /app �
 require(r"^/deps\s+depsfs\s+ro\s+direct-only dependency projection$", "df /deps 状态", sux2, "Batch-UX-2")
 if re.search(r"^/disk\s", sux2, re.M):
     sys.exit(f"Batch-UX-2 验收失败: df 不应保留遗留 /disk 行\n{sux2}")
-require(r"^/bin\s+sysimg\s+ro\s+52 system PIEs \([1-9]\d* KiB\)$", "df /bin 52 system PIEs", sux2, "Batch-UX-2")
+require(r"^/bin\s+sysimg\s+ro\s+55 system PIEs \([1-9]\d* KiB\)$", "df /bin 55 system PIEs", sux2, "Batch-UX-2")
 require(r"^/pkg\s+pkgfs\s+ro\s+4 active packages$", "df /pkg 活动包计数", sux2, "Batch-UX-2")
 require(r"^/trash\s+lore-ro\s+ro\s+1 archived workspaces$", "df /trash 归档计数", sux2, "Batch-UX-2")
 require(r"^/shadow\s+lore-ro\s+ro\s+2 shadow views$", "df /shadow 视图计数", sux2, "Batch-UX-2")
@@ -4067,7 +4138,7 @@ require(r"^\[workspaces\] \*0:ws0\(FG\)  1:ws1\(FRZ\)$", "Ctrl-] l 输出紧凑�
 require(r"\[ws1\] /tmp > ", "Ctrl-] 1 瞬时切换前台至 ws 1", sux3, "Batch-UX-3")
 require(r"\[ws0\] / > more --help", "Ctrl-] 0 瞬时切换前台回 ws 0", sux3, "Batch-UX-3")
 require(r"^more - Interactive terminal pager \(transparent pass-through when piped\)$", "more --help", sux3, "Batch-UX-3")
-require(r"^\[ws0\] / > ls /bin \| more \| wc -l\n52$", "ls /bin | more | wc -l 管道透传精确 52 行", sux3, "Batch-UX-3")
+require(r"^\[ws0\] / > ls /bin \| more \| wc -l\n55$", "ls /bin | more | wc -l 管道透传精确 55 行", sux3, "Batch-UX-3")
 require(r"--More--\(\d+%\)", "more 交互模式显示 --More-- 提示条", sux3, "Batch-UX-3")
 require(r"^line 30 payload$", "more 按 Space 翻页显示到第 30 行", sux3, "Batch-UX-3")
 require(r"^edit - Lightweight 80x24 full-screen text editor$", "edit --help", sux3, "Batch-UX-3")
@@ -4079,7 +4150,7 @@ require(r"\[ws0\] / > cat /tmp/edited\.txt\nhello editor\nline two$", "cat /tmp/
 
 print(
     f"[Round-2A/2B-2/UX-2/UX-3] Shell essentials + live top + ws1->ws0 sync OK; "
-    f"52/52 PIEs, ws naming ([dev]/[lab]), Ctrl-] hotkeys, /bin/more & /bin/edit verified"
+    f"55/55 PIEs, ws naming ([dev]/[lab]), Ctrl-] hotkeys, /bin/more & /bin/edit verified"
 )
 
 # 6. Foundation 1 & 2 (Boot 1): 4-Core Attention SMP + Live lore gc Dual-Arena Compaction
@@ -4278,7 +4349,7 @@ require(r"^caps supervise-fault service-net \(pid 8\) -> ok \(respawns=2, stale_
 sen_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", sen, re.M)
 if len(sen_free_b) != 2 or sen_free_b[0] != sen_free_b[1]:
     sys.exit(f"ADR-T1&Net 验收失败: env/网络工具执行前后 2MiB 块池出现泄漏: {sen_free_b}\n{sen}")
-print("[ADR-T1 & Net Boot1] 3-tier versioned env (/pkg/@env CAS + rollback) & VirtIO/Simulated ARP/ICMP/DNS/TCP-HTTP tools (52 PIEs, 0 leaks) OK")
+print("[ADR-T1 & Net Boot1] 3-tier versioned env (/pkg/@env CAS + rollback) & VirtIO/Simulated ARP/ICMP/DNS/TCP-HTTP tools (55 PIEs, 0 leaks) OK")
 
 # 10. ADR-T6 Reentrant Multi-Session Shell & /bin/shutdown + ADR-T9 FDT Discovery, PLIC User-Space IRQs & /bin/lsdev (Boot 1)
 st69 = section_plain("t6-t9-begin", "t6-t9-end", "ADR-T6&T9-Boot1")
@@ -4342,7 +4413,7 @@ if len(t69_free_b) != 3 or t69_free_b[0] != t69_free_b[2]:
 require(r"^interactive-subshell-ok$", "交互式子 Shell 执行命令", plain, "ADR-T6&T9-Boot1")
 require(r"^back-in-parent-shell-ok$", "交互式子 Shell exit 返回父会话且不触发整机关机", plain, "ADR-T6&T9-Boot1")
 require(r"^top-shell-respawned-ok$", "顶层 Shell exit 后由 service-pm 自动自愈重拉新顶层会话", plain, "ADR-T6&T9-Boot1")
-print("[ADR-T6 & ADR-T7 & ADR-T9 Boot1] Reentrant multi-session shell, 4KiB PIE ASLR + explicit commitment, FDT discovery & PLIC user-space IRQs (52 PIEs) OK")
+print("[ADR-T6 & ADR-T7 & ADR-T9 Boot1] Reentrant multi-session shell, 4KiB PIE ASLR + explicit commitment, FDT discovery & PLIC user-space IRQs (55 PIEs) OK")
 
 # 11. ADR-T2 (7-Root Namespace & Direct-Only /deps + Explicit /mnt Grant) & ADR-T3 (ActionView 4 Namespaces + 0-Wrapper TypedRpc) & ADR-T8 (Boot 1 Stage Isolation)
 st238 = section_plain("t238-begin", "t238-end", "ADR-T2&T3&T8-Boot1")
@@ -4382,8 +4453,8 @@ require(r"^/bin/run-vault -> pkg /pkg/vault \(2\.0\)$", "ADR-T3 动作名绑定�
 require(r"^/bin/blk-sectors  \(action -> rpc blk\.size\)$", "ADR-T3 which 识别 RPC 动作", st238, "ADR-T3-Boot1")
 require(r"^/bin/run-vault  \(action -> package\)$", "ADR-T3 which 识别包动作", st238, "ADR-T3-Boot1")
 require(r"^#!action rpc blk\.size$", "ADR-T3 VFS /bin/<action> 投影只读动作描述符", st238, "ADR-T3-Boot1")
-require(r"^55$", "ADR-T3 绑定 3 条动作后 ls /bin 精确投影 55 项", st238, "ADR-T3-Boot1")
-require(r"^/bin\s+sysimg\s+ro\s+52 system PIEs \(\d+ KiB\) \+ 3 actions$", "ADR-T3 df 展示动态动作计数", st238, "ADR-T3-Boot1")
+require(r"^58$", "ADR-T3 绑定 3 条动作后 ls /bin 精确投影 58 项", st238, "ADR-T3-Boot1")
+require(r"^/bin\s+sysimg\s+ro\s+55 system PIEs \(\d+ KiB\) \+ 3 actions$", "ADR-T3 df 展示动态动作计数", st238, "ADR-T3-Boot1")
 require(r"^act-zero-proc-pages-ok$", "ADR-T3 ActionTarget::TypedRpc 与内建 call 物理页占用完全一致 (0 包装 ELF 进程派生)", st238, "ADR-T3-Boot1")
 require(r"^131072 512$", "ADR-T3 TypedRpc 动作支持标准输出重定向且返回 64MiB 扇区数", st238, "ADR-T3-Boot1")
 require(r"^1$", "ADR-T3 TypedRpc 动作支持管道组合 (mm-usage | wc -l == 1)", st238, "ADR-T3-Boot1")
@@ -4496,6 +4567,52 @@ e2q_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(
 if len(e2q_free_b) != 6 or e2q_free_b[0] != e2q_free_b[-1] or int(e2q_free_b[3][1]) != int(e2q_free_b[0][1]) + 2:
     sys.exit(f"E2 & E3-S4 验收失败: 9 次 64MiB 检疫沙盒创建销毁及分级缓存伸缩前后 2MiB 块池不一致: {e2q_free_b}\n{se2q_b1}")
 print("[Phase3 E2 & E3-S4 Boot1] Tiered discardable 4KiB cache (hit/drop/ws-shrink refetch) & 9-trial native quarantine sandbox verified OK")
+
+smt = section_plain("mt-apps-begin", "mt-apps-end", "MT-Apps-Boot1")
+for pat, desc in [
+    (r"^/bin/du  \(system PIE\)$", "which du 识别第 53 个封存 PIE"),
+    (r"^/bin/lz4  \(system PIE\)$", "which lz4 识别第 54 个封存 PIE"),
+    (r"^/bin/stress  \(system PIE\)$", "which stress 识别第 55 个封存 PIE"),
+    (r"^grep - Search lines matching a literal substring$", "grep --help"),
+    (r"^blake3sum - Compute or verify BLAKE3 cryptographic digests in parallel$", "blake3sum --help"),
+    (r"^sort - Sort, deduplicate, or merge text lines in parallel$", "sort --help"),
+    (r"^du - Estimate file and directory space usage in parallel$", "du --help"),
+    (r"^lz4 - Multi-threaded block LZ4 compressor and decompressor$", "lz4 --help"),
+    (r"^stress - Multi-threaded SMP, memory, Futex & VFS workload generator$", "stress --help"),
+    (r"^/tmp/mt/d1/a\.log:2:Fatal ERROR alpha\n/tmp/mt/d2/c\.log:1:minor error gamma\n/tmp/mt/d2/c\.log:2:ERROR delta$", "grep -rni -j 4 多线程递归大小写无关行号匹配"),
+    (r"^/tmp/mt/d1/a\.log:1\n/tmp/mt/d1/b\.log:0\n/tmp/mt/d2/c\.log:2$", "grep -rci -j 4 多线程递归计数"),
+    (r"^/tmp/mt/d1/a\.log\n/tmp/mt/d2/c\.log$", "grep -rli -j 4 多线程递归仅匹配文件名"),
+    (r"^3$", "blake3sum -r -j 4 递归生成 3 条清单"),
+    (r"^/tmp/mt/d1/a\.log: OK\n/tmp/mt/d1/b\.log: OK\n/tmp/mt/d2/c\.log: OK$", "blake3sum -c -j 4 多线程并行清单校验通过"),
+    (r"^/tmp/mt/d1/b\.log: FAILED$", "blake3sum -c -j 4 检测文件篡改"),
+    (r"^blake3sum: WARNING: 1 computed checksum\(s\) did NOT match\nb3-tamper-caught$", "blake3sum -c 篡改告警与非零退出码"),
+    (r"^67\t/tmp/mt$", "du -sb -j 4 多线程精确字节汇总"),
+    (r"^67B\t/tmp/mt$", "du -sh -j 4 多线程人类可读汇总"),
+    (r"^27\t/tmp/mt/d1/a\.log\n10\t/tmp/mt/d1/b\.log\n37\t/tmp/mt/d1\n30\t/tmp/mt/d2/c\.log\n30\t/tmp/mt/d2\n67\t/tmp/mt$", "du -ab -j 4 多线程自底向上后序确定性输出"),
+    (r"^48K\t/mnt/disk/input\.bin$", "du -sh 48KiB 文件人类可读格式"),
+    (r"^-7 neg\n0 zero\n3 low\n7 pos\n9 mid\n42 beta\n88 high\n100 top$", "sort -nu -j 4 4 线程分块并行数值归并去重"),
+    (r"^100 top\n88 high\n42 beta$", "sort -nru -j 4 4 线程并行逆序数值归并去重"),
+    (r"^lz4: /tmp/in\.lz4: file exists \(use -f to overwrite\)\nlz4-exists-protected$", "lz4 默认覆盖保护"),
+    (r"^/tmp/in\.lz4: OK \(48640 bytes verified\)$", "lz4 -t -j 4 6x8KiB 并行块解压与 256-bit BLAKE3 帧尾校验"),
+    (r"^lz4-roundtrip-cmp-ok$", "lz4 -df -j 4 48640B 并行往返逐字节一致"),
+    (r"^lz4-corrupt-caught$", "lz4 -t 拒绝损坏帧并返回非零码"),
+    (r"^stress: spawning 6 threads \(cpu=2 mem=1 futex=2 io=1\) for 150ms\nstress: done in \d+ms - cpu=[1-9]\d* mem=[1-9]\d* futex=[1-9]\d* io=[1-9]\d* errors=0$", "前台 stress 异构 6 线程压测零错误完成"),
+    (r"^\s*\d+\s+\d+\s+stress\s+\S+\s+\d+\s+rv64v$", "后台 stress 运行期间 ps threads 实时观测到 rv64v 计算线程"),
+    (r"^\s*\d+\s+\d+\s+stress\s+\S+\s+\d+\s+accel$", "后台 stress 运行期间 ps threads 实时观测到 accel 弹性栈线程"),
+    (r"\| (?:1[7-9]|[2-9]\d) thr", "后台 stress 运行期间 top -b 顶部状态栏实时显示 >=17 个活跃内核线程"),
+    (r"\|\s*10\s+stress\s+", "后台 stress 运行期间 top -b 进程面板实时显示 stress 真实命令名"),
+    (r"^stress: done in \d+ms - cpu=[1-9]\d* mem=[1-9]\d* futex=[1-9]\d* io=[1-9]\d* errors=0\nstress-fg-rc-0$", "fg 回收后台异构多线程 stress 作业零错误退出"),
+    (r"^ps -> 11 entries \(list printed by service-pm\)$", "多线程应用套件退出后零残留 PID/线程"),
+]:
+    require(pat, desc, smt, "MT-Apps-Boot1")
+mt_stress_tids = re.findall(r"^\s*(\d+)\s+\d+\s+stress\s+\S+\s+\d+\s+(?:rv64gc|rv64v|accel)$", smt, re.M)
+if len(mt_stress_tids) != 7:
+    sys.exit(f"MT-Apps 验收失败: 期望后台 stress 同时存活 7 个 1:1 线程 (1 主 + 6 工作线程)，实际 {len(mt_stress_tids)}: {mt_stress_tids}\n{smt}")
+mt_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", smt, re.M)
+mt_commit = re.findall(r"^commit \(4K\)\s+\d+ KiB\s+\d+ KiB\s+\d+ KiB\s+(\d+)/(\d+) pages \(rsv=(\d+)p, no-overcommit\)$", smt, re.M)
+if len(mt_free_b) != 2 or mt_free_b[0] != mt_free_b[1] or len(mt_commit) != 2 or mt_commit[0] != mt_commit[1]:
+    sys.exit(f"MT-Apps 验收失败: 多线程应用执行前后物理块或 4KiB 承诺账本不一致: blocks={mt_free_b} commit={mt_commit}\n{smt}")
+print("[MT-Apps Boot1] 55 PIEs: multi-threaded grep/blake3sum/sort/du/lz4 & live 7-thread heterogeneous SMP stress demo (0 errors, 0 leaks) verified OK")
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
 assert_log "[hivebase] graceful poweroff: drained 3/3 interactive workspace(s)" "HiveBase 协同排空全部 3 个存活交互工作区 (ws0+ws1+ws2)"

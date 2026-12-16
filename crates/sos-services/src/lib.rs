@@ -2039,6 +2039,12 @@ pub mod bin_protocol {
     pub const TAG_SHUTDOWN: u32 = 0x7475_6873; // "shut"
     /// **ADR-T9**：lsdev（第 52 槽；"lsde"）。
     pub const TAG_LSDEV: u32 = 0x6564_736C; // "lsde"
+    /// **ADR-T10**：du（第 53 槽；"du  "）。
+    pub const TAG_DU: u32 = 0x2020_7564; // "du  "
+    /// **ADR-T10**：lz4（第 54 槽；"lz4 "）。
+    pub const TAG_LZ4: u32 = 0x2034_7A6C; // "lz4 "
+    /// **ADR-T10**：stress（第 55 槽；"stre"）。
+    pub const TAG_STRESS: u32 = 0x6572_7473; // "stre"
 
     /// 名前 4 字节 tag（不足右侧空格补齐；与 TAG_* / run.sh 派生同规则）。
     pub fn tag_from_name(name: &str) -> u32 {
@@ -2270,6 +2276,18 @@ pub mod bin_protocol {
         BinApp {
             tag: TAG_LSDEV,
             name: "lsdev",
+        },
+        BinApp {
+            tag: TAG_DU,
+            name: "du",
+        },
+        BinApp {
+            tag: TAG_LZ4,
+            name: "lz4",
+        },
+        BinApp {
+            tag: TAG_STRESS,
+            name: "stress",
         },
     ];
 }
@@ -4391,15 +4409,15 @@ pub mod bump {
 mod bin_table_tests {
     use super::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CURL, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG, TAG_DNS,
-        TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_LSDEV, TAG_MORE, TAG_MV,
-        TAG_NETSTAT, TAG_PING, TAG_SHUTDOWN, TAG_SORT, TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ,
-        TAG_UPTIME, TAG_WC, TAG_WHICH,
+        TAG_DU, TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE, TAG_LSDEV, TAG_LZ4,
+        TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_PING, TAG_SHUTDOWN, TAG_SORT, TAG_STRESS, TAG_TOP,
+        TAG_TR, TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC, TAG_WHICH,
     };
     use super::vfs_protocol::FS_CONTENT_MAX;
 
     #[test]
-    fn bin_table_has_52_unique_entries() {
-        assert_eq!(BIN_APPS.len(), 52);
+    fn bin_table_has_55_unique_entries() {
+        assert_eq!(BIN_APPS.len(), 55);
         assert_eq!(BIN_APPS[14].name, "wc");
         assert_eq!(BIN_APPS[14].tag, TAG_WC);
         assert_eq!(BIN_APPS[23].name, "mv");
@@ -4456,6 +4474,12 @@ mod bin_table_tests {
         assert_eq!(BIN_APPS[50].tag, TAG_SHUTDOWN);
         assert_eq!(BIN_APPS[51].name, "lsdev");
         assert_eq!(BIN_APPS[51].tag, TAG_LSDEV);
+        assert_eq!(BIN_APPS[52].name, "du");
+        assert_eq!(BIN_APPS[52].tag, TAG_DU);
+        assert_eq!(BIN_APPS[53].name, "lz4");
+        assert_eq!(BIN_APPS[53].tag, TAG_LZ4);
+        assert_eq!(BIN_APPS[54].name, "stress");
+        assert_eq!(BIN_APPS[54].tag, TAG_STRESS);
         for (i, a) in BIN_APPS.iter().enumerate() {
             assert_eq!(
                 a.tag,
