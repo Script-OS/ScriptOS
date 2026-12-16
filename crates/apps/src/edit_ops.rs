@@ -292,8 +292,12 @@ pub enum EditKey {
     Redraw,
 }
 
-/// 逐字节解码 `/bin/edit` 输入（含 `Ctrl-S`/`Ctrl-Q`/`Ctrl-L`/`Ctrl-A`/`Ctrl-E` 与 ANSI 方向/翻页键）。
+/// 逐字节解码 `/bin/edit` 输入（含 `Ctrl-S`/`Ctrl-Q`/`Ctrl-L`/`Ctrl-A`/`Ctrl-E`、ANSI 方向/翻页键与 Bracketed Paste 过滤）。
 pub fn decode_edit_key(esc: &mut Esc, b: u8) -> Option<EditKey> {
+    if !matches!(*esc, Esc::Idle) && b == 0x1b {
+        *esc = Esc::Esc;
+        return None;
+    }
     match (*esc, b) {
         (Esc::Idle, 0x13) => Some(EditKey::Save),
         (Esc::Idle, 0x11) => Some(EditKey::Quit),
@@ -313,7 +317,39 @@ pub fn decode_edit_key(esc: &mut Esc, b: u8) -> Option<EditKey> {
             *esc = Esc::Csi;
             None
         }
+        (Esc::Esc, b'O') => {
+            *esc = Esc::Ss3;
+            None
+        }
         (Esc::Esc, _) => {
+            *esc = Esc::Idle;
+            None
+        }
+        (Esc::Ss3, b'A') => {
+            *esc = Esc::Idle;
+            Some(EditKey::Up)
+        }
+        (Esc::Ss3, b'B') => {
+            *esc = Esc::Idle;
+            Some(EditKey::Down)
+        }
+        (Esc::Ss3, b'C') => {
+            *esc = Esc::Idle;
+            Some(EditKey::Right)
+        }
+        (Esc::Ss3, b'D') => {
+            *esc = Esc::Idle;
+            Some(EditKey::Left)
+        }
+        (Esc::Ss3, b'H') => {
+            *esc = Esc::Idle;
+            Some(EditKey::Home)
+        }
+        (Esc::Ss3, b'F') => {
+            *esc = Esc::Idle;
+            Some(EditKey::End)
+        }
+        (Esc::Ss3, _) => {
             *esc = Esc::Idle;
             None
         }
@@ -342,34 +378,55 @@ pub fn decode_edit_key(esc: &mut Esc, b: u8) -> Option<EditKey> {
             Some(EditKey::End)
         }
         (Esc::Csi, d) if d.is_ascii_digit() => {
-            *esc = Esc::CsiNum(d);
+            *esc = Esc::CsiParam((d - b'0') as u16);
+            None
+        }
+        (Esc::Csi, c) if (0x20..=0x3f).contains(&c) => {
+            *esc = Esc::CsiIgnore;
             None
         }
         (Esc::Csi, _) => {
             *esc = Esc::Idle;
             None
         }
-        (Esc::CsiNum(b'1' | b'7'), b'~') => {
+        (Esc::CsiParam(n), d) if d.is_ascii_digit() => {
+            *esc = Esc::CsiParam(
+                n.saturating_mul(10)
+                    .saturating_add((d - b'0') as u16)
+                    .min(9999),
+            );
+            None
+        }
+        (Esc::CsiParam(_), c) if (0x20..=0x3f).contains(&c) => {
+            *esc = Esc::CsiIgnore;
+            None
+        }
+        (Esc::CsiParam(1 | 7), b'~') => {
             *esc = Esc::Idle;
             Some(EditKey::Home)
         }
-        (Esc::CsiNum(b'3'), b'~') => {
+        (Esc::CsiParam(3), b'~') => {
             *esc = Esc::Idle;
             Some(EditKey::Delete)
         }
-        (Esc::CsiNum(b'4' | b'8'), b'~') => {
+        (Esc::CsiParam(4 | 8), b'~') => {
             *esc = Esc::Idle;
             Some(EditKey::End)
         }
-        (Esc::CsiNum(b'5'), b'~') => {
+        (Esc::CsiParam(5), b'~') => {
             *esc = Esc::Idle;
             Some(EditKey::PageUp)
         }
-        (Esc::CsiNum(b'6'), b'~') => {
+        (Esc::CsiParam(6), b'~') => {
             *esc = Esc::Idle;
             Some(EditKey::PageDown)
         }
-        (Esc::CsiNum(_), _) => {
+        (Esc::CsiParam(_), _) => {
+            *esc = Esc::Idle;
+            None
+        }
+        (Esc::CsiIgnore, c) if (0x20..=0x3f).contains(&c) => None,
+        (Esc::CsiIgnore, _) => {
             *esc = Esc::Idle;
             None
         }
@@ -381,6 +438,7 @@ mod runtime {
     use super::*;
     use crate::cmd::{is_help_opt, vfs_err_msg, EDIT_HELP};
     use crate::file_readers::print_vfs_cmd_err;
+    use crate::line_edit::collapse_crlf;
     use core::cell::UnsafeCell;
     use shared::Error;
     use sos_services::ansi_fb::{Cell, Color, FrameBuffer, DEFAULT_COLS, DEFAULT_ROWS};
@@ -675,6 +733,7 @@ mod runtime {
         putstr("\x1b[?25h");
 
         let mut esc = Esc::Idle;
+        let mut prev_was_cr = false;
         let mut quit_warn = false;
 
         loop {
@@ -695,129 +754,131 @@ mod runtime {
                 let Some(ch) = pending else {
                     break;
                 };
-                if let Some(key) = decode_edit_key(&mut esc, ch) {
-                    if key != EditKey::Quit {
-                        quit_warn = false;
-                    }
-                    match key {
-                        EditKey::Save => {
-                            match vfs.write(path.as_bytes(), doc.as_bytes()) {
-                                Ok(n) => {
-                                    doc.mark_saved();
-                                    is_new = false;
-                                    let mut db = [0u8; 20];
-                                    let digits = decimal_bytes(n, &mut db);
-                                    status.set(StatusKind::Info, &[b" Saved ", digits, b" bytes"]);
-                                }
-                                Err(code) => {
-                                    status.set(
-                                        StatusKind::Error,
-                                        &[b" Save failed: ", vfs_err_msg(code).as_bytes()],
-                                    );
-                                }
-                            }
-                            need_render = true;
-                            break;
+                if !collapse_crlf(&mut prev_was_cr, ch) {
+                    if let Some(key) = decode_edit_key(&mut esc, ch) {
+                        if key != EditKey::Quit {
+                            quit_warn = false;
                         }
-                        EditKey::Quit => {
-                            if !doc.is_dirty() || quit_warn {
-                                should_quit = true;
+                        match key {
+                            EditKey::Save => {
+                                match vfs.write(path.as_bytes(), doc.as_bytes()) {
+                                    Ok(n) => {
+                                        doc.mark_saved();
+                                        is_new = false;
+                                        let mut db = [0u8; 20];
+                                        let digits = decimal_bytes(n, &mut db);
+                                        status.set(StatusKind::Info, &[b" Saved ", digits, b" bytes"]);
+                                    }
+                                    Err(code) => {
+                                        status.set(
+                                            StatusKind::Error,
+                                            &[b" Save failed: ", vfs_err_msg(code).as_bytes()],
+                                        );
+                                    }
+                                }
+                                need_render = true;
                                 break;
                             }
-                            quit_warn = true;
-                            status.set(
-                                StatusKind::Warn,
-                                &[b" Unsaved changes! Ctrl-S to save or Ctrl-Q again to quit"],
-                            );
-                            need_render = true;
-                            break;
-                        }
-                        EditKey::Redraw => {
-                            status.clear();
-                            full_redraw = true;
-                            need_render = true;
-                            break;
-                        }
-                        EditKey::Char(c) => {
-                            if !doc.insert_byte(c) {
-                                status.set(StatusKind::Warn, &[b" Buffer full (16384B max)"]);
-                            } else {
-                                status.clear();
+                            EditKey::Quit => {
+                                if !doc.is_dirty() || quit_warn {
+                                    should_quit = true;
+                                    break;
+                                }
+                                quit_warn = true;
+                                status.set(
+                                    StatusKind::Warn,
+                                    &[b" Unsaved changes! Ctrl-S to save or Ctrl-Q again to quit"],
+                                );
+                                need_render = true;
+                                break;
                             }
-                            need_render = true;
-                        }
-                        EditKey::Tab => {
-                            let ok = doc.insert_byte(b' ') && doc.insert_byte(b' ');
-                            if !ok {
-                                status.set(StatusKind::Warn, &[b" Buffer full (16384B max)"]);
-                            } else {
+                            EditKey::Redraw => {
                                 status.clear();
+                                full_redraw = true;
+                                need_render = true;
+                                break;
                             }
-                            need_render = true;
-                        }
-                        EditKey::Enter => {
-                            if !doc.insert_byte(b'\n') {
-                                status.set(StatusKind::Warn, &[b" Buffer full (16384B max)"]);
-                            } else {
-                                status.clear();
+                            EditKey::Char(c) => {
+                                if !doc.insert_byte(c) {
+                                    status.set(StatusKind::Warn, &[b" Buffer full (16384B max)"]);
+                                } else {
+                                    status.clear();
+                                }
+                                need_render = true;
                             }
-                            need_render = true;
-                        }
-                        EditKey::Backspace => {
-                            if doc.backspace() {
+                            EditKey::Tab => {
+                                let ok = doc.insert_byte(b' ') && doc.insert_byte(b' ');
+                                if !ok {
+                                    status.set(StatusKind::Warn, &[b" Buffer full (16384B max)"]);
+                                } else {
+                                    status.clear();
+                                }
+                                need_render = true;
+                            }
+                            EditKey::Enter => {
+                                if !doc.insert_byte(b'\n') {
+                                    status.set(StatusKind::Warn, &[b" Buffer full (16384B max)"]);
+                                } else {
+                                    status.clear();
+                                }
+                                need_render = true;
+                            }
+                            EditKey::Backspace => {
+                                if doc.backspace() {
+                                    status.clear();
+                                    need_render = true;
+                                }
+                            }
+                            EditKey::Delete => {
+                                if doc.delete_at_cursor() {
+                                    status.clear();
+                                    need_render = true;
+                                }
+                            }
+                            EditKey::Left => {
+                                if doc.move_left() {
+                                    status.clear();
+                                    need_render = true;
+                                }
+                            }
+                            EditKey::Right => {
+                                if doc.move_right() {
+                                    status.clear();
+                                    need_render = true;
+                                }
+                            }
+                            EditKey::Up => {
+                                if doc.move_up() {
+                                    status.clear();
+                                    need_render = true;
+                                }
+                            }
+                            EditKey::Down => {
+                                if doc.move_down() {
+                                    status.clear();
+                                    need_render = true;
+                                }
+                            }
+                            EditKey::Home => {
+                                doc.move_home();
                                 status.clear();
                                 need_render = true;
                             }
-                        }
-                        EditKey::Delete => {
-                            if doc.delete_at_cursor() {
+                            EditKey::End => {
+                                doc.move_end();
                                 status.clear();
                                 need_render = true;
                             }
-                        }
-                        EditKey::Left => {
-                            if doc.move_left() {
+                            EditKey::PageUp => {
+                                doc.page_up(EDIT_VIEW_ROWS);
                                 status.clear();
                                 need_render = true;
                             }
-                        }
-                        EditKey::Right => {
-                            if doc.move_right() {
+                            EditKey::PageDown => {
+                                doc.page_down(EDIT_VIEW_ROWS);
                                 status.clear();
                                 need_render = true;
                             }
-                        }
-                        EditKey::Up => {
-                            if doc.move_up() {
-                                status.clear();
-                                need_render = true;
-                            }
-                        }
-                        EditKey::Down => {
-                            if doc.move_down() {
-                                status.clear();
-                                need_render = true;
-                            }
-                        }
-                        EditKey::Home => {
-                            doc.move_home();
-                            status.clear();
-                            need_render = true;
-                        }
-                        EditKey::End => {
-                            doc.move_end();
-                            status.clear();
-                            need_render = true;
-                        }
-                        EditKey::PageUp => {
-                            doc.page_up(EDIT_VIEW_ROWS);
-                            status.clear();
-                            need_render = true;
-                        }
-                        EditKey::PageDown => {
-                            doc.page_down(EDIT_VIEW_ROWS);
-                            status.clear();
-                            need_render = true;
                         }
                     }
                 }

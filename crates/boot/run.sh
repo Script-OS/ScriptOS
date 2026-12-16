@@ -2289,6 +2289,65 @@ time.sleep(0.15)
 PY
 }
 
+# 终端大块多行与超长单行无人工限速突发粘贴回归测试（单次 >5400B 零 sleep 写入，覆盖 4KiB RX 环 + 16550A/PLIC 硬件反压、Bracketed Paste、CRLF 与 # 注释）。
+send_paste_burst() {
+    python3 - "$LOG" <<'PY'
+import os, re, sys, time
+ANSI_RE = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
+log_path = sys.argv[1]
+before_sz = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+
+long_body = ("0123456789abcdef" * 21) + "END!"  # 340 bytes (> old 256B LINE_CAP)
+pad_comments = "".join(
+    f"# burst-pad-{i:02d}: don't drop bytes under 16550A FIFO + PLIC IRQ 10 hardware backpressure ({'x' * 72})\r\n"
+    for i in range(36)
+)
+payload = (
+    "\x1b[?2004h\x1b[200~"
+    "echo paste-burst-begin\r\n"
+    "# Leading comment with apostrophe: don't trigger unclosed quote!\r\n"
+    "mkdir /tmp/pdemo && mkdir /tmp/pdemo/sub\r\n"
+    'write /tmp/pdemo/shot.txt "42 alpha | -7 beta | 42 alpha | 100 KernelThread | 7 gamma" # inline don\'t break\n'
+    f'write /tmp/pdemo/long.txt "{long_body}"\r\n'
+    + pad_comments +
+    'echo "42 alpha" > /tmp/pdemo/lines.txt\r\n'
+    'echo "-7 beta" >> /tmp/pdemo/lines.txt\n'
+    'echo "42 alpha" >> /tmp/pdemo/lines.txt\r\n'
+    'echo "100 KernelThread" >> /tmp/pdemo/lines.txt\n'
+    "wc -c /tmp/pdemo/shot.txt\n"
+    "wc -c /tmp/pdemo/long.txt\r\n"
+    "sort -nu -j 4 /tmp/pdemo/lines.txt\n"
+    "grep -ni -j 2 kernel /tmp/pdemo/lines.txt\r\n"
+    "rm -r /tmp/pdemo\n"
+    "echo paste-burst-end\x1b[201~\x1b[?2004l\r\n"
+).encode("ascii")
+assert len(payload) > 5400, f"expected >5400B burst to exercise 4KiB ring backpressure, got {len(payload)}"
+
+# Zero time.sleep: push the entire >5.4 KiB burst into QEMU stdin FIFO as fast as the OS pipe accepts!
+fd = sys.stdout.fileno()
+view = memoryview(payload)
+written = 0
+while written < len(payload):
+    written += os.write(fd, view[written:])
+
+deadline = time.time() + 25.0
+while time.time() < deadline:
+    if os.path.exists(log_path):
+        with open(log_path, "rb") as f:
+            f.seek(before_sz)
+            tail = ANSI_RE.sub(b"", f.read()).replace(b"\r", b"")
+        if re.search(rb"^paste-burst-end\n\[ws0\] / > ", tail, re.M):
+            break
+    time.sleep(0.05)
+else:
+    with open(log_path, "rb") as f:
+        f.seek(before_sz)
+        tail = ANSI_RE.sub(b"", f.read()).decode("utf-8", "replace")
+    raise SystemExit(f"Unthrottled {len(payload)}B paste burst timed out waiting for paste-burst-end:\n{tail[-1600:]}")
+time.sleep(0.15)
+PY
+}
+
 inject_regression() {
     # Batch UX-1: fresh boot dmesg + clean echo/-n + multi-column colored ls + red exit badge
     send_cmd "echo ux1-begin" 0.1 "[ws0] / "
@@ -2568,6 +2627,8 @@ inject_regression() {
     send_cmd "caps system set-max-safe-ttl 25000" 0.1 "[ws0] / "
     send_cmd "caps system set-experimental on" 0.1 "[ws0] / "
     send_cmd "echo r2b1-end" 0.1 "[ws0] / "
+    # Unthrottled >5.4 KiB Bracketed Paste + CRLF + `#` comments + >340B single-line & multi-line burst E2E
+    send_paste_burst
     # Batch UX-2: df / which / free / uptime / uname, cd / cd -, alias / unalias & /mnt/disk/.history persistence
     send_cmd "echo ux2-begin" 0.1 "[ws0] / "
     send_cmd "df" 0.1 "[ws0] / "
@@ -4613,6 +4674,22 @@ mt_commit = re.findall(r"^commit \(4K\)\s+\d+ KiB\s+\d+ KiB\s+\d+ KiB\s+(\d+)/(\
 if len(mt_free_b) != 2 or mt_free_b[0] != mt_free_b[1] or len(mt_commit) != 2 or mt_commit[0] != mt_commit[1]:
     sys.exit(f"MT-Apps 验收失败: 多线程应用执行前后物理块或 4KiB 承诺账本不一致: blocks={mt_free_b} commit={mt_commit}\n{smt}")
 print("[MT-Apps Boot1] 55 PIEs: multi-threaded grep/blake3sum/sort/du/lz4 & live 7-thread heterogeneous SMP stress demo (0 errors, 0 leaks) verified OK")
+
+spaste = section_plain("paste-burst-begin", "paste-burst-end", "Paste-Burst-Boot1")
+for bad_pat, bad_desc in [
+    (r"shell: syntax error: unclosed quote", "突发粘贴不应因截断或注释内单引号报 unclosed quote"),
+    (r"200~|201~|\b0~|\b1~", "Bracketed Paste 序列不应泄漏残留字符"),
+    (r"\[ws0\] / \[\d+\] >", "突发粘贴全部命令均应以退出码 0 成功执行"),
+]:
+    forbid(bad_pat, bad_desc, spaste, "Paste-Burst-Boot1")
+for pat, desc in [
+    (r"^58$", "超过旧 64B 环容量的带引号长 write 命令零截断写入精确 58 字节"),
+    (r"^340$", "超过旧 256B LINE_CAP 的 340B 单行长参数命令零截断写入精确 340 字节"),
+    (r"^-7 beta\n42 alpha\n100 KernelThread$", "多行突发粘贴 CRLF/LF 混合命令流经 4 线程 sort -nu 精确输出"),
+    (r"^4:100 KernelThread$", "多行突发粘贴 grep -ni 精确命中第 4 行"),
+]:
+    require(pat, desc, spaste, "Paste-Burst-Boot1")
+print("[Paste-Burst Boot1] Unthrottled >5.4KiB one-shot Bracketed Paste burst (4KiB RX ring + 16550A/PLIC backpressure, 512B LINE_CAP, CRLF & # comments, 0 byte loss) verified OK")
 PYR2
 assert_log "[sos-kernel] all userland processes exited, requesting workspace shutdown" "内核全部用户进程有序退出"
 assert_log "[hivebase] graceful poweroff: drained 3/3 interactive workspace(s)" "HiveBase 协同排空全部 3 个存活交互工作区 (ws0+ws1+ws2)"

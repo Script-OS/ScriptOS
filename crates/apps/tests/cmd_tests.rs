@@ -2970,3 +2970,70 @@ fn mt_linux_apps_cli_parsers_argv_mergesort_and_lz4_codec() {
     assert!(parse_stress_args(&["-c", "0", "-m", "0"]).is_err());
     assert!(parse_stress_args(&["-c", "8", "-m", "8"]).is_err());
 }
+
+#[test]
+fn shell_paste_comments_long_argv_and_tui_csi_absorption() {
+    use apps::cmd::{
+        conditional_chain, decode_top_key, encode_exec_argv, strip_shell_comment, Condition, TopKey,
+    };
+    use apps::edit_ops::{decode_edit_key, EditKey};
+    use apps::line_edit::{Esc, LINE_CAP};
+
+    // 1. POSIX quote-aware `#` comment stripping (including apostrophes inside comments).
+    assert_eq!(strip_shell_comment(b"# don't fail on apostrophe"), b"");
+    assert_eq!(strip_shell_comment(b"   # indented comment"), b"   ");
+    assert_eq!(
+        strip_shell_comment(b"echo \"# keep\" '# also keep' foo#bar # trailing 'quote"),
+        b"echo \"# keep\" '# also keep' foo#bar "
+    );
+    assert_eq!(strip_shell_comment(b"mkdir /tmp/a;#after_semi"), b"mkdir /tmp/a;");
+
+    // `conditional_chain` yields empty iterator for comment-only line even with unmatched `'` in comment.
+    let items: Vec<(Condition, &[u8])> = conditional_chain(b"  # don't parse me")
+        .expect("comment line with apostrophe must not trigger unclosed quote")
+        .collect();
+    assert!(items.is_empty());
+
+    let items2: Vec<(Condition, &[u8])> =
+        conditional_chain(b"echo \"#1\" && ls /tmp # run after && don't choke")
+            .expect("inline comment after pipeline")
+            .collect();
+    assert_eq!(
+        items2,
+        vec![
+            (Condition::Always, b"echo \"#1\"".as_slice()),
+            (Condition::Success, b"ls /tmp".as_slice()),
+        ]
+    );
+
+    // 2. Long > 300-byte single token argument encodes cleanly in `encode_exec_argv`.
+    let payload = "A".repeat(340);
+    let arg_str = format!("/tmp/demo/a.txt \"{payload}\"");
+    let mut argv_out = [0u8; 1024];
+    let total = encode_exec_argv(b"write", arg_str.as_bytes(), b"/", &mut argv_out)
+        .expect("340-byte quoted write payload must encode within LINE_CAP=512");
+    assert_eq!(&argv_out[..total], format!("/tmp/demo/a.txt\0{payload}\0").as_bytes());
+    assert_eq!(LINE_CAP, 512);
+
+    // 3. `edit` and `top` decoders absorb Bracketed Paste & private CSI without leaking letters.
+    let mut esc = Esc::Idle;
+    let mut edit_keys = Vec::new();
+    for &b in b"\x1b[200~hi\x1b[201~\x1bOA" {
+        if let Some(k) = decode_edit_key(&mut esc, b) {
+            edit_keys.push(k);
+        }
+    }
+    assert_eq!(
+        edit_keys,
+        vec![EditKey::Char(b'h'), EditKey::Char(b'i'), EditKey::Up]
+    );
+
+    let mut top_esc = Esc::Idle;
+    let mut top_keys = Vec::new();
+    for &b in b"\x1b[?1049h\x1b[200~\x1b[201~\x1bOA\x1b[1;5Bq" {
+        if let Some(k) = decode_top_key(&mut top_esc, b) {
+            top_keys.push(k);
+        }
+    }
+    assert_eq!(top_keys, vec![TopKey::SelectPrev, TopKey::Quit]);
+}

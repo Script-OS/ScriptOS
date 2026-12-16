@@ -387,3 +387,79 @@ fn ux2_subcommand_pkg_and_path_tab_completion() {
     assert_eq!(filter_subcommands(b"netstat", b"-a", &mut out), 1);
     assert_eq!(out[0], b"-a");
 }
+
+#[test]
+fn bracketed_paste_compound_csi_crlf_and_long_line_cap() {
+    use apps::line_edit::{collapse_crlf, decode, insert, Esc, Key, LINE_CAP};
+
+    assert_eq!(LINE_CAP, 512);
+
+    // 1. Bracketed Paste `\x1b[200~...\x1b[201~` and DECSET `\x1b[?2004h/l` leave zero leaked chars.
+    let mut esc = Esc::Idle;
+    let mut prev_cr = false;
+    let mut submitted: Vec<Vec<u8>> = Vec::new();
+    let mut buf = [0u8; LINE_CAP];
+    let mut len = 0usize;
+    let mut cur = 0usize;
+
+    let pasted = b"\x1b[?2004h\x1b[200~mkdir /tmp/demo\r\nwrite /tmp/demo/a.txt \"hello\"\n\x1b[201~\x1b[?2004l";
+    for &b in pasted {
+        if collapse_crlf(&mut prev_cr, b) {
+            continue;
+        }
+        if let Some(key) = decode(&mut esc, b) {
+            match key {
+                Key::Enter => {
+                    submitted.push(buf[..len].to_vec());
+                    len = 0;
+                    cur = 0;
+                }
+                Key::Char(c) => {
+                    assert!(insert(&mut buf[..LINE_CAP - 1], &mut len, &mut cur, c));
+                }
+                Key::Ignore => {}
+                other => panic!("unexpected key in paste stream: {other:?}"),
+            }
+        }
+    }
+    assert_eq!(esc, Esc::Idle);
+    assert_eq!(len, 0);
+    assert_eq!(
+        submitted,
+        vec![
+            b"mkdir /tmp/demo".to_vec(),
+            b"write /tmp/demo/a.txt \"hello\"".to_vec(),
+        ]
+    );
+
+    // 2. Multi-parameter CSI (`\x1b[1;5C`), F5 (`\x1b[15~`), and SS3 (`\x1bOA..F`).
+    let mut keys = Vec::new();
+    for &b in b"\x1b[1;5C\x1b[15~\x1bOA\x1bOB\x1bOC\x1bOD\x1bOH\x1bOF\x1b[3~\x1b[4~" {
+        if let Some(k) = decode(&mut esc, b) {
+            keys.push(k);
+        }
+    }
+    assert_eq!(
+        keys,
+        vec![
+            Key::Ignore,
+            Key::Ignore,
+            Key::Up,
+            Key::Down,
+            Key::Right,
+            Key::Left,
+            Key::Home,
+            Key::End,
+            Key::Delete,
+            Key::End,
+        ]
+    );
+
+    // 3. Long single-line paste (> 300 bytes) fits cleanly inside LINE_CAP = 512 without clipping.
+    let long_cmd = [b'x'; 360];
+    for &b in &long_cmd {
+        assert!(insert(&mut buf[..LINE_CAP - 1], &mut len, &mut cur, b));
+    }
+    assert_eq!(len, 360);
+    assert_eq!(&buf[..len], &long_cmd[..]);
+}

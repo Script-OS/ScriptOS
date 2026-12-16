@@ -553,9 +553,19 @@ pub mod cmd {
         ToggleHelp,
     }
 
-    /// 解码 `/bin/top` 输入字节（支持 `q`/`r`/`s`/`j`/`k`/`f`/`h`/`?` 与 ANSI 上下方向键）。
+    /// 解码 `/bin/top` 输入字节（支持 `q`/`r`/`s`/`j`/`k`/`f`/`h`/`?`、ANSI/SS3 上下方向键，并完整吞入复合 CSI 序列）。
     pub fn decode_top_key(esc: &mut crate::line_edit::Esc, b: u8) -> Option<TopKey> {
         use crate::line_edit::Esc;
+        if !matches!(*esc, Esc::Idle) {
+            if b == 0x03 {
+                *esc = Esc::Idle;
+                return Some(TopKey::Quit);
+            }
+            if b == 0x1b {
+                *esc = Esc::Esc;
+                return None;
+            }
+        }
         match (*esc, b) {
             (Esc::Idle, b'q' | b'Q' | 0x03) => Some(TopKey::Quit),
             (Esc::Idle, b'r' | b'R') => Some(TopKey::Refresh),
@@ -568,11 +578,28 @@ pub mod cmd {
                 *esc = Esc::Esc;
                 None
             }
+            (Esc::Idle, _) => None,
             (Esc::Esc, b'[') => {
                 *esc = Esc::Csi;
                 None
             }
+            (Esc::Esc, b'O') => {
+                *esc = Esc::Ss3;
+                None
+            }
             (Esc::Esc, _) => {
+                *esc = Esc::Idle;
+                None
+            }
+            (Esc::Ss3, b'A') => {
+                *esc = Esc::Idle;
+                Some(TopKey::SelectPrev)
+            }
+            (Esc::Ss3, b'B') => {
+                *esc = Esc::Idle;
+                Some(TopKey::SelectNext)
+            }
+            (Esc::Ss3, _) => {
                 *esc = Esc::Idle;
                 None
             }
@@ -584,11 +611,36 @@ pub mod cmd {
                 *esc = Esc::Idle;
                 Some(TopKey::SelectNext)
             }
+            (Esc::Csi, b'0'..=b'9') => {
+                *esc = Esc::CsiParam((b - b'0') as u16);
+                None
+            }
+            (Esc::Csi, 0x20..=0x3f) => {
+                *esc = Esc::CsiIgnore;
+                None
+            }
             (Esc::Csi, _) => {
                 *esc = Esc::Idle;
                 None
             }
-            _ => {
+            (Esc::CsiParam(n), b'0'..=b'9') => {
+                *esc = Esc::CsiParam(
+                    n.saturating_mul(10)
+                        .saturating_add((b - b'0') as u16)
+                        .min(9999),
+                );
+                None
+            }
+            (Esc::CsiParam(_), 0x20..=0x3f) => {
+                *esc = Esc::CsiIgnore;
+                None
+            }
+            (Esc::CsiParam(_), _) => {
+                *esc = Esc::Idle;
+                None
+            }
+            (Esc::CsiIgnore, 0x20..=0x3f) => None,
+            (Esc::CsiIgnore, _) => {
                 *esc = Esc::Idle;
                 None
             }
@@ -3165,7 +3217,7 @@ Options:
             }
             return append(out, 0, cwd);
         }
-        let mut tok_buf = [0u8; 256];
+        let mut tok_buf = [0u8; crate::line_edit::LINE_CAP];
         let mut argv_len = 0usize;
         if is_path_cmd(cmd) {
             let mut hbuf = [0u8; 16];
@@ -3835,7 +3887,7 @@ Options:
         let mut i = 0usize;
         let mut o = 0usize;
         let mut quote: Option<u8> = None;
-        let mut pos_buf = [0u8; 256];
+        let mut pos_buf = [0u8; crate::line_edit::LINE_CAP];
         let mut status_buf = [0u8; 10];
         while i < src.len() {
             let b = src[i];
@@ -4094,8 +4146,28 @@ Options:
         None
     }
 
-    /// 先检查整行（含引号闭合性），每次迭代返回尚未展开变量的一个管道及其执行条件（支持 `;`、`&&`、`||`）。
+    /// 按 POSIX 引号感知规则剥离行首、空白或分号后的 `#` 注释（保留引号内 `"#..."` / `'#...'`、`$#` 与词中 `foo#bar`）。
+    pub fn strip_shell_comment(line: &[u8]) -> &[u8] {
+        let mut quote: Option<u8> = None;
+        let mut i = 0usize;
+        while i < line.len() {
+            let b = line[i];
+            match quote {
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                Some(q) if b == q => quote = None,
+                None if b == b'#' && (i == 0 || is_ws(line[i - 1]) || line[i - 1] == b';') => {
+                    return &line[..i];
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        line
+    }
+
+    /// 先剥离 `#` 注释并检查整行引号闭合性，每次迭代返回尚未展开变量的一个管道及其执行条件（支持 `;`、`&&`、`||`）。
     pub fn conditional_chain(line: &[u8]) -> Option<impl Iterator<Item = (Condition, &[u8])>> {
+        let line = strip_shell_comment(line);
         if has_unclosed_quote(line) {
             return None;
         }

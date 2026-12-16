@@ -29,14 +29,14 @@ use apps::cmd::{
     classify, command_path, conditional_chain, encode_exec_argv, env_get, env_set,
     env_unset, expand_line, has_unclosed_quote, is_help_opt_bytes, join_tokens,
     parse_fg_arg, parse_jobs_arg, parse_shell_args, parse_shutdown_args, parse_stage, path_next,
-    plan_cd, resolve_path, split_background, split_cmd, split_pipes, unquote_single, vfs_err_msg,
-    CdErr, CdPlan, CommandStage, FgCmd, ShellArgErr, ShellCliMode, ShellCmd, ShutdownCmd,
-    ABOUT_BODY, ABOUT_TAIL, ARGC_MAX, ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE, FEAT_LINES, HELP_LINES,
-    MOUNT_HELP, NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF, PKG_HELP, POWEROFF_HELP, SHELL_HELP,
-    SHELL_PATH_MAX, UMOUNT_HELP,
+    plan_cd, resolve_path, split_background, split_cmd, split_pipes, strip_shell_comment,
+    unquote_single, vfs_err_msg, CdErr, CdPlan, CommandStage, FgCmd, ShellArgErr, ShellCliMode,
+    ShellCmd, ShutdownCmd, ABOUT_BODY, ABOUT_TAIL, ARGC_MAX, ENV_MAX, ENV_OFF, EXEC_FLAG_CAPTURE,
+    FEAT_LINES, HELP_LINES, MOUNT_HELP, NORMAL_BANNER, PIPELINE_MAX, PIPE_BUF_OFF, PKG_HELP,
+    POWEROFF_HELP, SHELL_HELP, SHELL_PATH_MAX, UMOUNT_HELP,
 };
 #[cfg(target_arch = "riscv64")]
-use apps::line_edit::{self, decode, Esc, Key, HIST_CAP};
+use apps::line_edit::{self, decode, Esc, Key, HIST_CAP, LINE_CAP};
 #[cfg(target_arch = "riscv64")]
 use shared::{Error, Message, WS_OP_FG_EPOCH, WS_OP_SELF, WS_SELF_FLAG_POWEROFF};
 #[cfg(target_arch = "riscv64")]
@@ -100,9 +100,7 @@ const DATA_VA: usize = SELF_BASE + DATA_OFF;
 /// 子命令 argv 转发区 VA（数据面块 + SHELL_ARGV_OFF；pm 隐式源）。
 #[cfg(target_arch = "riscv64")]
 const FWD_ARGV_VA: usize = SELF_BASE + SHELL_ARGV_OFF;
-/// 行缓冲容量（含 NUL；O2 钳制）。
-#[cfg(target_arch = "riscv64")]
-const LINE_CAP: usize = 256;
+// 行缓冲容量统一复用 `apps::line_edit::LINE_CAP`（512 字节，含 NUL；O2 钳制）。
 
 // 可变状态在 4KiB W^X PIE 的 .bss（RW 非可执行；PM 装载时清零）。行缓冲/cwd 一律 volatile
 // ——O2 跨 ecall 陈旧寄存器误调度（service_shell 行长病史）。
@@ -492,6 +490,7 @@ fn run_interactive_repl(is_top_level: bool, is_first_boot: bool) -> u32 {
     let mut last_fg_epoch = cur_fg_epoch();
     let mut idle_polls: usize = 0;
     let mut esc = Esc::Idle;
+    let mut prev_was_cr = false;
     let mut tab_again = false;
     let mut hist_nav = 0usize;
     loop {
@@ -574,6 +573,9 @@ fn run_interactive_repl(is_top_level: bool, is_first_boot: bool) -> u32 {
             continue;
         }
         if err != Error::Success {
+            continue;
+        }
+        if line_edit::collapse_crlf(&mut prev_was_cr, ch) {
             continue;
         }
         let Some(key) = decode(&mut esc, ch) else {
@@ -1045,6 +1047,10 @@ fn execute_line() {
 /// false 表示 exit 结束当前脚本。状态码与交互命令共用 LAST_STATUS_OFF。
 #[cfg(target_arch = "riscv64")]
 fn eval_line(raw: &[u8], depth: usize, args: &[u8]) -> bool {
+    let raw = strip_shell_comment(raw);
+    if raw.trim_ascii().is_empty() {
+        return true;
+    }
     if has_unclosed_quote(raw) {
         putstr("shell: syntax error: unclosed quote\n");
         set_last_status(2);

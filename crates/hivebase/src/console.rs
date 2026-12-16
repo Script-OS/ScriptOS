@@ -5,8 +5,9 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::workspace::WS_MAX;
 
-/// 硬件 UART 接收环形缓冲容量（64 字节，防止多字节粘贴或 `Ctrl-C` 预读时丢字节）。
-pub const UART_RX_CAP: usize = 64;
+/// 硬件 UART 接收环形缓冲容量（4096 字节 = 1 页 `.bss`，支撑大段多行脚本与长命令行突发粘贴；
+/// 满环时停读 16550a `RBR` 并配合 PLIC `UART0_IRQ` 遮罩向宿主终端施加零丢字硬件 FIFO 流控反压）。
+pub const UART_RX_CAP: usize = 4096;
 /// QEMU `virt` 16550a UART0 物理基址与寄存器偏移（HS 物理直访，不经 guest 页表）。
 pub const UART_BASE: usize = shared::virt_mmio::UART;
 const UART_IER: usize = UART_BASE + 1;
@@ -19,13 +20,15 @@ const CTRL_C: u8 = 0x03;
 pub const HOTKEY_PREFIX: u8 = 0x1D;
 const HOTKEY_BATCH_CAP: usize = 8;
 
-/// 单次硬件 UART RX 排空结果摘要（供 PLIC 外部中断处理器决定切屏或立即唤醒前台工作区）。
+/// 单次硬件 UART RX 排空结果摘要（供 PLIC 外部中断处理器决定切屏、唤醒或满环反压遮罩）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UartPumpReport {
     /// 本次排空向 `UART_RX_RING` 投递的前景字节数（含 `Ctrl-C`）。
     pub rx_bytes: usize,
     /// 本次排空经 `Ctrl-]` 热键真实切换了前台工作区。
     pub switched: bool,
+    /// 排空返回时 `UART_RX_RING` 是否已满（满环时硬件 16550a FIFO 保留未读字节施加反压，PLIC 需遮罩 `UART0_IRQ`）。
+    pub rx_full: bool,
 }
 
 /// `Ctrl-]` 前缀热键解析出的控制动作（在释放 `RX_LOCK` 后执行，严禁持锁调用 `ws_switch`）。
@@ -182,6 +185,11 @@ impl UartRxRing {
         }
     }
 
+    #[inline]
+    pub(crate) fn is_full(&self) -> bool {
+        self.len == UART_RX_CAP
+    }
+
     pub(crate) fn push(&mut self, b: u8) {
         if self.len == UART_RX_CAP {
             if b == CTRL_C {
@@ -210,19 +218,19 @@ impl UartRxRing {
         (0..self.len).any(|i| self.buf[(self.head + i) % UART_RX_CAP] == target)
     }
 
+    /// 原地双指针紧缩移除环内全部 `target` 字节（零栈空间开销，严禁在 HS 陷入栈分配 4 KiB 临时数组）。
     pub(crate) fn remove_all(&mut self, target: u8) {
-        let mut kept = [0u8; UART_RX_CAP];
-        let mut n = 0usize;
-        for i in 0..self.len {
-            let b = self.buf[(self.head + i) % UART_RX_CAP];
+        let mut write_idx = 0usize;
+        for read_idx in 0..self.len {
+            let src = (self.head + read_idx) % UART_RX_CAP;
+            let b = self.buf[src];
             if b != target {
-                kept[n] = b;
-                n += 1;
+                let dst = (self.head + write_idx) % UART_RX_CAP;
+                self.buf[dst] = b;
+                write_idx += 1;
             }
         }
-        self.buf[..n].copy_from_slice(&kept[..n]);
-        self.head = 0;
-        self.len = n;
+        self.len = write_idx;
     }
 
     #[cfg(test)]
@@ -244,6 +252,11 @@ static HOTKEY_SWITCHED: AtomicBool = AtomicBool::new(false);
 /// 原子消费挂起的热键切屏标志（供 `trap.rs` 立即返回 `TRAP_ROT_STIP` 轮转主核）。
 pub fn take_hotkey_switched() -> bool {
     HOTKEY_SWITCHED.swap(false, Ordering::AcqRel)
+}
+
+/// 查询软件 `UART_RX_RING` 当前是否处于满环反压状态（供 PLIC 遮罩后 Dekker 二次校验）。
+pub fn is_rx_full() -> bool {
+    with_rx_lock(|ring| ring.is_full())
 }
 
 #[inline]
@@ -285,11 +298,15 @@ fn pump_locked(
     ring: &mut UartRxRing,
     fg_ws: usize,
     mut raw_read: impl FnMut() -> usize,
-) -> ([Option<HotkeyAction>; HOTKEY_BATCH_CAP], usize, usize) {
+) -> ([Option<HotkeyAction>; HOTKEY_BATCH_CAP], usize, usize, bool) {
     let mut actions = [None; HOTKEY_BATCH_CAP];
     let mut count = 0usize;
     let mut rx_bytes = 0usize;
     for _ in 0..UART_RX_CAP {
+        if ring.is_full() {
+            // 满环反压：停止读取硬件 16550a RBR，让未读字节留在 16B 硬件 FIFO 中向宿主 PTY/管道施加反压，零丢字节。
+            break;
+        }
         let ch = raw_read();
         if (ch as u32) == u32::MAX {
             break;
@@ -316,7 +333,7 @@ fn pump_locked(
             }
         }
     }
-    (actions, count, rx_bytes)
+    (actions, count, rx_bytes, ring.is_full())
 }
 
 /// 在已释放 `RX_LOCK` 后执行所有挂起的全局热键动作，严格遵守锁序不变量。
@@ -341,17 +358,22 @@ fn execute_hotkey_actions(actions: &[Option<HotkeyAction>]) -> bool {
     switched
 }
 
-/// 从硬件 UART 预读挂起字节至前景 RX 环并返回排空报告（供 PLIC 外部中断处理器决定切屏与唤醒）：
+/// 从硬件 UART 预读挂起字节至前景 RX 环并返回排空报告（供 PLIC 外部中断处理器决定切屏、唤醒与满环遮罩）：
 /// - `0x03` (`Ctrl-C`) 为当前前台工作区置位中断标志；
 /// - `0x1D` (`Ctrl-]`) 识别全局热键并在释放 `RX_LOCK` 后执行切屏或摘要打印。
 pub fn pump_uart_rx_report(fg_ws: usize) -> UartPumpReport {
-    let (actions, count, rx_bytes) = with_rx_lock(|ring| pump_locked(ring, fg_ws, raw_getchar));
+    let (actions, count, rx_bytes, rx_full) =
+        with_rx_lock(|ring| pump_locked(ring, fg_ws, raw_getchar));
     let switched = if count > 0 {
         execute_hotkey_actions(&actions[..count])
     } else {
         false
     };
-    UartPumpReport { rx_bytes, switched }
+    UartPumpReport {
+        rx_bytes,
+        switched,
+        rx_full,
+    }
 }
 
 /// 从硬件 UART 预读挂起字节至前景 RX 环（不关心摘要时的便捷封装）。
@@ -360,15 +382,15 @@ pub fn pump_uart_rx(fg_ws: usize) {
 }
 
 /// 前台工作区非阻塞读取单字节：先排空硬件 FIFO 至 RX 环再出队；
-/// 若本次排空触发 `Ctrl-]` 切屏热键，释放 `RX_LOCK` 后切屏并向旧工作区返回 `usize::MAX`。
+/// 若此前因满环反压在 PLIC 遮罩了 `UART0_IRQ`，出队腾出槽位并释放 `RX_LOCK` 后立即重使能 `UART0_IRQ`。
 pub fn getchar_fg(fg_ws: usize) -> usize {
-    let (ch, actions, count) = with_rx_lock(|ring| {
-        let (actions, count, _) = pump_locked(ring, fg_ws, raw_getchar);
+    let (ch, actions, count, now_full) = with_rx_lock(|ring| {
+        let (actions, count, _, _) = pump_locked(ring, fg_ws, raw_getchar);
         let has_switch = actions[..count]
             .iter()
             .any(|a| matches!(a, Some(HotkeyAction::Switch(_) | HotkeyAction::Poweroff)));
         if has_switch {
-            return (usize::MAX, actions, count);
+            return (usize::MAX, actions, count, ring.is_full());
         }
         let ch = match ring.pop() {
             Some(b) => {
@@ -379,8 +401,11 @@ pub fn getchar_fg(fg_ws: usize) -> usize {
             }
             None => usize::MAX,
         };
-        (ch, actions, count)
+        (ch, actions, count, ring.is_full())
     });
+    if !now_full {
+        crate::plic::ensure_uart_rx_unmasked();
+    }
     if count > 0 {
         let _ = execute_hotkey_actions(&actions[..count]);
     }
@@ -392,11 +417,11 @@ pub fn take_intr(caller_ws: usize, is_fg: bool) -> bool {
     if caller_ws >= WS_MAX {
         return false;
     }
-    let (hit, actions, count) = with_rx_lock(|ring| {
-        let (actions, count, _) = if is_fg {
+    let (hit, actions, count, now_full) = with_rx_lock(|ring| {
+        let (actions, count, _, _) = if is_fg {
             pump_locked(ring, caller_ws, raw_getchar)
         } else {
-            ([None; HOTKEY_BATCH_CAP], 0, 0)
+            ([None; HOTKEY_BATCH_CAP], 0, 0, ring.is_full())
         };
         let hit = if CTRL_C_PENDING[caller_ws].swap(false, Ordering::AcqRel) {
             if is_fg {
@@ -406,8 +431,11 @@ pub fn take_intr(caller_ws: usize, is_fg: bool) -> bool {
         } else {
             false
         };
-        (hit, actions, count)
+        (hit, actions, count, ring.is_full())
     });
+    if is_fg && !now_full {
+        crate::plic::ensure_uart_rx_unmasked();
+    }
     if count > 0 {
         let _ = execute_hotkey_actions(&actions[..count]);
     }
@@ -649,7 +677,7 @@ mod tests {
                 b'z', // trailing byte after Switch must stay unread in hardware FIFO!
             ];
             let mut idx = 0usize;
-            let (actions, count, rx_bytes) = with_rx_lock(|ring| {
+            let (actions, count, rx_bytes, rx_full) = with_rx_lock(|ring| {
                 pump_locked(ring, 0, || {
                     if idx < seq.len() {
                         let b = seq[idx] as usize;
@@ -662,6 +690,7 @@ mod tests {
             });
             assert_eq!(count, 2);
             assert_eq!(rx_bytes, 3);
+            assert!(!rx_full);
             assert_eq!(actions[0], Some(HotkeyAction::List));
             assert_eq!(actions[1], Some(HotkeyAction::Switch(1)));
             // Stopped right after '1', leaving trailing 'z' unread in hardware FIFO.
@@ -674,6 +703,94 @@ mod tests {
             assert_eq!(getchar_fg(0), CTRL_C as usize);
             assert!(!CTRL_C_PENDING[0].load(Ordering::Acquire));
             assert_eq!(getchar_fg(0), usize::MAX);
+        });
+    }
+
+    #[test]
+    fn large_paste_burst_applies_lossless_backpressure_and_inplace_remove_all() {
+        crate::workspace::with_test_lock(|| {
+            with_rx_lock(|r| r.clear());
+            clear_intr(0);
+
+            // 1. Simulate a 6000-byte unthrottled paste (> UART_RX_CAP = 4096):
+            //    pump_locked MUST stop reading hardware RBR at exactly 4096 bytes so zero bytes are dropped.
+            let total = UART_RX_CAP + 1904;
+            let mut stream = [0u8; UART_RX_CAP + 1904];
+            for (i, slot) in stream.iter_mut().enumerate() {
+                // Keep bytes printable ASCII (no 0x03 Ctrl-C or 0x1D Ctrl-])
+                *slot = b'!' + (i % 90) as u8;
+            }
+            let mut hw_idx = 0usize;
+            let (_, count, rx_bytes, rx_full) = with_rx_lock(|ring| {
+                pump_locked(ring, 0, || {
+                    if hw_idx < total {
+                        let b = stream[hw_idx] as usize;
+                        hw_idx += 1;
+                        b
+                    } else {
+                        usize::MAX
+                    }
+                })
+            });
+            assert_eq!(count, 0);
+            assert_eq!(rx_bytes, UART_RX_CAP);
+            assert!(rx_full);
+            assert!(is_rx_full());
+            // Hardware FIFO retained every byte past 4096 untouched!
+            assert_eq!(hw_idx, UART_RX_CAP);
+
+            // Calling pump_locked again while ring is still full reads 0 bytes from hardware FIFO.
+            let (_, _, rx_again, full_again) = with_rx_lock(|ring| {
+                pump_locked(ring, 0, || {
+                    panic!("pump_locked must NOT read hardware RBR when UART_RX_RING is full");
+                })
+            });
+            assert_eq!(rx_again, 0);
+            assert!(full_again);
+
+            // Interleaved consumer pops + hardware pumps recover all 6000 bytes in exact byte-for-byte order!
+            let mut received = [0u8; UART_RX_CAP + 1904];
+            let mut recv_n = 0usize;
+            while recv_n < total {
+                for _ in 0..257 {
+                    let c = getchar_fg(0);
+                    if c == usize::MAX {
+                        break;
+                    }
+                    received[recv_n] = c as u8;
+                    recv_n += 1;
+                }
+                with_rx_lock(|ring| {
+                    let _ = pump_locked(ring, 0, || {
+                        if hw_idx < total {
+                            let b = stream[hw_idx] as usize;
+                            hw_idx += 1;
+                            b
+                        } else {
+                            usize::MAX
+                        }
+                    });
+                });
+            }
+            assert_eq!(hw_idx, total);
+            assert_eq!(recv_n, total);
+            assert_eq!(&received[..], &stream[..]);
+            assert!(!is_rx_full());
+
+            // 2. Verify wrap-around in-place remove_all(CTRL_C) preserves order without corrupting head/tail.
+            with_rx_lock(|ring| {
+                ring.clear();
+                ring.head = UART_RX_CAP - 3;
+                for &b in &[b'A', CTRL_C, b'B', CTRL_C, b'C', b'D', CTRL_C] {
+                    ring.push(b);
+                }
+                ring.remove_all(CTRL_C);
+                assert_eq!(ring.pop(), Some(b'A'));
+                assert_eq!(ring.pop(), Some(b'B'));
+                assert_eq!(ring.pop(), Some(b'C'));
+                assert_eq!(ring.pop(), Some(b'D'));
+                assert_eq!(ring.pop(), None);
+            });
         });
     }
 }

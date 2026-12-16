@@ -8,11 +8,12 @@
 //! - 对于电平触发（level-triggered）外设中断（`irq != UART0_IRQ`）：
 //!   HS 在 `claim` 后**立即在 PLIC 使能字中遮罩该 `irq`**，累加 `DEVICE_IRQ_COUNTS[irq]`，
 //!   置位 `WS_PENDING_IRQS[owner_ws] |= 1 << irq`，向归属工作区注入 `HVIP.VSEIP` 并调用 `complete`；
-//!   待 VU 用户态驱动写外设 `INTERRUPT_ACK` 解除电平断言后，再经 `WS_OP_IRQ_ACK` 重新取消 PLIC 遮罩。
+//!   待 VU 用户态驱动写外设 `INTERRUPT_ACK` 解除电平断言后，再经 `WS_OP_IRQ_ACK` 重新取消 PLIC 遮罩；
+//! - 对于电平触发的 `UART0_IRQ(10)`：当 `UART_RX_RING`（4 KiB）满环触发硬件 16550a FIFO 反压时，
+//!   在 `complete(10)` 前临时遮罩 PLIC `UART0_IRQ` 杜绝中断风暴，并通过 `SeqCst` Dekker 双检与
+//!   `ensure_uart_rx_unmasked()` 在前景消费出队后无竞态恢复使能。
 
-#[cfg(target_arch = "riscv64")]
-use core::sync::atomic::AtomicBool;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 
 use shared::MAX_IRQS;
 
@@ -33,9 +34,11 @@ const PLIC_CONTEXT_BASE_OFFSET: usize = 0x20_0000;
 const PLIC_CONTEXT_STRIDE: usize = 0x1000;
 const PLIC_CLAIM_OFFSET: usize = 0x0004;
 
-/// 保护跨核共享 32 位 PLIC Enable MMIO 字（`init_hart` 遮罩 vs 任意核 `WS_OP_IRQ_ACK` 重使能）的自旋锁。
-#[cfg(target_arch = "riscv64")]
+/// 保护跨核共享 32 位 PLIC Enable MMIO 字（`init_hart` 遮罩 vs 任意核 `WS_OP_IRQ_ACK` / `getchar_fg` 重使能）的自旋锁。
 static PLIC_ENABLE_LOCK: AtomicBool = AtomicBool::new(false);
+
+/// 标记 `UART0_IRQ(10)` 当前是否因 `UART_RX_RING` 满环反压而在 PLIC 中被临时遮罩。
+static UART_RX_IRQ_MASKED: AtomicBool = AtomicBool::new(false);
 
 /// 累计由 PLIC 真实硬件中断路径处理的 UART0 RX 中断次数。
 static UART_IRQS: AtomicU64 = AtomicU64::new(0);
@@ -59,8 +62,22 @@ pub struct ExternalIrqOutcome {
     pub handled: bool,
 }
 
-#[cfg(target_arch = "riscv64")]
+#[inline]
 fn with_plic_enable_lock<R>(f: impl FnOnce() -> R) -> R {
+    let sie: usize;
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!(
+            "csrrc {s}, sstatus, {b}",
+            s = out(reg) sie,
+            b = in(reg) 2,
+            options(nomem, nostack)
+        );
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    {
+        sie = 0;
+    }
     while PLIC_ENABLE_LOCK
         .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
@@ -69,6 +86,14 @@ fn with_plic_enable_lock<R>(f: impl FnOnce() -> R) -> R {
     }
     let out = f();
     PLIC_ENABLE_LOCK.store(false, Ordering::Release);
+    #[cfg(target_arch = "riscv64")]
+    if (sie & 2) != 0 {
+        unsafe {
+            core::arch::asm!("csrs sstatus, {b}", b = in(reg) 2, options(nomem, nostack));
+        }
+    }
+    #[cfg(not(target_arch = "riscv64"))]
+    let _ = sie;
     out
 }
 
@@ -169,13 +194,32 @@ pub fn set_threshold(ctx: usize, threshold: u32) {
 
 #[cfg(target_arch = "riscv64")]
 #[inline]
+fn enable_irq_unlocked(ctx: usize, irq: u32) {
+    let addr = enable_addr(ctx, irq) as *mut u32;
+    unsafe {
+        let cur = core::ptr::read_volatile(addr);
+        core::ptr::write_volatile(addr, cur | enable_bit(irq));
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline]
+fn disable_irq_unlocked(ctx: usize, irq: u32) {
+    let addr = enable_addr(ctx, irq) as *mut u32;
+    unsafe {
+        let cur = core::ptr::read_volatile(addr);
+        core::ptr::write_volatile(addr, cur & !enable_bit(irq));
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+#[inline]
 pub fn enable_irq(ctx: usize, irq: u32) {
     with_plic_enable_lock(|| {
-        let addr = enable_addr(ctx, irq) as *mut u32;
-        unsafe {
-            let cur = core::ptr::read_volatile(addr);
-            core::ptr::write_volatile(addr, cur | enable_bit(irq));
+        if irq == UART0_IRQ && ctx == s_context(crate::mp::init_hart_id()) {
+            UART_RX_IRQ_MASKED.store(false, Ordering::Release);
         }
+        enable_irq_unlocked(ctx, irq);
     });
 }
 
@@ -183,10 +227,28 @@ pub fn enable_irq(ctx: usize, irq: u32) {
 #[inline]
 pub fn disable_irq(ctx: usize, irq: u32) {
     with_plic_enable_lock(|| {
-        let addr = enable_addr(ctx, irq) as *mut u32;
-        unsafe {
-            let cur = core::ptr::read_volatile(addr);
-            core::ptr::write_volatile(addr, cur & !enable_bit(irq));
+        if irq == UART0_IRQ && ctx == s_context(crate::mp::init_hart_id()) {
+            UART_RX_IRQ_MASKED.store(true, Ordering::Release);
+        }
+        disable_irq_unlocked(ctx, irq);
+    });
+}
+
+/// 当 `UART_RX_RING` 出队腾出空间后调用：若 `UART0_IRQ` 此前因满环反压被临时遮罩，
+/// 在 `PLIC_ENABLE_LOCK` 保护下无竞态重使能 `init_hart` 的 `UART0_IRQ`。
+#[inline]
+pub fn ensure_uart_rx_unmasked() {
+    fence(Ordering::SeqCst);
+    if !UART_RX_IRQ_MASKED.load(Ordering::Acquire) {
+        return;
+    }
+    with_plic_enable_lock(|| {
+        if UART_RX_IRQ_MASKED.swap(false, Ordering::AcqRel) {
+            #[cfg(target_arch = "riscv64")]
+            {
+                let ctx = s_context(crate::mp::init_hart_id());
+                enable_irq_unlocked(ctx, UART0_IRQ);
+            }
         }
     });
 }
@@ -274,8 +336,10 @@ fn dispatch_irq_loop(
     hart_id: usize,
     mut claim_fn: impl FnMut() -> u32,
     mut mask_fn: impl FnMut(u32),
+    mut unmask_fn: impl FnMut(u32),
     mut complete_fn: impl FnMut(u32),
     mut pump_fn: impl FnMut(usize) -> UartPumpReport,
+    mut is_rx_full_fn: impl FnMut() -> bool,
 ) -> ExternalIrqOutcome {
     let mut outcome = ExternalIrqOutcome::default();
     for _ in 0..16 {
@@ -288,6 +352,22 @@ fn dispatch_irq_loop(
             UART_IRQS.fetch_add(1, Ordering::Relaxed);
             let fg = crate::workspace::foreground();
             let report = pump_fn(fg);
+            if report.rx_full {
+                // 满环反压：complete 前在 PLIC 遮罩 UART0_IRQ，防止 16550a 保留未读 FIFO 字节期间重入中断风暴。
+                with_plic_enable_lock(|| {
+                    UART_RX_IRQ_MASKED.store(true, Ordering::Release);
+                    mask_fn(UART0_IRQ);
+                });
+                fence(Ordering::SeqCst);
+                // Dekker 二次校验：若另一核刚在遮罩前消费了字节，立即恢复使能，杜绝漏开中断。
+                if !is_rx_full_fn() {
+                    with_plic_enable_lock(|| {
+                        if UART_RX_IRQ_MASKED.swap(false, Ordering::AcqRel) {
+                            unmask_fn(UART0_IRQ);
+                        }
+                    });
+                }
+            }
             if report.switched {
                 outcome.switched = true;
                 outcome.fg_woken = true;
@@ -299,7 +379,7 @@ fn dispatch_irq_loop(
             }
         } else {
             // 电平触发外设中断：先遮罩 PLIC 使能位防止 complete 后重入风暴，再投递至归属 Workspace。
-            mask_fn(irq);
+            with_plic_enable_lock(|| mask_fn(irq));
             if (irq as usize) < MAX_IRQS {
                 DEVICE_IRQ_COUNTS[irq as usize].fetch_add(1, Ordering::Relaxed);
                 if let Some(owner_ws) = crate::fdt::irq_owner_ws(irq) {
@@ -312,8 +392,8 @@ fn dispatch_irq_loop(
             }
         }
         complete_fn(irq);
-        // 若热键刚切换了前台工作区，立即交由调用方轮转调度；硬件 FIFO 若仍有余字，PLIC 会在 complete 后重触发并归属新前台。
-        if outcome.switched {
+        // 若热键刚切换了前台工作区或触发了满环反压遮罩，立即交由调用方轮转调度。
+        if outcome.switched || UART_RX_IRQ_MASKED.load(Ordering::Acquire) {
             break;
         }
     }
@@ -328,9 +408,11 @@ pub fn handle_external_irq(hart_id: usize) -> ExternalIrqOutcome {
         dispatch_irq_loop(
             hart_id,
             || claim(ctx),
-            |irq| disable_irq(ctx, irq),
+            |irq| disable_irq_unlocked(ctx, irq),
+            |irq| enable_irq_unlocked(ctx, irq),
             |irq| complete(ctx, irq),
             crate::console::pump_uart_rx_report,
+            crate::console::is_rx_full,
         )
     }
     #[cfg(not(target_arch = "riscv64"))]
@@ -385,6 +467,7 @@ mod tests {
             }
             workspace::test_clear_all();
             sched::test_reset_all();
+            UART_RX_IRQ_MASKED.store(false, Ordering::SeqCst);
             for h in 0..lifecycle::MAX_GUESTS {
                 lifecycle::test_set_slot(h, false, GuestContext::new());
             }
@@ -417,6 +500,7 @@ mod tests {
 
     impl Drop for PlicTestEnv {
         fn drop(&mut self) {
+            UART_RX_IRQ_MASKED.store(false, Ordering::SeqCst);
             for ws in 0..WS_MAX {
                 clear_ws_irqs(ws);
             }
@@ -524,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn plic_dispatch_loop_masks_peripheral_irqs_sets_ws_pending_and_wakes_vseip() {
+    fn plic_dispatch_loop_masks_peripheral_irqs_and_uart_backpressure() {
         workspace::with_test_lock(|| {
             let env = PlicTestEnv::enter();
             env.install_fg_ws0(GuestState::Ready);
@@ -536,8 +620,10 @@ mod tests {
             // Case 1: Spurious claim (0).
             let mut completed = [0u32; 8];
             let mut masked = [0u32; 8];
+            let mut unmasked = [0u32; 8];
             let mut comp_n = 0usize;
             let mut mask_n = 0usize;
+            let mut unmask_n = 0usize;
             let out_spurious = dispatch_irq_loop(
                 0,
                 || 0,
@@ -546,15 +632,20 @@ mod tests {
                     mask_n += 1;
                 },
                 |irq| {
+                    unmasked[unmask_n] = irq;
+                    unmask_n += 1;
+                },
+                |irq| {
                     completed[comp_n] = irq;
                     comp_n += 1;
                 },
                 |_| unreachable!("pump must not run on spurious irq 0"),
+                || false,
             );
             assert_eq!(out_spurious, ExternalIrqOutcome::default());
-            assert_eq!((comp_n, mask_n), (0, 0));
+            assert_eq!((comp_n, mask_n, unmask_n), (0, 0, 0));
 
-            // Case 2: VirtIO-blk IRQ 4 + VirtIO-net IRQ 8 (both owned by ws 0) + UART0 IRQ 10!
+            // Case 2: VirtIO-blk IRQ 4 + VirtIO-net IRQ 8 (both owned by ws 0) + non-full UART0 IRQ 10!
             let irqs = [4u32, 8u32, UART0_IRQ, 0];
             let mut idx = 0usize;
             let out = dispatch_irq_loop(
@@ -569,13 +660,19 @@ mod tests {
                     mask_n += 1;
                 },
                 |irq| {
+                    unmasked[unmask_n] = irq;
+                    unmask_n += 1;
+                },
+                |irq| {
                     completed[comp_n] = irq;
                     comp_n += 1;
                 },
                 |_| UartPumpReport {
                     rx_bytes: 1,
                     switched: false,
+                    rx_full: false,
                 },
+                || false,
             );
             assert_eq!(
                 out,
@@ -586,8 +683,10 @@ mod tests {
                     handled: true,
                 }
             );
-            // Peripheral IRQs 4 & 8 were masked in PLIC, UART0 IRQ 10 was NOT masked!
+            // Peripheral IRQs 4 & 8 were masked in PLIC, non-full UART0 IRQ 10 was NOT masked!
             assert_eq!(&masked[..mask_n], &[4, 8]);
+            assert_eq!(unmask_n, 0);
+            assert!(!UART_RX_IRQ_MASKED.load(Ordering::Acquire));
             assert_eq!(&completed[..comp_n], &[4, 8, UART0_IRQ]);
             assert_eq!(uart_irq_count(), base_uart + 1);
             assert_eq!(device_irq_count(4), base_irq4 + 1);
@@ -600,6 +699,87 @@ mod tests {
             assert_eq!(ctx.timer_deadline, 0);
             assert_ne!(ctx.saved_hvip & crate::HVIP_VSEIP_BIT, 0);
             assert_ne!(ctx.saved_hvip & crate::HVIP_VSTIP_BIT, 0);
+
+            // Case 3: UART0 IRQ 10 fills ring (rx_full = true, still full on Dekker re-check):
+            // masks UART0_IRQ before complete, sets UART_RX_IRQ_MASKED, and ensure_uart_rx_unmasked() clears it.
+            comp_n = 0;
+            mask_n = 0;
+            unmask_n = 0;
+            let mut full_claims = [UART0_IRQ, UART0_IRQ];
+            let mut fc_idx = 0usize;
+            let out_full = dispatch_irq_loop(
+                0,
+                || {
+                    let v = full_claims[fc_idx];
+                    full_claims[fc_idx] = 0;
+                    fc_idx = (fc_idx + 1).min(1);
+                    v
+                },
+                |irq| {
+                    masked[mask_n] = irq;
+                    mask_n += 1;
+                },
+                |irq| {
+                    unmasked[unmask_n] = irq;
+                    unmask_n += 1;
+                },
+                |irq| {
+                    completed[comp_n] = irq;
+                    comp_n += 1;
+                },
+                |_| UartPumpReport {
+                    rx_bytes: 64,
+                    switched: false,
+                    rx_full: true,
+                },
+                || true,
+            );
+            assert!(out_full.handled);
+            assert_eq!(&masked[..mask_n], &[UART0_IRQ]);
+            assert_eq!(unmask_n, 0);
+            // Broke out immediately after masking UART0_IRQ so no storm occurs!
+            assert_eq!(&completed[..comp_n], &[UART0_IRQ]);
+            assert!(UART_RX_IRQ_MASKED.load(Ordering::Acquire));
+
+            ensure_uart_rx_unmasked();
+            assert!(!UART_RX_IRQ_MASKED.load(Ordering::Acquire));
+
+            // Case 4: Dekker race recovery — pump reported rx_full=true, but consumer popped a byte
+            // right before Dekker check (`is_rx_full_fn() == false`): immediately unmasks UART0_IRQ!
+            comp_n = 0;
+            mask_n = 0;
+            unmask_n = 0;
+            let race_claims = [UART0_IRQ, 0];
+            let mut rc_idx = 0usize;
+            let _ = dispatch_irq_loop(
+                0,
+                || {
+                    let v = race_claims[rc_idx];
+                    rc_idx += 1;
+                    v
+                },
+                |irq| {
+                    masked[mask_n] = irq;
+                    mask_n += 1;
+                },
+                |irq| {
+                    unmasked[unmask_n] = irq;
+                    unmask_n += 1;
+                },
+                |irq| {
+                    completed[comp_n] = irq;
+                    comp_n += 1;
+                },
+                |_| UartPumpReport {
+                    rx_bytes: 16,
+                    switched: false,
+                    rx_full: true,
+                },
+                || false,
+            );
+            assert_eq!(&masked[..mask_n], &[UART0_IRQ]);
+            assert_eq!(&unmasked[..unmask_n], &[UART0_IRQ]);
+            assert!(!UART_RX_IRQ_MASKED.load(Ordering::Acquire));
         });
     }
 }

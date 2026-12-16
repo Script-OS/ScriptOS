@@ -1,8 +1,9 @@
-//! apps-shell 行编辑（Ctrl+A/E、方向键、Tab 补全）。纯逻辑，host 可测。
+//! apps-shell 行编辑（Ctrl+A/E、方向键、Bracketed Paste / 复合 CSI 过滤、CRLF 折叠、Tab 补全）。纯逻辑，host 可测。
 
 use sos_services::bin_protocol::BIN_APPS;
 
-pub const LINE_CAP: usize = 256;
+/// 交互式单行与脚本单行最大容量（512 字节，含留白，支撑长参数命令粘贴）。
+pub const LINE_CAP: usize = 512;
 
 /// 有限命令候选数由现有 BIN_APPS 与 builtin owner 派生。
 pub const COMMAND_COUNT: usize = BIN_APPS.len() + crate::cmd::BUILTINS.len();
@@ -57,12 +58,35 @@ pub enum Key {
 pub enum Esc {
     Idle,
     Esc,
+    Ss3,
     Csi,
-    CsiNum(u8),
+    /// 单一十进制参数累计（饱和上限 `9999`，用于识别 `\x1b[1~`..`\x1b[8~` 并完整吸收 `\x1b[200~`/`\x1b[201~`）。
+    CsiParam(u16),
+    /// 含分号、私有前缀（`?`/`>`）或中间字节的复合 CSI 序列：持续吞入 `0x20..=0x3F` 直至终结字节 `0x40..=0x7E`。
+    CsiIgnore,
 }
 
-/// 一字节解码。方向键/Delete 跨多次 getchar，状态跨 NoData 保持。
+/// 折叠串口粘贴流中的 `CRLF`（`\r\n`）：当前字节紧随 `\r` 之后且为 `\n` 时返回 `true`（调用方跳过该冗余 `\n`），
+/// 同时保持单独 `\r` 或单独 `\n` 均正常触发一次回车。
+#[inline]
+pub fn collapse_crlf(prev_was_cr: &mut bool, b: u8) -> bool {
+    let skip = *prev_was_cr && b == b'\n';
+    *prev_was_cr = b == b'\r';
+    skip
+}
+
+/// 一字节解码。方向键/Delete/Bracketed Paste（`\x1b[200~`..`\x1b[201~`）跨多次 getchar，状态跨 NoData 保持。
 pub fn decode(esc: &mut Esc, b: u8) -> Option<Key> {
+    if !matches!(*esc, Esc::Idle) {
+        if b == 0x03 {
+            *esc = Esc::Idle;
+            return Some(Key::Interrupt);
+        }
+        if b == 0x1b {
+            *esc = Esc::Esc;
+            return None;
+        }
+    }
     match (*esc, b) {
         (Esc::Idle, b'\r' | b'\n') => Some(Key::Enter),
         (Esc::Idle, 0x7f | 0x08) => Some(Key::Backspace),
@@ -83,13 +107,45 @@ pub fn decode(esc: &mut Esc, b: u8) -> Option<Key> {
             *esc = Esc::Esc;
             None
         }
-        (Esc::Idle, c) if c >= 0x20 && c < 0x7f => Some(Key::Char(c)),
+        (Esc::Idle, c) if (0x20..0x7f).contains(&c) => Some(Key::Char(c)),
         (Esc::Idle, _) => Some(Key::Ignore),
         (Esc::Esc, b'[') => {
             *esc = Esc::Csi;
             None
         }
+        (Esc::Esc, b'O') => {
+            *esc = Esc::Ss3;
+            None
+        }
         (Esc::Esc, _) => {
+            *esc = Esc::Idle;
+            Some(Key::Ignore)
+        }
+        (Esc::Ss3, b'A') => {
+            *esc = Esc::Idle;
+            Some(Key::Up)
+        }
+        (Esc::Ss3, b'B') => {
+            *esc = Esc::Idle;
+            Some(Key::Down)
+        }
+        (Esc::Ss3, b'C') => {
+            *esc = Esc::Idle;
+            Some(Key::Right)
+        }
+        (Esc::Ss3, b'D') => {
+            *esc = Esc::Idle;
+            Some(Key::Left)
+        }
+        (Esc::Ss3, b'H') => {
+            *esc = Esc::Idle;
+            Some(Key::Home)
+        }
+        (Esc::Ss3, b'F') => {
+            *esc = Esc::Idle;
+            Some(Key::End)
+        }
+        (Esc::Ss3, _) => {
             *esc = Esc::Idle;
             Some(Key::Ignore)
         }
@@ -118,26 +174,47 @@ pub fn decode(esc: &mut Esc, b: u8) -> Option<Key> {
             Some(Key::Down)
         }
         (Esc::Csi, d) if d.is_ascii_digit() => {
-            *esc = Esc::CsiNum(d);
+            *esc = Esc::CsiParam((d - b'0') as u16);
+            None
+        }
+        (Esc::Csi, c) if (0x20..=0x3f).contains(&c) => {
+            *esc = Esc::CsiIgnore;
             None
         }
         (Esc::Csi, _) => {
             *esc = Esc::Idle;
             Some(Key::Ignore)
         }
-        (Esc::CsiNum(b'1' | b'7'), b'~') => {
+        (Esc::CsiParam(n), d) if d.is_ascii_digit() => {
+            *esc = Esc::CsiParam(
+                n.saturating_mul(10)
+                    .saturating_add((d - b'0') as u16)
+                    .min(9999),
+            );
+            None
+        }
+        (Esc::CsiParam(_), c) if (0x20..=0x3f).contains(&c) => {
+            *esc = Esc::CsiIgnore;
+            None
+        }
+        (Esc::CsiParam(1 | 7), b'~') => {
             *esc = Esc::Idle;
             Some(Key::Home)
         }
-        (Esc::CsiNum(b'3'), b'~') => {
+        (Esc::CsiParam(3), b'~') => {
             *esc = Esc::Idle;
             Some(Key::Delete)
         }
-        (Esc::CsiNum(b'4' | b'8'), b'~') => {
+        (Esc::CsiParam(4 | 8), b'~') => {
             *esc = Esc::Idle;
             Some(Key::End)
         }
-        (Esc::CsiNum(_), _) => {
+        (Esc::CsiParam(_), _) => {
+            *esc = Esc::Idle;
+            Some(Key::Ignore)
+        }
+        (Esc::CsiIgnore, c) if (0x20..=0x3f).contains(&c) => None,
+        (Esc::CsiIgnore, _) => {
             *esc = Esc::Idle;
             Some(Key::Ignore)
         }
