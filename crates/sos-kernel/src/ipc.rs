@@ -139,11 +139,15 @@ unsafe fn enqueue_or_wake(
         }
     };
     proc::pool_usage_inc(sender_pid);
-    // 同步 IPC 注意力继承：高权重发送线程瞬态将自身生效权重捐赠给等待接收线程（或目标服务主线程），消除优先级反转。
-    if let Some(recv_tid) = waiting_tid {
-        proc::donate_attention_tid(sender_tid, recv_tid);
-    } else {
-        proc::donate_attention_to_proc(sender_tid, receiver_pid);
+    // 同步 IPC 注意力继承：仅当接收方为常驻系统服务（`1..=SERVICE_PID_MAX`）时瞬态捐赠调用方生效权重，
+    // 消除服务替前台进程干活（及服务间级联调用 VFS->PM/MM/Store->Blk）时的优先级反转；
+    // 系统服务向用户态进程（`> SERVICE_PID_MAX`，如后台 `&` 作业 `wt=50`）回包时绝不反向污染客户端权重。
+    if receiver_pid != IDLE_PID && receiver_pid <= shared::SERVICE_PID_MAX {
+        if let Some(recv_tid) = waiting_tid {
+            proc::donate_attention_tid(sender_tid, recv_tid);
+        } else {
+            proc::donate_attention_to_proc(sender_tid, receiver_pid);
+        }
     }
 
     if let (Some(recv_tid), Some(delivered)) = (waiting_tid, delivered) {

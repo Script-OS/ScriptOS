@@ -35,42 +35,88 @@ struct ReplyBuf(UnsafeCell<Message>);
 unsafe impl Sync for ReplyBuf {}
 static REPLY: ReplyBuf = ReplyBuf(UnsafeCell::new(Message::new()));
 
-const MAX_PENDING_EXITS: usize = 32;
+const MAX_PENDING_EVENTS: usize = 64;
 
-struct ExitQueue {
-    items: [(usize, u32); MAX_PENDING_EXITS],
+#[derive(Clone, Copy)]
+pub enum VfsEvent {
+    Request(Message),
+    ProcExitAcked { exited_pid: usize, pkg_id: u32 },
+}
+
+struct EventRing {
+    items: [Option<VfsEvent>; MAX_PENDING_EVENTS],
+    head: usize,
     len: usize,
 }
 
-struct PendingExits(UnsafeCell<ExitQueue>);
-unsafe impl Sync for PendingExits {}
-static PENDING_EXITS: PendingExits = PendingExits(UnsafeCell::new(ExitQueue {
-    items: [(0, 0); MAX_PENDING_EXITS],
-    len: 0,
-}));
-
-pub fn push_pending_proc_exit(pid: usize, pkg_id: u32) {
-    unsafe {
-        let q = &mut *PENDING_EXITS.0.get();
-        if q.len < MAX_PENDING_EXITS {
-            q.items[q.len] = (pid, pkg_id);
-            q.len += 1;
+impl EventRing {
+    const fn new() -> Self {
+        Self {
+            items: [None; MAX_PENDING_EVENTS],
+            head: 0,
+            len: 0,
         }
+    }
+
+    fn push(&mut self, ev: VfsEvent) -> bool {
+        if self.len >= MAX_PENDING_EVENTS {
+            return false;
+        }
+        let idx = (self.head + self.len) % MAX_PENDING_EVENTS;
+        self.items[idx] = Some(ev);
+        self.len += 1;
+        true
+    }
+
+    fn pop(&mut self) -> Option<VfsEvent> {
+        if self.len == 0 {
+            return None;
+        }
+        let ev = self.items[self.head].take();
+        self.head = (self.head + 1) % MAX_PENDING_EVENTS;
+        self.len -= 1;
+        ev
     }
 }
 
-pub fn pop_pending_proc_exit() -> Option<(usize, u32)> {
-    unsafe {
-        let q = &mut *PENDING_EXITS.0.get();
-        if q.len == 0 {
-            return None;
+struct PendingEvents(UnsafeCell<EventRing>);
+unsafe impl Sync for PendingEvents {}
+static PENDING_EVENTS: PendingEvents = PendingEvents(UnsafeCell::new(EventRing::new()));
+
+fn push_pending_event(ev: VfsEvent) -> bool {
+    unsafe { (&mut *PENDING_EVENTS.0.get()).push(ev) }
+}
+
+fn send_proc_exit_ack_inline() {
+    let mut ack = Message::new();
+    ack.payload[0] = CMD_PROC_EXIT;
+    ack.payload[4..8].copy_from_slice(&ERR_SUCCESS.to_le_bytes());
+    let _ = syscall::ipc_send(PM_PID, &ack);
+}
+
+/// Pop the next FIFO buffered VFS event (updating `RECV` so `own_pid()` / `current_sender()` match)
+/// or block in `syscall::ipc_recv` when no buffered event is waiting.
+pub fn next_vfs_event() -> VfsEvent {
+    loop {
+        if let Some(ev) = unsafe { (&mut *PENDING_EVENTS.0.get()).pop() } {
+            if let VfsEvent::Request(ref m) = ev {
+                let recv = recv_msg_mut();
+                *recv = *m;
+            }
+            return ev;
         }
-        let item = q.items[0];
-        for i in 1..q.len {
-            q.items[i - 1] = q.items[i];
+        let recv = recv_msg_mut();
+        let err = syscall::ipc_recv(recv);
+        if err != Error::Success {
+            continue;
         }
-        q.len -= 1;
-        Some(item)
+        let mut owned = Message::new();
+        owned.sender = unsafe { core::ptr::read_volatile(&recv.sender as *const u32) };
+        owned.recver = unsafe { core::ptr::read_volatile(&recv.recver as *const u32) };
+        for i in 0..32 {
+            owned.payload[i] = unsafe { core::ptr::read_volatile(recv.payload.as_ptr().add(i)) };
+        }
+        return VfsEvent::Request(owned);
     }
 }
 
@@ -202,14 +248,21 @@ pub fn wait_service_reply(service: usize, cmd: u8) -> Message {
             shutdown_flow();
         }
         if rep.sender as usize == PM_PID && rep.payload[0] == CMD_PROC_EXIT {
-            push_pending_proc_exit(payload_u32(&rep, 4) as usize, payload_u32(&rep, 8));
+            // 立即使用栈上独立消息向 service-pm 回复 ACK（杜绝 VFS 在 pm_cap_query 等待 PM 时与 PM 互等死锁），
+            // 并按严格 FIFO 顺序入队以在当前请求完成后安全回收该进程 FD 与临时挂载。
+            send_proc_exit_ack_inline();
+            let _ = push_pending_event(VfsEvent::ProcExitAcked {
+                exited_pid: payload_u32(&rep, 4) as usize,
+                pkg_id: payload_u32(&rep, 8),
+            });
             continue;
         }
-        putstr("[sos-services] service-vfs: unexpected message during service wait (payload[0]=");
-        putdec(rep.payload[0] as usize);
-        putstr(", sender=");
-        putdec(rep.sender as usize);
-        putstr(")\n");
+        if !push_pending_event(VfsEvent::Request(rep)) {
+            let mut busy = Message::new();
+            busy.payload[0] = rep.payload[0];
+            busy.payload[4..8].copy_from_slice(&ERR_NOSPC.to_le_bytes());
+            let _ = syscall::ipc_send(rep.sender as usize, &busy);
+        }
     }
 }
 

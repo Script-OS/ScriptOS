@@ -252,7 +252,14 @@ impl FutexCondvar {
         drop(guard);
         let (err, _) = raw_futex_wait(&self.seq, cur_seq, timeout_ticks);
         let timed_out = err == shared::Error::NoData && self.seq.load(Ordering::Acquire) == cur_seq;
-        (mutex.lock(), timed_out)
+        let force_contended = mutex.requeued.load(Ordering::Acquire) != 0;
+        let guard = if force_contended {
+            mutex.lock_slow(LOCKED_CONTENDED, true);
+            FutexMutexGuard { mutex }
+        } else {
+            mutex.lock()
+        };
+        (guard, timed_out)
     }
 
     #[inline]
@@ -448,5 +455,35 @@ mod tests {
         p.park();
         // Timeout returns false when no unpark arrives.
         assert!(!p.park_timeout_ticks(20_000)); // 2 ms
+    }
+
+    #[test]
+    fn condvar_wait_timeout_ticks_chains_requeued_waiters_cleanly() {
+        static TIMED_Q: FutexMutex<(u32, bool)> = FutexMutex::new((0, false));
+        static TIMED_CV: FutexCondvar = FutexCondvar::new();
+
+        let waiters: std::vec::Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let mut g = TIMED_Q.lock();
+                    while !g.1 {
+                        let (ng, _) = TIMED_CV.wait_timeout_ticks(g, 500_000); // 50 ms
+                        g = ng;
+                    }
+                    g.0
+                })
+            })
+            .collect();
+
+        {
+            let mut g = TIMED_Q.lock();
+            g.0 = 4242;
+            g.1 = true;
+        }
+        TIMED_CV.notify_all_on(&TIMED_Q);
+
+        for w in waiters {
+            assert_eq!(w.join().unwrap(), 4242);
+        }
     }
 }

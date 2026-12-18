@@ -24,7 +24,7 @@
 
 - **核心决策（已落地）**：
   1. **启动编排与生命周期职责解耦**：`service-pm` 专注进程创建、死亡事实收集、服务监督与权限快照；包装配求解、多版本激活与 `/bin` 动态命令视图（`CMD_PKG_ACTION = 0xB3` -> `CMD_ACTION_SET = 13` / `CMD_ACTION_QUERY = 14`）发布统一收归 `service-assembler` 与 `service-ipc-reg`。
-  2. **四类命名空间强类型彻底分离（`sos_services::action_view`）**：消费者局部内容依赖别名（`DepAlias` -> `/deps/<alias>`）、服务接口标识（`InterfaceId`）、服务操作码（`OperationId`）与终端动作名（`ActionName` -> `/bin/<action>`，`1..=16` 字节 ASCII `[a-z0-9_-]`，严禁遮蔽 55 个封存 `BIN_APPS`，包失活时自动剔除）各自拥有独立新类型空间，同一 Workspace 内多 Realm 并存是一等基础能力。
+  2. **四类命名空间强类型彻底分离（`sos_services::action_view`）**：消费者局部内容依赖别名（`DepAlias` -> `/deps/<alias>`）、服务接口标识（`InterfaceId`）、服务操作码（`OperationId`）与终端动作名（`ActionName` -> `/bin/<action>`，`1..=16` 字节 ASCII `[a-z0-9_-]`，严禁遮蔽 56 个封存 `BIN_APPS`，包失活时自动剔除）各自拥有独立新类型空间，同一 Workspace 内多 Realm 并存是一等基础能力。
   3. **指令即类型化 RPC（零包装 ELF 派生）**：`pkg action` 发布的 Action 既可指向活跃包入口（`ActionTarget::Package`），也可直接指向已注册系统服务的类型化 `OpcodeSpec`（`ActionTarget::TypedRpc`，含无参 `ARG_INLINE_VOID`）——Shell 解析到 `TypedRpc` 时直接在进程内发起受 `QueryScope::ServiceTag` + `spec.cap_mask` 门控的类型化调用（原生支持标准输出重定向与管道组合，**0 包装 ELF 进程派生**），同时在 `/bin/<action>` 投影 `#!action rpc <iface>.<op>` 只读描述符并由 `which` / `df` 实时呈现。
 
 ## ADR-T4：拒绝“万物皆文件”，转向代际端点句柄、三态 IPC 与受控零拷贝（源自 D80 / D82 / D83 / D87）

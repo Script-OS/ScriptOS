@@ -55,9 +55,9 @@ use fs::vfs::{
 };
 use images::{AppFs, DepsFs, ImageFs};
 use ipc::{
-    block_read, block_write, handle_mounts, mm_map_client, own_pid, payload_i64, payload_u32,
-    payload_u64, pm_cap_query, pop_pending_proc_exit, recv_msg_mut, register_as_provider, reply,
-    reply_mtime, reply_to, shutdown_flow, vfs_err_code,
+    block_read, block_write, handle_mounts, mm_map_client, next_vfs_event, own_pid, payload_i64,
+    payload_u32, payload_u64, pm_cap_query, recv_msg_mut, register_as_provider, reply,
+    reply_mtime, reply_to, shutdown_flow, vfs_err_code, VfsEvent,
 };
 use lore_fs::{ensure_overlay, LoreFs};
 use lorectl::{dispatch_lorectl, is_lorectl_cmd};
@@ -168,23 +168,12 @@ pub extern "C" fn rust_main() -> ! {
     sos_services::schema::publish_schema(NAME_VFS, VFS_PID, sos_services::schema::VFS_OPS);
 
     loop {
-        while let Some((exited_pid, pkg_id)) = pop_pending_proc_exit() {
-            handle_proc_exit(PM_PID, exited_pid, pkg_id, true);
-        }
-        let msg = {
-            let recv = recv_msg_mut();
-            let err = syscall::ipc_recv(recv);
-            if err != Error::Success {
+        let msg = match next_vfs_event() {
+            VfsEvent::ProcExitAcked { exited_pid, pkg_id } => {
+                handle_proc_exit(PM_PID, exited_pid, pkg_id, false);
                 continue;
             }
-            let mut owned = Message::new();
-            owned.sender = unsafe { core::ptr::read_volatile(&recv.sender as *const u32) };
-            owned.recver = unsafe { core::ptr::read_volatile(&recv.recver as *const u32) };
-            for i in 0..32 {
-                owned.payload[i] =
-                    unsafe { core::ptr::read_volatile(recv.payload.as_ptr().add(i)) };
-            }
-            owned
+            VfsEvent::Request(m) => m,
         };
         let cmd = msg.payload[0];
         match cmd {

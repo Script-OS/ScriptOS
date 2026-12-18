@@ -39,8 +39,9 @@ use sos_services::asm_protocol::{
     QBOX_VERDICT_PASS, QBOX_VERDICT_TIMEOUT,
 };
 use sos_services::bin_protocol::{
-    sealed_bin_app, BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_CAPS, TAG_DMESG, TAG_FREE,
-    TAG_KILL, TAG_LSDEV, TAG_PS, TAG_RUN, TAG_SHELL, TAG_SHUTDOWN, TAG_TOP, TAG_UPTIME, TAG_WS,
+    sealed_bin_app, BIN_APPS, CMD_EXEC, EXEC_GO_MAGIC, IMAGE_CAP, TAG_CAPS, TAG_DMESG,
+    TAG_FASTFETCH, TAG_FREE, TAG_KILL, TAG_LSDEV, TAG_PS, TAG_RUN, TAG_SHELL, TAG_SHUTDOWN,
+    TAG_TOP, TAG_UPTIME, TAG_WS,
 };
 use sos_services::blk_protocol::{
     BLK_MMIO_VA, BLK_PID, BLK_W_VA, BLK_W_VA_PM, CMD_SHUTDOWN as CMD_BLK_SHUTDOWN,
@@ -2911,11 +2912,16 @@ fn is_lsdev_command(pid: usize) -> bool {
     is_cmd_tag(pid, TAG_LSDEV)
 }
 
+fn is_fastfetch_command(pid: usize) -> bool {
+    is_cmd_tag(pid, TAG_FASTFETCH)
+}
+
 fn handle_dev_list(sender: usize, msg: &Message) {
     let op = msg.payload[1];
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
-    if !is_shell_session(sender) && !is_lsdev_command(sender) {
+    let fastfetch_summary = is_fastfetch_command(sender) && op == DEV_LIST_OP_SUMMARY;
+    if !is_shell_session(sender) && !is_lsdev_command(sender) && !fastfetch_summary {
         obs_cap_check(sender, true);
         match op {
             DEV_LIST_OP_ENTRY => {
@@ -2985,7 +2991,8 @@ fn handle_ws_op(sender: usize, msg: &Message) {
     let top_freeze_thaw =
         is_top_command(sender) && matches!(op, shared::WS_OP_FREEZE | shared::WS_OP_THAW);
     let dmesg_dump = is_dmesg_command(sender) && op == shared::WS_OP_KLOG_DUMP;
-    let free_quota = is_free_command(sender) && op == shared::WS_OP_QUOTA;
+    let free_quota =
+        (is_free_command(sender) || is_fastfetch_command(sender)) && op == shared::WS_OP_QUOTA;
     let is_mutating_ws_op = matches!(
         op,
         shared::WS_OP_CREATE
@@ -4584,7 +4591,11 @@ fn handle_proc_maps(sender: usize, msg: &Message) {
 fn handle_thread_list(sender: usize, msg: &Message) {
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
-    if !is_shell_session(sender) && !is_ps_or_top_command(sender) && !is_caps_command(sender) {
+    if !is_shell_session(sender)
+        && !is_ps_or_top_command(sender)
+        && !is_caps_command(sender)
+        && !is_fastfetch_command(sender)
+    {
         obs_cap_check(sender, true);
         encode_thread_list_reply(&mut reply.payload, Error::CapDenied, &[], 0);
         let _ = syscall::ipc_send(sender, reply);

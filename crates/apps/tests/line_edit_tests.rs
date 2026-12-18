@@ -386,6 +386,11 @@ fn ux2_subcommand_pkg_and_path_tab_completion() {
     assert_eq!(out[0], b"flush");
     assert_eq!(filter_subcommands(b"netstat", b"-a", &mut out), 1);
     assert_eq!(out[0], b"-a");
+    let mut ff_hit: [&[u8]; 4] = [&[]; 4];
+    let n_ff = filter_commands(b"fast", &mut ff_hit);
+    assert_eq!(&ff_hit[..n_ff], &[b"fastfetch".as_slice()]);
+    assert_eq!(filter_subcommands(b"fastfetch", b"--l", &mut out), 1);
+    assert_eq!(out[0], b"--logo");
 }
 
 #[test]

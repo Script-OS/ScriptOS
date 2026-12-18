@@ -415,6 +415,18 @@ pub fn subcommands_for(cmd: &[u8]) -> &'static [&'static [u8]] {
         b"curl" => &[b"-s", b"-i", b"-I", b"-f", b"-m", b"-o", b"--help"],
         b"shell" => &[b"-c", b"-i", b"--help"],
         b"shutdown" => &[b"now", b"--help"],
+        b"fastfetch" => &[
+            b"-a",
+            b"--all",
+            b"-l",
+            b"--logo",
+            b"-c",
+            b"--color",
+            b"-p",
+            b"--pipe",
+            b"--no-color",
+            b"--help",
+        ],
         _ => &[],
     }
 }

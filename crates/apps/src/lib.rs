@@ -47,9 +47,14 @@ pub mod text_filters;
 pub mod top_ops;
 #[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
 pub mod mt_apps;
+#[cfg(all(feature = "sos-app", target_arch = "riscv64", target_os = "none"))]
+pub mod fastfetch_ops;
 
 /// `/bin/edit` 纯文档模型与按键解码（host 可测）+ riscv64 全屏编辑器。
 pub mod edit_ops;
+
+/// `/bin/fastfetch` 纯逻辑解析、双色球形 Logo 与排版渲染层（host 可测）。
+pub mod fastfetch_logic;
 
 /// apps-shell 行编辑（Ctrl+A/E / 方向键 / Tab）；纯逻辑，host 可测。
 pub mod line_edit;
@@ -1223,6 +1228,7 @@ Workspaces & Monitor:
   stress [opts]       Run SMP CPU, elastic-stack, Futex & VFS workloads
   kill <pid|%job>     Terminate a user process or background job
   poweroff / shutdown Drain all workspaces, flush disks & power off ScriptOS
+  fastfetch [-a|-l]   Display ScriptOS ASCII logo & live hardware/OS summary
   lsdev [-v]          Inspect FDT hardware topology, user drivers & PLIC IRQs
   dmesg [-c]          Print or clear boot, kernel & service log
   df / free / uptime  Show space table, MM memory pools, or system uptime

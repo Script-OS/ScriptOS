@@ -17,7 +17,7 @@
    - 内核防 ABA 轻量能力句柄 IPC、服务监督树重生代数失效与 `service-ipc-reg` 带通道治理的类型化指令契约注册表
    - Cordis 风格的声明式只读包装配（多版本 Realm、官方源优先、硬件反枚举与快照导出）
 4. **[双轨执行模型、4KiB W^X 分页与指标网络渠道](architecture/execution-and-networking.md)**
-   - RISC-V Native PIE ELF（全部 9/9 系统服务 + 全部 55/55 `/bin` 命令 = 64 个 4 KiB W^X PIE，含多线程 `grep`/`blake3sum`/`sort`/`du`/`lz4`/`stress`、可重入 `shell`、`shutdown`、`lsdev`、`env`、`ifconfig`/`ping`/`dns`/`curl`/`netstat`、`kill` 与 `top`）、流式环形管道与后台作业控制，以及 WASM（原生 `env` + 可选 WASI Preview 1）透明双轨执行
+   - RISC-V Native PIE ELF（全部 9/9 系统服务 + 全部 56/56 `/bin` 命令 = 65 个 4 KiB W^X PIE，含 `fastfetch`、多线程 `grep`/`blake3sum`/`sort`/`du`/`lz4`/`stress`、可重入 `shell`、`shutdown`、`lsdev`、`env`、`ifconfig`/`ping`/`dns`/`curl`/`netstat`、`kill` 与 `top`）、流式环形管道与后台作业控制，以及 WASM（原生 `env` + 可选 WASI Preview 1）透明双轨执行
    - 微内核 4KiB W^X 分页、按需弹性用户栈（K2）、进程注意力调度与 IPC 权重继承、零分配进程遥测（S3）、`ADR-T1` 轻量三层分支版本化环境变量（`/pkg/@env` + Session Overlay + 只读启动页）以及用户态 `service-mm` 统一 4 KiB 页帧 / 2 MiB 块分配器解耦
    - 常驻受监督 `service-net` 统一指标网络渠道（`Channel`）与纯用户态零堆微协议栈（Ethernet II / ARP / IPv4 / ICMP / UDP-DNS / 单流 TCP + HTTP/1.x）、跨 QEMU UDP L2 增量同步、ANSI/VT100 帧缓冲与跨 Workspace 受控通道
 5. **[驱动接口契约与通道治理](architecture/driver-interface.md)**

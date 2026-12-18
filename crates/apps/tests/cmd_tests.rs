@@ -231,12 +231,12 @@ fn launch_target_maps_known_apps_and_rejects_unknown() {
 fn bin_table_tags_are_unique() {
     use sos_services::bin_protocol::{
         tag_from_name, BIN_APPS, IMAGE_CAP, TAG_CURL, TAG_CUT, TAG_DD, TAG_DF, TAG_DMESG,
-        TAG_DNS, TAG_DU, TAG_EDIT, TAG_ENV, TAG_FREE, TAG_IFCONFIG, TAG_KILL, TAG_LORE,
-        TAG_LSDEV, TAG_LZ4, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_PING, TAG_SHELL, TAG_SHUTDOWN,
-        TAG_SORT, TAG_STRESS, TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ, TAG_UPTIME, TAG_WC,
-        TAG_WHICH,
+        TAG_DNS, TAG_DU, TAG_EDIT, TAG_ENV, TAG_FASTFETCH, TAG_FREE, TAG_IFCONFIG, TAG_KILL,
+        TAG_LORE, TAG_LSDEV, TAG_LZ4, TAG_MORE, TAG_MV, TAG_NETSTAT, TAG_PING, TAG_SHELL,
+        TAG_SHUTDOWN, TAG_SORT, TAG_STRESS, TAG_TOP, TAG_TR, TAG_UNAME, TAG_UNIQ, TAG_UPTIME,
+        TAG_WC, TAG_WHICH,
     };
-    assert_eq!(BIN_APPS.len(), 55);
+    assert_eq!(BIN_APPS.len(), 56);
     assert_eq!(BIN_APPS[50].name, "shutdown");
     assert_eq!(BIN_APPS[50].tag, TAG_SHUTDOWN);
     assert_eq!(BIN_APPS[51].name, "lsdev");
@@ -247,6 +247,8 @@ fn bin_table_tags_are_unique() {
     assert_eq!(BIN_APPS[53].tag, TAG_LZ4);
     assert_eq!(BIN_APPS[54].name, "stress");
     assert_eq!(BIN_APPS[54].tag, TAG_STRESS);
+    assert_eq!(BIN_APPS[55].name, "fastfetch");
+    assert_eq!(BIN_APPS[55].tag, TAG_FASTFETCH);
     assert_eq!(BIN_APPS[13].name, "shell");
     assert_eq!(BIN_APPS[13].tag, TAG_SHELL);
     assert_eq!(BIN_APPS[14].name, "wc");
@@ -3036,4 +3038,170 @@ fn shell_paste_comments_long_argv_and_tui_csi_absorption() {
         }
     }
     assert_eq!(top_keys, vec![TopKey::SelectPrev, TopKey::Quit]);
+}
+
+#[test]
+fn fastfetch_cli_parser_formatting_dual_color_logo_and_80col_bounds() {
+    use apps::fastfetch_logic::{
+        format_bytes_iec_2dec, format_fastfetch_uptime, parse_fastfetch_args, pct_ansi_color,
+        render_fastfetch, usage_percent, AccentColor, BufWriter, ColorMode, FastfetchArgErr,
+        FastfetchCmd, FastfetchOpts, FastfetchSnapshot, LogoStyle, FASTFETCH_HELP, LOGO_HIVE,
+        LOGO_ORB, LOGO_WIDTH,
+    };
+
+    // 1. Help text <= 78 cols & logo rows strictly 28 cols.
+    for (idx, line) in FASTFETCH_HELP.lines().enumerate() {
+        assert!(
+            line.len() <= 78,
+            "FASTFETCH_HELP line {} exceeds 78 cols ({}): {:?}",
+            idx + 1,
+            line.len(),
+            line
+        );
+    }
+    for line in &LOGO_ORB {
+        assert_eq!(line.text.len(), LOGO_WIDTH);
+        assert!(usize::from(line.white_cols) <= LOGO_WIDTH);
+    }
+    for line in &LOGO_HIVE {
+        assert_eq!(line.text.len(), LOGO_WIDTH);
+        assert!(usize::from(line.white_cols) <= LOGO_WIDTH);
+    }
+
+    // 2. CLI argument parsing.
+    assert_eq!(parse_fastfetch_args(&["--help"]), Ok(FastfetchCmd::Help));
+    assert_eq!(parse_fastfetch_args(&["-h"]), Ok(FastfetchCmd::Help));
+    assert_eq!(parse_fastfetch_args(&[]), Ok(FastfetchCmd::Run(FastfetchOpts::default())));
+    assert_eq!(
+        parse_fastfetch_args(&["-a", "-l", "hive"]),
+        Ok(FastfetchCmd::Run(FastfetchOpts {
+            show_all: true,
+            logo: LogoStyle::Hive,
+            accent: AccentColor::Cyan,
+            color_mode: ColorMode::Auto,
+        }))
+    );
+    assert_eq!(
+        parse_fastfetch_args(&["--logo=none", "--color=green", "--pipe"]),
+        Ok(FastfetchCmd::Run(FastfetchOpts {
+            show_all: false,
+            logo: LogoStyle::None,
+            accent: AccentColor::Green,
+            color_mode: ColorMode::Never,
+        }))
+    );
+    assert_eq!(parse_fastfetch_args(&["-l"]), Err(FastfetchArgErr::MissingValue));
+    assert_eq!(parse_fastfetch_args(&["-l", "bogus"]), Err(FastfetchArgErr::InvalidLogo));
+    assert_eq!(parse_fastfetch_args(&["-c", "orange"]), Err(FastfetchArgErr::InvalidColor));
+    assert_eq!(parse_fastfetch_args(&["--nope"]), Err(FastfetchArgErr::UnknownOption));
+
+    // 3. 2-decimal IEC size & uptime formatting.
+    let mut tmp = [0u8; 64];
+    let fmt_sz = |b: u64, buf: &mut [u8; 64]| -> String {
+        let mut w = BufWriter::new(buf);
+        format_bytes_iec_2dec(b, &mut w);
+        core::str::from_utf8(w.as_bytes()).unwrap().to_string()
+    };
+    assert_eq!(fmt_sz(512 * 297, &mut tmp), "148.50 KiB");
+    assert_eq!(fmt_sz(18 * 1024 * 1024 + 512 * 1024, &mut tmp), "18.50 MiB");
+    assert_eq!(fmt_sz(16 * 1024 * 1024 * 1024, &mut tmp), "16.00 GiB");
+    assert_eq!(usage_percent(4, 100), 4);
+    assert_eq!(usage_percent(39, 100), 39);
+    assert_eq!(pct_ansi_color(4), b"\x1b[32m");
+    assert_eq!(pct_ansi_color(65), b"\x1b[33m");
+    assert_eq!(pct_ansi_color(85), b"\x1b[31m");
+
+    let fmt_up = |secs: u64, buf: &mut [u8; 64]| -> String {
+        let mut w = BufWriter::new(buf);
+        format_fastfetch_uptime(secs * 10_000_000, 10_000_000, &mut w);
+        core::str::from_utf8(w.as_bytes()).unwrap().to_string()
+    };
+    assert_eq!(fmt_up(14, &mut tmp), "14 secs");
+    assert_eq!(fmt_up(120, &mut tmp), "2 mins");
+    assert_eq!(fmt_up(135, &mut tmp), "2 mins, 15 secs");
+    assert_eq!(fmt_up(3660, &mut tmp), "1 hour, 1 min");
+
+    // 4. Side-by-side color & plain rendering stays strictly <= 80 visible columns.
+    let mut snap = FastfetchSnapshot::empty();
+    snap.user[..4].copy_from_slice(b"root");
+    snap.user_len = 4;
+    snap.ws_name[..3].copy_from_slice(b"ws0");
+    snap.ws_name_len = 3;
+    snap.ws_count = 2;
+    snap.uptime_ticks = 125 * 10_000_000;
+    snap.mem_used_bytes = 18 * 1024 * 1024 + 512 * 1024;
+    snap.mem_total_bytes = 32 * 1024 * 1024;
+    snap.disk_used_bytes = 297 * 512;
+    snap.disk_total_bytes = 16 * 1024 * 1024;
+    snap.proc_count = 11;
+    snap.thread_count = 17;
+    snap.active_pkgs = 4;
+    snap.branch[..4].copy_from_slice(b"keep");
+    snap.branch_len = 4;
+    snap.net_present = true;
+    snap.net_up = true;
+    snap.net_virtio = true;
+
+    let mut out = [0u8; 4096];
+    let opts_color = FastfetchOpts {
+        show_all: true,
+        logo: LogoStyle::Orb,
+        accent: AccentColor::Red,
+        color_mode: ColorMode::Always,
+    };
+    let n_col = render_fastfetch(&snap, &opts_color, true, &mut out);
+    let col_str = core::str::from_utf8(&out[..n_col]).unwrap();
+    // Contains dual-color white + red ANSI, green percentage, 2x8 background palette blocks.
+    assert!(col_str.contains("\x1b[1;37m"));
+    assert!(col_str.contains("\x1b[1;31m"));
+    assert!(col_str.contains("\x1b[40m   \x1b[41m   "));
+    assert!(col_str.contains("\x1b[100m   \x1b[101m   "));
+
+    // Strip ANSI escapes and verify every rendered line is <= 80 visible columns.
+    let strip_ansi = |s: &str| -> String {
+        let bytes = s.as_bytes();
+        let mut plain = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+                i += 2;
+                while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                    i += 1;
+                }
+                i += 1;
+            } else {
+                plain.push(bytes[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(plain).unwrap()
+    };
+    let plain_from_col = strip_ansi(col_str);
+    for (idx, line) in plain_from_col.lines().enumerate() {
+        assert!(
+            line.len() <= 80,
+            "rendered fastfetch line {} exceeds 80 cols ({}): {:?}",
+            idx + 1,
+            line.len(),
+            line
+        );
+    }
+    assert!(plain_from_col.contains("root@ws0"));
+    assert!(plain_from_col.contains("OS: ScriptOS 0.2 riscv64"));
+    assert!(plain_from_col.contains("Memory: 18.50 MiB / 32.00 MiB (58%)"));
+    assert!(plain_from_col.contains("Disk (/): 148.50 KiB / 16.00 MiB (1%) - lore"));
+    assert!(plain_from_col.contains("Processes: 11 (17 threads)"));
+    assert!(plain_from_col.contains("Local IP: 10.0.2.15/24 (virtio)"));
+
+    // `-l none --pipe` produces zero ANSI escapes and no logo prefix.
+    let opts_none = FastfetchOpts {
+        show_all: false,
+        logo: LogoStyle::None,
+        accent: AccentColor::Red,
+        color_mode: ColorMode::Never,
+    };
+    let n_plain = render_fastfetch(&snap, &opts_none, false, &mut out);
+    let plain_str = core::str::from_utf8(&out[..n_plain]).unwrap();
+    assert!(!plain_str.contains('\x1b'));
+    assert!(plain_str.starts_with("root@ws0\n--------\nOS: ScriptOS 0.2 riscv64\n"));
 }

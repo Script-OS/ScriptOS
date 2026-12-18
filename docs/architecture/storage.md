@@ -50,7 +50,7 @@ flowchart BT
 
 | 空间路径 | 底层载体 | 访问控制与持久性语义 |
 |---|---|---|
-| **`/bin`（命令与动作视图）** | 共享只读命令镜像 + `ActionView` 动态投影 | 各 Workspace 从同一份镜像读取 55 个封存 4 KiB W^X PIE 系统命令，并叠加 `pkg action` 发布的动态动作（指向活跃包或零包装进程的类型化 RPC 描述符 `#!action rpc <iface>.<op>`）。 |
+| **`/bin`（命令与动作视图）** | 共享只读命令镜像 + `ActionView` 动态投影 | 各 Workspace 从同一份镜像读取 56 个封存 4 KiB W^X PIE 系统命令，并叠加 `pkg action` 发布的动态动作（指向活跃包或零包装进程的类型化 RPC 描述符 `#!action rpc <iface>.<op>`）。 |
 | **`/app`（当前包只读根）** | `appfs`（按调用进程包实例上下文） | 对正在运行的包进程暴露自身只读 `/app/manifest` 与 `/app/payload`（内禀只读）；非包主体（如 Shell）下为空只读目录，写操作恒返 `EROFS`。 |
 | **`/deps`（直接依赖投影）** | `depsfs`（经 `CMD_QUERY_PKG_DEPS` 解析） | 仅向运行包暴露其清单显式声明的**直接依赖** `/deps/<alias>/{manifest[,payload]}`，严格隐藏传递依赖与同工作区无关活跃包（访问返回 `ENOENT`）。 |
 | **`/data`（常规持久工作空间）** | `/`（LoreFS + `WorkspaceOverlay`） | 受 `CAP_FS_READ` / `CAP_FS_WRITE`（及 `PathPrefix` 作用域）管控，支持增量草稿、`lore init / fork / handoff / sync / archive / commit / discard / merge` 与快照回滚。 |

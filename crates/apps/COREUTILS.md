@@ -1,6 +1,6 @@
 # ScriptOS Coreutils 与 `/bin/shell` 规范（`crates/apps`）
 
-本 crate 收录 ScriptOS 默认的可重入 `/bin/shell` 与全部 `/bin` 原生命令行工具（当前共 55 个二进制；连同 `crates/sos-services` 的 9 个系统服务，全系统共 **64 个** 4 KiB W^X PIE ELF）。参考 `uutils/coreutils` 的“薄入口 + 共享核心库 + 宿主单测”工程组织，但遵循 ScriptOS 原生进程、1:1 抢占式线程（`ADR-T10`）与 IPC 契约。
+本 crate 收录 ScriptOS 默认的可重入 `/bin/shell` 与全部 `/bin` 原生命令行工具（当前共 56 个二进制；连同 `crates/sos-services` 的 9 个系统服务，全系统共 **65 个** 4 KiB W^X PIE ELF）。参考 `uutils/coreutils` 的“薄入口 + 共享核心库 + 宿主单测”工程组织，但遵循 ScriptOS 原生进程、1:1 抢占式线程（`ADR-T10`）与 IPC 契约。
 
 ## 1. 目录结构与依赖边界
 
@@ -23,23 +23,25 @@ crates/apps/
 │   ├── file_ops.rs       # 4KiB PIE 文件与工具实现（clear / touch / mkdir / write / cp / mv / dd / test / cmp / 多线程 blake3sum / ls / rm / find）
 │   ├── sys_ops.rs        # 4KiB PIE 系统与服务命令实现（snapshot / rollback / lore / ps / caps / ws / blktest / run / dmesg / df / which / free / uptime / uname / kill / shutdown / lsdev）
 │   ├── top_ops.rs        # 4KiB PIE Linux 风格实时系统与 Workspace 监控器实现（top）
-│   └── bin/<name>.rs     # 各独立命令入口（全部 55/55 个 4KiB W^X PIE，含分离数据面的可重入 shell.rs）
+│   ├── fastfetch_logic.rs # 零堆可宿主单测的双色球形 Logo、两位小数 IEC 容量与 <=80 列排版引擎
+│   ├── fastfetch_ops.rs  # 4KiB PIE 极简系统与硬件遥测概览卡片实现（fastfetch）
+│   └── bin/<name>.rs     # 各独立命令入口（全部 56/56 个 4KiB W^X PIE，含分离数据面的可重入 shell.rs）
 └── tests/                # 宿主端单元与集成测试（cmd_tests.rs / line_edit_tests.rs）
 ```
 
-依赖单向流动：`bin/<name>.rs -> apps::{cmd, mt_logic, client} -> sos_services -> shared`。应用进程只通过 IPC 协议、1:1 线程/Futex 原语与共享数据页访问系统服务，不直接依赖底层存储或驱动 crate。
+依赖单向流动：`bin/<name>.rs -> apps::{cmd, mt_logic, fastfetch_logic, client} -> sos_services -> shared`。应用进程只通过 IPC 协议、1:1 线程/Futex 原语与共享数据页访问系统服务，不直接依赖底层存储或驱动 crate。
 
 ## 2. 命令运行契约
 
-全部 **55/55 个**系统工具（含可重入 `/bin/shell` 与全部 54 个命令行工具：`echo`、`pwd`、`sleep`、`wc`、`cat`、`head`、`tail`、`grep`、`sort`、`uniq`、`cut`、`tr`、`clear`、`touch`、`mkdir`、`blake3sum`、`cp`、`dd`、`mv`、`write`、`test`、`cmp`、`rm`、`ls`、`find`、`netstat`、`snapshot`、`rollback`、`lore`、`ps`、`caps`、`ws`、`blktest`、`run`、`top`、`dmesg`、`df`、`which`、`free`、`uptime`、`uname`、`more`、`edit`、`kill`、`env`、`ifconfig`、`ping`、`dns`、`curl`、`shutdown`、`lsdev`、`du`、`lz4`、`stress`）均从 `sos_app::entry!` 进入，以 4KiB W^X PIE 安装并配备 K2 弹性用户栈（初始 2×4KiB = 8KiB，按需扩容至 64KiB，栈底 `0x402E_F000` 为永久硬件 Guard Page；多线程工具子线程在 `0x4140_0000..0x4150_0000` 按需领用 64 KiB 弹性栈槽；0 个平铺 `/bin` 命令）：
+全部 **56/56 个**系统工具（含可重入 `/bin/shell` 与全部 55 个命令行工具：`echo`、`pwd`、`sleep`、`wc`、`cat`、`head`、`tail`、`grep`、`sort`、`uniq`、`cut`、`tr`、`clear`、`touch`、`mkdir`、`blake3sum`、`cp`、`dd`、`mv`、`write`、`test`、`cmp`、`rm`、`ls`、`find`、`netstat`、`snapshot`、`rollback`、`lore`、`ps`、`caps`、`ws`、`blktest`、`run`、`top`、`dmesg`、`df`、`which`、`free`、`uptime`、`uname`、`more`、`edit`、`kill`、`env`、`ifconfig`、`ping`、`dns`、`curl`、`shutdown`、`lsdev`、`du`、`lz4`、`stress`、`fastfetch`）均从 `sos_app::entry!` 进入，以 4KiB W^X PIE 安装并配备 K2 弹性用户栈（初始 2×4KiB = 8KiB，按需扩容至 64KiB，栈底 `0x402E_F000` 为永久硬件 Guard Page；多线程工具子线程在 `0x4140_0000..0x4150_0000` 按需领用 64 KiB 弹性栈槽；0 个平铺 `/bin` 命令）：
 
-1. **普通 `/bin` 工具（54 项）**：PM 映射程序段、初始 8KiB 弹性栈与只读启动页后开始执行。应用从 SDK 读取实参、环境变量、捕获状态（`is_stdout_captured()`）、内核流式管道（`stdin_pipe` / `stdout_pipe`）与标准输入（含 `stdin_is_present()` 标记的 `<stdin>` 回落），文件/快照/Overlay 命令通过线程安全零 HPA `app_vfs::Client`（内置快路径 `FutexLock` 串行化同进程多线程数据面 RPC）访问 VFS，需要 2MiB 共享块数据面的命令（`blktest`、`run`、`lore sync serve-net / pull-net`、`ifconfig`/`ping`/`dns`/`curl`/`netstat`）经 `client::alloc_block` / `client::free_block` 按需借用并归还临时块，正文/条目写入标准输出，并在入口返回时交付退出状态。
-2. **可重入多会话 `/bin/shell`（`ADR-T6`，分离式 4KiB W^X + 2MiB 会话数据面）与统一 256 KiB 可执行镜像契约**：全系统 55 个封存 `/bin` PIE 与未封存 VFS ELF 统一共享 `IMAGE_CAP = 256 KiB` 装载上限（`service-pm` 对未封存 VFS 可执行文件按偏移流式分块读取，与单次 VFS 数据面传输窗口 `FS_CONTENT_MAX = 48,640 B` 彻底正交解耦）。每工作区最多支持 **4 个并发 `ShellSession`**（顶层槽 `0` 默认驻留 `PID 9`，嵌套子 Shell 动态分配槽 `1..3` 与独立 2MiB `SHELL_W_VA` 数据面块，继承父会话 `cwd` 与启动环境快照并隔离 `Session Overlay`）；启动后经 `CMD_SHELL_INIT` 协商会话数据面块 HPA，支持交互式嵌套、`shell -c <cmd>`、`shell <script.sos> [args]` 与管道捕获；子会话 `exit` 仅归还自身 2MiB 块并将退出码回传父会话，顶层会话 `exit` 由 `service-pm` 原地自愈重拉新登录会话，整机有序下线统一通过 `/bin/shutdown`（或内建 `shutdown` / `poweroff`）触发。
+1. **普通 `/bin` 工具（55 项）**：PM 映射程序段、初始 8KiB 弹性栈与只读启动页后开始执行。应用从 SDK 读取实参、环境变量、捕获状态（`is_stdout_captured()`）、内核流式管道（`stdin_pipe` / `stdout_pipe`）与标准输入（含 `stdin_is_present()` 标记的 `<stdin>` 回落），文件/快照/Overlay 命令通过线程安全零 HPA `app_vfs::Client`（内置快路径 `FutexLock` 串行化同进程多线程数据面 RPC）访问 VFS，需要 2MiB 共享块数据面的命令（`blktest`、`run`、`lore sync serve-net / pull-net`、`ifconfig`/`ping`/`dns`/`curl`/`netstat`、`fastfetch -a`）经 `client::alloc_block` / `client::free_block` 按需借用并归还临时块，正文/条目写入标准输出，并在入口返回时交付退出状态。
+2. **可重入多会话 `/bin/shell`（`ADR-T6`，分离式 4KiB W^X + 2MiB 会话数据面）与统一 256 KiB 可执行镜像契约**：全系统 56 个封存 `/bin` PIE 与未封存 VFS ELF 统一共享 `IMAGE_CAP = 256 KiB` 装载上限（`service-pm` 对未封存 VFS 可执行文件按偏移流式分块读取，与单次 VFS 数据面传输窗口 `FS_CONTENT_MAX = 48,640 B` 彻底正交解耦）。每工作区最多支持 **4 个并发 `ShellSession`**（顶层槽 `0` 默认驻留 `PID 9`，嵌套子 Shell 动态分配槽 `1..3` 与独立 2MiB `SHELL_W_VA` 数据面块，继承父会话 `cwd` 与启动环境快照并隔离 `Session Overlay`）；启动后经 `CMD_SHELL_INIT` 协商会话数据面块 HPA，支持交互式嵌套、`shell -c <cmd>`、`shell <script.sos> [args]` 与管道捕获；子会话 `exit` 仅归还自身 2MiB 块并将退出码回传父会话，顶层会话 `exit` 由 `service-pm` 原地自愈重拉新登录会话，整机有序下线统一通过 `/bin/shutdown`（或内建 `shutdown` / `poweroff`）触发。
 
-## 3. 已内置命令概览（55 项）
+## 3. 已内置命令概览（56 项）
 
 - **可重入交互式 Shell（`shell`）**：支持嵌套多会话（`shell` / `shell -c` / `shell <file>`）、三层版本化环境变量（`Workspace Base ⊕ Session Overlay`）、彩色工作区提示符、`cd [path | -]`、`jobs` / `fg [job]` 后台作业管理与尾部 `&` 异步启动（`WEIGHT_PROC_BG = 50`，`fg` 提升至 `WEIGHT_PROC_FG = 400`）、`alias` / `unalias`、引号感知词法与 `$?`/`$VAR`/`$1..$9` 展开、全局 `Ctrl-C` (`0x03`)（精准路由至最内层叶子前台任务/管道，不误杀外层父 Shell 与后台 `&` 作业）、历史（`/mnt/disk/.history`）、Emacs 行编辑与智能 Tab 补全、基于微内核 `SYSCALL_PIPE(25)` 4 KiB 环形缓冲的真正并发 2..=4 级流式管道（`a | b | c | d`，零 16 KiB 截断与零 `/tmp/.pipe` 落盘，自动回落内建/WASM/脚本）、重定向（`<` / `>` / `>>`）、`;`/`&&`/`||` 链及 `pkg list|apply|export|install|verify|uninstall`。
-- **统一 CLI 帮助与静默成功契约**：全部 55/55 个内置工具均支持 `-h` / `--help`（退出码 `0`，`du` 使用 `-h` 表示人类可读单位并支持 `--help`）。多子命令/选项工具（`ws`、`lore`、`caps`、`top`、`dmesg`、`ps`、`pkg`、`run`）同时接受 `help` 并输出严格 `<= 78` 列对齐的分段帮助菜单与示例；全部文件、文本与日常系统工具遵循标准 Unix 静默成功/可管道标准输出契约与 `<cmd>: <target>: <reason>` 可读错误信息。
+- **统一 CLI 帮助与静默成功契约**：全部 56/56 个内置工具均支持 `-h` / `--help`（退出码 `0`，`du` 使用 `-h` 表示人类可读单位并支持 `--help`）。多子命令/选项工具（`ws`、`lore`、`caps`、`top`、`dmesg`、`ps`、`pkg`、`run`）同时接受 `help` 并输出严格 `<= 78` 列对齐的分段帮助菜单与示例；全部文件、文本与日常系统工具遵循标准 Unix 静默成功/可管道标准输出契约与 `<cmd>: <target>: <reason>` 可读错误信息。
 - **Linux 常用多线程并行实用工具集（`ADR-T10` 1:1 线程 + `Futex` + `IsaTag`）**：
   - `grep [-r|-R] [-n] [-c] [-i] [-l] [-j <1..8>] [-e] <pattern> [path...]`（对标 `ripgrep`）：支持单文件/标准输入兼容模式、多路径与 `-r/-R` 目录树递归检索、1-based 行号（`-n`）、按输入统计匹配行数（`-c`）、ASCII 大小写无关（`-i`）、仅输出匹配文件名（`-l`）与 `-j <1..8>` 工作线程池（`FutexMutex` + `FutexCondvar` 共享任务队列 + `GREP_OUT_LOCK` 整文件原子标准输出避免并发交错）；
   - `blake3sum [-r] [-c|--check] [-j <1..8>] [path...]`（并行密码学完整性校验）：支持 `-r` 递归目录树哈希、多路径输入顺序确定性输出，以及 GNU `sha256sum -c` 兼容的 `-c|--check` 并行清单校验（输出 `<path>: OK` / `<path>: FAILED` 与篡改汇总告警 `blake3sum: WARNING: N computed checksum(s) did NOT match`），工作线程标注 `ISA_TAG_RV64V`；
@@ -49,6 +51,7 @@ crates/apps/
   - `stress [-c <N>] [-m <N>] [-f <N>] [-i <N>] [-t <ms>] [-s]`（第 55 个 `/bin` PIE，对标 `stress-ng` / `sysbench` 的异构多线程负载与实时观测 Demo 工具）：一键拉起四类异构 1:1 线程——`-c` `ISA_TAG_RV64V` CPU/BLAKE3 计算与 RISC-V `tp` TLS 隔离自检线程、`-m` `ISA_TAG_ACCEL` 20 KiB 子线程弹性栈缺页扩容读写校验线程、`-f` `FutexCondvar::notify_all_on`（`FUTEX_OP_REQUEUE`）高竞争同步压测线程、`-i` `/tmp` 并发 VFS 写读校验与清理线程；既可前台运行输出吞吐指标与 `errors=0` 校验，也可通过 `stress ... &` 后台运行并配合 `ps threads`、`ps stats` 与全屏 `top` 实时演示线程、`IsaTag` 与零内存承诺泄漏。
 - **其余文件与文本工具**：`ls [-l|-1] [path]`（交互默认 80 列多列彩色排版，管道/重定向或 `-1` 自动降级为无转义纯文本每行一条，`-l` 对齐长格式）、`cat`、`more [path]`（交互 23 行分页器，`Space`/`Enter`/`b`/`q`/`Ctrl-C`，管道/重定向透明直通）、`edit <path>`（基于 `FrameBuffer<80, 24>` + 备用屏幕 + `diff_render` 的轻量全屏文本编辑器，`Ctrl-S`/`Ctrl-Q` 含未保存警告与只读 `EROFS` 提示、方向键/`Home`/`End`/`PgUp`/`PgDn`）、`echo [-n]`、`mkdir`、`rm [-r]`、`write`、`touch`、`pwd`、`cp`、`mv`、`find`、`wc [-l|-c]`、`cmp`、`head`、`tail`、`test`、`uniq`、`dd`、`tr`、`cut`、`clear`、`sleep`。
 - **ScriptOS 系统工具**：
+  - `fastfetch [-a] [-l <orb|hive|none>] [-c <color>] [-p]`（第 56 个 `/bin` PIE，对标 `fastfetch-cli/fastfetch` 的零堆系统与硬件遥测概览工具）：左侧渲染双色高光球形或六边形 ASCII 徽标（`orb` / `hive` / `none`），右侧并排展示来自 FDT、HiveBase、`service-mm`、Lore CAS 与 `CMD_THREAD_LIST` 的实时系统概览（`<user>@<ws>`、`OS`、`Host`、`Platform`、`Kernel`、人性化 `Uptime`、`Shell`、`Terminal`、`CPU`、两位小数 IEC 精度与阈值着色百分比的 `Memory` / `Disk (/)`、`Processes: N (M threads)`，`-a` 追加 `Packages`、`Branch`、`Local IP`、`Security`）及底部 `2×8` ANSI 背景调色板色块，管道捕获或 `-p` 时自动降级为无 ANSI 纯文本；
   - `df`：以 78 列对齐表格展示 ScriptOS 全部 8 个空间（`/data`、`/safe`、`/tmp`、`/disk`、`/bin`、`/pkg`、`/trash`、`/shadow`）的挂载类型、访问权限与实时状态（`/data` 显示当前分支、实时 Lore 活跃双区用量、总卷容量与活跃区号 `branch=<br> <used>/<arena> KiB (vol <total> KiB, a<arena>)`，FAT32 容量或在动态 `ws >= 2` 报告 `unavailable`、系统 PIE 数与大小、活动包/归档/影子视图计数），输出经 `sos_app::write` 可管道过滤；
   - `which <cmd...>`：按统一顺序定位 Shell 内建命令（`BUILTINS`）、`/bin/<name>` 系统 PIE（`system_image::boot_image()`）、显式 `/pkg/...` 路径以及 `/pkg/<name>` 官方或限定包（`<source>/<pkg>` / `@<realm>/...`），全部命中返 `0`，存在未找到命令时输出 `which: <name>: not found` 并返 `1`；
   - `free [-c|--commit]`：查询统一页帧/块分配器 `service-mm::CMD_MEM_INFO(10)` 与 `WS_OP_QUOTA(self_ws)`，裸 `free` 保持 4 行紧凑输出对齐展示 2 MiB 区块池、4 KiB 页帧池与当前 Workspace 内存配额（随在线 `ws grow` / `ws shrink` 实时联动）；`free -c`（或 `--commit`）追加展示 `ADR-T7` 全工作区物理承诺账本 `Commit (4K)`（已承诺总页数、物理页总容量、未超售可用余量与 `rsv=<pages>` 未物化预承诺页）；

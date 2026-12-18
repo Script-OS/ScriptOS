@@ -1003,6 +1003,7 @@ pub fn futex_requeue(
                 };
                 let t = thread_ptr_mut(tid);
                 (*t).futex_gpa = dst_gpa;
+                (*t).sleep_until = 0;
                 (*t).wait_seq = alloc_wait_seq();
                 moved += 1;
             }

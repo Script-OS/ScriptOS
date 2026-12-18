@@ -2,8 +2,8 @@
 //!
 //! 灵感源自 `scx_rust_scheduler` / EEVDF：
 //! - 前台交互进程（`SHELL_PID`、活跃前台命令及流水线阶段）默认权重 `WEIGHT_PROC_FG = 400`；
-//! - 常驻系统服务（`1..=7`）基础权重 `WEIGHT_PROC_NORMAL = 100`，但在收到高权重进程的同步 IPC 时
-//!   瞬态继承 `max(base_weight, sender_eff_weight)` 直至再次在 `ipc_recv` 阻塞，彻底消除优先级反转；
+//! - 常驻系统服务（`1..=SERVICE_PID_MAX`）基础权重 `WEIGHT_PROC_NORMAL = 100`，但在收到高权重进程的同步 IPC 时
+//!   瞬态继承 `max(base_weight, sender_eff_weight)` 直至再次在 `ipc_recv` 阻塞，且向用户态进程回包时不反向传导继承权重，彻底消除优先级反转；
 //! - 后台 `&` 作业权重 `WEIGHT_PROC_BG = 50`，通过 `vtime` 滞后钳位保证公平推进，永不饿死也不抢占前台响应。
 
 /// 前台交互/用户聚焦进程权重。
