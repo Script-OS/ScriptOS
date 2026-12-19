@@ -2920,8 +2920,7 @@ fn handle_dev_list(sender: usize, msg: &Message) {
     let op = msg.payload[1];
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
-    let fastfetch_summary = is_fastfetch_command(sender) && op == DEV_LIST_OP_SUMMARY;
-    if !is_shell_session(sender) && !is_lsdev_command(sender) && !fastfetch_summary {
+    if !is_shell_session(sender) && !is_lsdev_command(sender) && !is_fastfetch_command(sender) {
         obs_cap_check(sender, true);
         match op {
             DEV_LIST_OP_ENTRY => {
@@ -4199,7 +4198,11 @@ fn handle_system_policy(sender: usize) {
     let reply = unsafe { &mut *REPLY.0.get() };
     *reply = Message::new();
     reply.payload[0] = CMD_SYSTEM_POLICY;
-    if !is_shell_session(sender) && !is_caps_command(sender) && !is_top_command(sender) {
+    if !is_shell_session(sender)
+        && !is_caps_command(sender)
+        && !is_top_command(sender)
+        && !is_fastfetch_command(sender)
+    {
         obs_cap_check(sender, true);
         reply.payload[4..8].copy_from_slice(&(Error::CapDenied as u32).to_le_bytes());
     } else {

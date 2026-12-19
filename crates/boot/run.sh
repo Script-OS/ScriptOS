@@ -4646,19 +4646,27 @@ for pat, desc in [
     (r"^du - Estimate file and directory space usage in parallel$", "du --help"),
     (r"^lz4 - Multi-threaded block LZ4 compressor and decompressor$", "lz4 --help"),
     (r"^stress - Multi-threaded SMP, memory, Futex & VFS workload generator$", "stress --help"),
-    (r"^fastfetch - Fetch and display ScriptOS system & hardware summary$", "fastfetch --help"),
+    (r"^fastfetch - Display ScriptOS logo & live architectural telemetry$", "fastfetch --help"),
+    (r"HS \| VS \| VU", "fastfetch ScriptOS 专属双层六边形 Logo 特权级徽记"),
+    (r"Hive::Lore", "fastfetch ScriptOS 专属 Logo Hive::Lore 徽记"),
+    (r"W\^X  PIE", "fastfetch ScriptOS 专属 Logo W^X PIE 徽记"),
     (r"user@ws0", "fastfetch 标题行 user@ws0"),
-    (r"OS: ScriptOS 0\.2 riscv64", "fastfetch OS 行"),
-    (r"Host: QEMU Virt FDT \(512 MiB, [1-9]\d* devs\)", "fastfetch FDT Host 行"),
-    (r"Platform: HiveBase HS/VS \(ws0, [1-9]\d* ws\)", "fastfetch HiveBase Platform 行"),
-    (r"Kernel: sos-kernel 0\.2 \(Sv39 W\^X\)", "fastfetch Kernel 行"),
-    (r"Shell: sos-shell 0\.2 \(56 PIEs\)", "fastfetch Shell 行报告 56 PIEs"),
-    (r"CPU: RISC-V RV64GC \(4\) @ 10 MHz", "fastfetch 4 核 RV64GC CPU 行"),
-    (r"Memory: \d+\.\d{2} MiB / 32\.00 MiB \(\d+%\)", "fastfetch 两位小数 Memory 容量与百分比"),
-    (r"Disk \(/\): \d+\.\d{2} (?:KiB|MiB) / 16\.00 MiB \(\d+%\) - lore", "fastfetch 两位小数 Lore Disk 用量"),
-    (r"^Processes: \d+ \((?:1[7-9]|[2-9]\d) threads\)$", "后台 stress 运行期间 fastfetch -a -l none 实时报告 >=17 个 1:1 内核线程"),
-    (r"^Packages: \d+ \(cordis\), 56 \(bin\)$", "fastfetch -a 报告活跃 Cordis 包与 56 个 /bin PIE"),
-    (r"^Local IP: 10\.0\.2\.15/24 \(virtio\)$", "fastfetch -a 报告真实 VirtIO IPv4 地址"),
+    (r"OS: ScriptOS 0\.2 riscv64 \(M/HS/VS/VU\)", "fastfetch 四级特权栈 OS 行"),
+    (r"Host: QEMU Virt FDT \(512 MiB, [1-9]\d* devs, [1-9]\d*(?:\.\d)?[kMGT]? IRQs\)", "fastfetch FDT Host 与 PLIC 全设备累计中断行"),
+    (r"Hypervisor: HiveBase hgatp \([1-8]ws: 1fg", "fastfetch HiveBase hgatp 多工作区状态分布行"),
+    (r"Workspace: ws0 \[FG\] \(wt=[1-9]\d*, h(?:[0-3]|-), mig=\d+(?:\.\d)?[kMGT]?\)", "fastfetch 当前工作区注意力权重与跨核迁移行"),
+    (r"Kernel: sos-kernel 0\.2 \(28 syscalls, Sv39 W\^X\)", "fastfetch 28 系统调用 W^X 微内核行"),
+    (r"Shell: sos-shell 0\.2 \(56 PIEs, \d+ act, env r\d+\)", "fastfetch Shell 56 PIEs + ActionView + @env 修订号行"),
+    (r"CPU: RV64GC \(4 harts, Attention SMP\) @ 10 MHz", "fastfetch 4 核 RV64GC Attention SMP CPU 行"),
+    (r"Memory: \d+\.\d{2} MiB / 32\.00 MiB \(\d+%\)", "fastfetch 两位小数工作区 Memory 配额与百分比"),
+    (r"Commit: \d+\.\d{2} (?:KiB|MiB) / \d+\.\d{2} MiB \(\d+%, E2 \d+(?:\.\d)?[KMGT]\)", "fastfetch ADR-T7 零超售物理页承诺账本与 E2 可丢弃缓存行"),
+    (r"Lore CAS: \d+\.\d{2} (?:KiB|MiB) / 16\.00 MiB \(\d+%\) \[[A-Za-z0-9_-]+@a[01] \+\d+(?:\.\d)?[kMGT]?\]", "fastfetch Lore CAS 双区活跃用量、分支、区号与脏对象行"),
+    (r"^Threads: \d+ procs / (?:1[7-9]|[2-9]\d) thr \(\d+gc [1-9]\d*v [1-9]\d*acc\)$", "后台 stress 运行期间 fastfetch -a -l none 实时报告 >=17 个 1:1 内核线程及异构 IsaTag 分布"),
+    (r"^Packages: \d+ cordis \(\d+ realms?\), 8 svc, 56 bin$", "fastfetch 报告跨 @realm 活跃 Cordis 包、8 个系统服务与 56 个 /bin PIE"),
+    (r"^Lore Vol: 32\.00 MiB dual-arena \([1-9]\d*(?:\.\d)?[kMGT]? live CAS\)$", "fastfetch -a 报告 32MiB 双区总卷与存活 CAS 对象数"),
+    (r"^Tier Cache: \d+/256p \(hit=\d+(?:\.\d)?[kMGT]? miss=\d+(?:\.\d)?[kMGT]? ev=\d+(?:\.\d)?[kMGT]?\)$", "fastfetch -a 报告 Phase 3 E2 分级缓存槽位与命中统计"),
+    (r"^Network: 10\.0\.2\.15/24 \(eth0 up, virtio\)$", "fastfetch -a 报告真实 VirtIO IPv4 网络微栈状态"),
+    (r"^Security: W\^X ASLR, caps=0x[0-9a-f]{2,4} grants=\d+ exp=(?:on|off)$", "fastfetch -a 报告 ADR-T5 W^X ASLR 与能力位图/授权摘要"),
     (r"^/tmp/mt/d1/a\.log:2:Fatal ERROR alpha\n/tmp/mt/d2/c\.log:1:minor error gamma\n/tmp/mt/d2/c\.log:2:ERROR delta$", "grep -rni -j 4 多线程递归大小写无关行号匹配"),
     (r"^/tmp/mt/d1/a\.log:1\n/tmp/mt/d1/b\.log:0\n/tmp/mt/d2/c\.log:2$", "grep -rci -j 4 多线程递归计数"),
     (r"^/tmp/mt/d1/a\.log\n/tmp/mt/d2/c\.log$", "grep -rli -j 4 多线程递归仅匹配文件名"),
@@ -4690,11 +4698,13 @@ if len(mt_stress_tids) != 7:
     sys.exit(f"MT-Apps 验收失败: 期望后台 stress 同时存活 7 个 1:1 线程 (1 主 + 6 工作线程)，实际 {len(mt_stress_tids)}: {mt_stress_tids}\n{smt}")
 mt_free_b = re.findall(r"^blocks \(2M\)\s+\d+ MiB\s+\d+ MiB\s+\d+ MiB\s+(\d+)/(\d+) blocks$", smt, re.M)
 mt_commit = re.findall(r"^commit \(4K\)\s+\d+ KiB\s+\d+ KiB\s+\d+ KiB\s+(\d+)/(\d+) pages \(rsv=(\d+)p, no-overcommit\)$", smt, re.M)
+if "\x1b[1;36m" not in smt_raw or "\x1b[1;37m" not in smt_raw:
+    sys.exit(f"fastfetch 验收失败: 缺少 ScriptOS 双色青白 ANSI 徽标着色序列\n{smt_raw}")
 if "\x1b[40m   \x1b[41m   " not in smt_raw or "\x1b[100m   \x1b[101m   " not in smt_raw:
     sys.exit(f"fastfetch 验收失败: 缺少 2x8 ANSI 背景调色板色块\n{smt_raw}")
 if len(mt_free_b) != 2 or mt_free_b[0] != mt_free_b[1] or len(mt_commit) != 2 or mt_commit[0] != mt_commit[1]:
     sys.exit(f"MT-Apps 验收失败: 多线程应用执行前后物理块或 4KiB 承诺账本不一致: blocks={mt_free_b} commit={mt_commit}\n{smt}")
-print("[MT-Apps & Fastfetch Boot1] 56 PIEs: fastfetch (dual-color orb + 2x8 palette + live telemetry) & multi-threaded grep/blake3sum/sort/du/lz4/stress (0 errors, 0 leaks) verified OK")
+print("[MT-Apps & Fastfetch Boot1] 56 PIEs: fastfetch (ScriptOS dual-color hex logo + 2x8 palette + native telemetry) & multi-threaded grep/blake3sum/sort/du/lz4/stress (0 errors, 0 leaks) verified OK")
 
 spaste = section_plain("paste-burst-begin", "paste-burst-end", "Paste-Burst-Boot1")
 for bad_pat, bad_desc in [

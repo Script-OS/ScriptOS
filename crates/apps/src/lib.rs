@@ -53,7 +53,7 @@ pub mod fastfetch_ops;
 /// `/bin/edit` 纯文档模型与按键解码（host 可测）+ riscv64 全屏编辑器。
 pub mod edit_ops;
 
-/// `/bin/fastfetch` 纯逻辑解析、双色球形 Logo 与排版渲染层（host 可测）。
+/// `/bin/fastfetch` 纯逻辑解析、ScriptOS 专属双色几何 Logo 与原生架构遥测排版层（host 可测）。
 pub mod fastfetch_logic;
 
 /// apps-shell 行编辑（Ctrl+A/E / 方向键 / Tab）；纯逻辑，host 可测。

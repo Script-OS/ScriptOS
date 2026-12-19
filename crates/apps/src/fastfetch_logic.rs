@@ -1,42 +1,42 @@
-//! `/bin/fastfetch` 纯逻辑与零堆排版渲染层（参数解析、两位小数 IEC 容量、人性化 Uptime、双色球形 Logo 与并排合成，host 可测）。
+//! `/bin/fastfetch` 纯逻辑与零堆排版渲染层（参数解析、两位小数 IEC 容量、人性化 Uptime、ScriptOS 专属双色几何 Logo 与原生架构遥测合成，host 可测）。
 
 use sos_services::bin_protocol::BIN_APPS;
 
 /// `/bin/fastfetch` 80 列对齐帮助文本（每行严格 `<= 78` 列）。
 pub const FASTFETCH_HELP: &str = "\
-fastfetch - Fetch and display ScriptOS system & hardware summary
+fastfetch - Display ScriptOS logo & live architectural telemetry
 
 Usage: fastfetch [-a] [-l <logo>] [-c <color>] [-p] [-h|--help]
-  -a, --all            Show extra modules (Packages, Local IP, Branch, Caps)
-  -l, --logo <name>    Select ASCII logo: orb (default), hive, or none
-  -c, --color <name>   Accent color: red|cyan|green|yellow|blue|magenta
+  -a, --all            Show deep modules (Lore Vol, Tier Cache, Net, Caps)
+  -l, --logo <name>    ASCII logo: scriptos (default), small, or none
+  -c, --color <name>   Accent: cyan (default)|red|green|yellow|blue|magenta
   -p, --pipe           Disable ANSI colors and palette bar (auto when piped)
       --force-color    Force ANSI colors even when stdout is piped
   -h, --help           Show this help message
 
 Examples:
   fastfetch
-  fastfetch -a -c cyan
-  fastfetch -l hive
-  fastfetch -l none | grep Memory
+  fastfetch -a
+  fastfetch -l small -c green
+  fastfetch -l none | grep Commit
 ";
 
-/// Logo 样式选择。
+/// ScriptOS 专属 ASCII Logo 样式选择。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogoStyle {
-    /// 模拟经典球形双色高光轮廓的 16x28 ScriptOS Orb 徽标（默认）。
-    Orb,
-    /// 紧凑 12x28 ScriptOS HiveBase 六边形徽标。
-    Hive,
+    /// 17x26 双层六边形棱镜徽标（融合 `S` + `>_` + `OS`、`HS | VS | VU`、`Hive::Lore` 与 `W^X  PIE`，默认）。
+    ScriptOs,
+    /// 10x26 紧凑 ScriptOS 六边形徽标。
+    Small,
     /// 不渲染左侧 ASCII Logo（等同上游 `fastfetch -l none`）。
     None,
 }
 
-/// 主题强调色（用于 Logo 主体与右侧字段键名）。
+/// 主题强调色（用于 Logo 几何外框/分隔符与右侧字段键名；默认青色对齐 `[ws0]` 提示符）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccentColor {
-    Red,
     Cyan,
+    Red,
     Green,
     Yellow,
     Blue,
@@ -46,8 +46,8 @@ pub enum AccentColor {
 impl AccentColor {
     pub const fn ansi_bold(self) -> &'static [u8] {
         match self {
-            Self::Red => b"\x1b[1;31m",
             Self::Cyan => b"\x1b[1;36m",
+            Self::Red => b"\x1b[1;31m",
             Self::Green => b"\x1b[1;32m",
             Self::Yellow => b"\x1b[1;33m",
             Self::Blue => b"\x1b[1;34m",
@@ -57,8 +57,8 @@ impl AccentColor {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
-            "red" => Some(Self::Red),
             "cyan" => Some(Self::Cyan),
+            "red" => Some(Self::Red),
             "green" => Some(Self::Green),
             "yellow" => Some(Self::Yellow),
             "blue" => Some(Self::Blue),
@@ -88,8 +88,8 @@ impl Default for FastfetchOpts {
     fn default() -> Self {
         Self {
             show_all: false,
-            logo: LogoStyle::Orb,
-            accent: AccentColor::Red,
+            logo: LogoStyle::ScriptOs,
+            accent: AccentColor::Cyan,
             color_mode: ColorMode::Auto,
         }
     }
@@ -115,7 +115,6 @@ pub fn parse_fastfetch_args(args: &[&str]) -> Result<FastfetchCmd, FastfetchArgE
         return Ok(FastfetchCmd::Help);
     }
     let mut opts = FastfetchOpts::default();
-    let mut explicit_color = false;
     let mut i = 0usize;
     while i < args.len() {
         let arg = args[i];
@@ -130,9 +129,6 @@ pub fn parse_fastfetch_args(args: &[&str]) -> Result<FastfetchCmd, FastfetchArgE
                     return Err(FastfetchArgErr::MissingValue);
                 };
                 opts.logo = parse_logo_style(val)?;
-                if opts.logo == LogoStyle::Hive && !explicit_color {
-                    opts.accent = AccentColor::Cyan;
-                }
             }
             "-c" | "--color" => {
                 i += 1;
@@ -140,19 +136,14 @@ pub fn parse_fastfetch_args(args: &[&str]) -> Result<FastfetchCmd, FastfetchArgE
                     return Err(FastfetchArgErr::MissingValue);
                 };
                 opts.accent = AccentColor::parse(val).ok_or(FastfetchArgErr::InvalidColor)?;
-                explicit_color = true;
             }
             _ if arg.starts_with("--logo=") => {
                 let val = &arg["--logo=".len()..];
                 opts.logo = parse_logo_style(val)?;
-                if opts.logo == LogoStyle::Hive && !explicit_color {
-                    opts.accent = AccentColor::Cyan;
-                }
             }
             _ if arg.starts_with("--color=") => {
                 let val = &arg["--color=".len()..];
                 opts.accent = AccentColor::parse(val).ok_or(FastfetchArgErr::InvalidColor)?;
-                explicit_color = true;
             }
             _ => return Err(FastfetchArgErr::UnknownOption),
         }
@@ -163,61 +154,172 @@ pub fn parse_fastfetch_args(args: &[&str]) -> Result<FastfetchCmd, FastfetchArgE
 
 fn parse_logo_style(s: &str) -> Result<LogoStyle, FastfetchArgErr> {
     match s {
-        "orb" | "scriptos" | "default" => Ok(LogoStyle::Orb),
-        "hive" | "small" => Ok(LogoStyle::Hive),
+        "scriptos" | "default" | "orb" => Ok(LogoStyle::ScriptOs),
+        "small" | "hive" => Ok(LogoStyle::Small),
         "none" | "off" => Ok(LogoStyle::None),
         _ => Err(FastfetchArgErr::InvalidLogo),
     }
 }
 
-/// Logo 固定列宽（28 列 + 右侧 3 空格间距 = 右栏起始第 31 列，总宽严格 <= 80 列）。
-pub const LOGO_WIDTH: usize = 28;
+/// Logo 固定列宽（26 列 + 右侧 3 空格间距 = 左栏 29 列，右栏预算 51 列，总宽严格 `<= 80` 列）。
+pub const LOGO_WIDTH: usize = 26;
 pub const LOGO_GAP: usize = 3;
+pub const RIGHT_COL_BUDGET: usize = 80 - LOGO_WIDTH - LOGO_GAP;
 
-/// 单行双色 ASCII Logo 描述：前 `white_cols` 列渲染高光亮白，其余渲染主题强调色。
+const fn white_span(start: u8, end: u8) -> u32 {
+    ((1u32 << end) - 1) ^ ((1u32 << start) - 1)
+}
+
+/// 单行双色 ASCII Logo 描述：`white_mask` 中 bit `col` 为 `1` 的列渲染高亮粗体白（`\x1b[1;37m`），其余列渲染主题强调色。
 #[derive(Clone, Copy)]
 pub struct LogoLine {
     pub text: &'static [u8; LOGO_WIDTH],
-    pub white_cols: u8,
+    pub white_mask: u32,
 }
 
-/// 16x28 双色高光球形徽标（左上亮白高光弧 + 右下主题强调色，底部第 16 行留空对齐双行调色板）。
-pub const LOGO_ORB: [LogoLine; 16] = [
-    LogoLine { text: b"```                   `     ", white_cols: 12 },
-    LogoLine { text: b"  ``....---.....--.``` -/   ", white_cols: 11 },
-    LogoLine { text: b"  +s  .--`      /y:`    +.  ", white_cols: 11 },
-    LogoLine { text: b"   ys`:.        :s     `+-  ", white_cols: 10 },
-    LogoLine { text: b"    y/          -/`  -s/    ", white_cols: 9 },
-    LogoLine { text: b"   .-             ::/sy+:.  ", white_cols: 8 },
-    LogoLine { text: b"   /                `--  /  ", white_cols: 7 },
-    LogoLine { text: b"  `:                    :`  ", white_cols: 6 },
-    LogoLine { text: b"  `:                    :`  ", white_cols: 6 },
-    LogoLine { text: b"   /                    /   ", white_cols: 6 },
-    LogoLine { text: b"   .-                  -.   ", white_cols: 6 },
-    LogoLine { text: b"    --                -.    ", white_cols: 7 },
-    LogoLine { text: b"     `:`            `:`     ", white_cols: 9 },
-    LogoLine { text: b"       .--        `--.      ", white_cols: 0 },
-    LogoLine { text: b"         .---....---.       ", white_cols: 0 },
-    LogoLine { text: b"                            ", white_cols: 0 },
+/// 17x26 ScriptOS 专属双层六边形棱镜徽标：
+/// 上腔雕刻立体 `S` + `>_` + `OS` 核心标识，中腔展示 RISC-V H 扩展三态特权栈 `HS | VS | VU`，
+/// 下腔铭刻 `Hive::Lore` 底座与 `W^X  PIE` 零信任硬件隔离基因。
+pub const LOGO_SCRIPTOS: [LogoLine; 17] = [
+    LogoLine {
+        text: b"      .============.      ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"     / .----------. \\     ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"    / /   _____    \\ \\    ",
+        white_mask: white_span(10, 15),
+    },
+    LogoLine {
+        text: b"   / /   / ___/ >_  \\ \\   ",
+        white_mask: white_span(9, 18),
+    },
+    LogoLine {
+        text: b"  < <    \\__ \\       > >  ",
+        white_mask: white_span(9, 14),
+    },
+    LogoLine {
+        text: b"   \\ \\  ___/ /  OS  / /   ",
+        white_mask: white_span(8, 18),
+    },
+    LogoLine {
+        text: b"    \\ \\ /____/     / /    ",
+        white_mask: white_span(8, 14),
+    },
+    LogoLine {
+        text: b"     \\ `----------' /     ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"    / `============' \\    ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"   /  .------------.  \\   ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"  <    HS | VS | VU    >  ",
+        white_mask: white_span(7, 9) | white_span(12, 14) | white_span(17, 19),
+    },
+    LogoLine {
+        text: b"   \\  `------------'  /   ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"    \\ .============. /    ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"   / /  Hive::Lore  \\ \\   ",
+        white_mask: white_span(8, 12) | white_span(14, 18),
+    },
+    LogoLine {
+        text: b"   \\ \\   W^X  PIE   / /   ",
+        white_mask: white_span(9, 17),
+    },
+    LogoLine {
+        text: b"    \\ `------------' /    ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"     `=============='     ",
+        white_mask: 0,
+    },
 ];
 
-/// 12x28 ScriptOS HiveBase 六边形双色徽标。
-pub const LOGO_HIVE: [LogoLine; 12] = [
-    LogoLine { text: b"        .----------.        ", white_cols: 14 },
-    LogoLine { text: b"       /   ______   \\       ", white_cols: 14 },
-    LogoLine { text: b"      /   / ____/    \\      ", white_cols: 15 },
-    LogoLine { text: b"     /   / (___       \\     ", white_cols: 15 },
-    LogoLine { text: b"    <    \\___  \\       >    ", white_cols: 13 },
-    LogoLine { text: b"     \\   ____) /      /     ", white_cols: 9 },
-    LogoLine { text: b"      \\ /_____/  OS  /      ", white_cols: 8 },
-    LogoLine { text: b"       \\  HiveBase  /       ", white_cols: 8 },
-    LogoLine { text: b"        `----------`        ", white_cols: 0 },
-    LogoLine { text: b"      [ HS / VS / VU ]      ", white_cols: 0 },
-    LogoLine { text: b"                            ", white_cols: 0 },
-    LogoLine { text: b"                            ", white_cols: 0 },
+/// 10x26 ScriptOS 紧凑六边形双色徽标（`-l small`）。
+pub const LOGO_SMALL: [LogoLine; 10] = [
+    LogoLine {
+        text: b"      .============.      ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"     /   _____      \\     ",
+        white_mask: white_span(9, 14),
+    },
+    LogoLine {
+        text: b"    /   / ___/  >_   \\    ",
+        white_mask: white_span(8, 18),
+    },
+    LogoLine {
+        text: b"   <    \\__ \\         >   ",
+        white_mask: white_span(8, 13),
+    },
+    LogoLine {
+        text: b"    \\  ___/ /   OS   /    ",
+        white_mask: white_span(7, 18),
+    },
+    LogoLine {
+        text: b"     \\ /____/       /     ",
+        white_mask: white_span(7, 13),
+    },
+    LogoLine {
+        text: b"    / `------------' \\    ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"   <   HS | VS | VU   >   ",
+        white_mask: white_span(7, 9) | white_span(12, 14) | white_span(17, 19),
+    },
+    LogoLine {
+        text: b"    `================'    ",
+        white_mask: 0,
+    },
+    LogoLine {
+        text: b"                          ",
+        white_mask: 0,
+    },
 ];
 
-/// 采集自 ScriptOS 内核、HiveBase 与系统服务的实时快照数据（纯 POD，host 可构造单测）。
+/// 当前工作区在 HiveBase 注意力调度器下的运行态标签。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WsRunMode {
+    Foreground,
+    Daemon,
+    Frozen,
+    Quarantine,
+    Compute,
+    Background,
+}
+
+impl WsRunMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Foreground => "FG",
+            Self::Daemon => "DMN",
+            Self::Frozen => "FRZ",
+            Self::Quarantine => "QBOX",
+            Self::Compute => "CMP",
+            Self::Background => "BG",
+        }
+    }
+}
+
+/// 采集自 ScriptOS 微内核、HiveBase 与受监督系统服务的实时架构快照（纯 POD，host 可构造单测）。
 #[derive(Clone, Copy, Debug)]
 pub struct FastfetchSnapshot {
     pub user: [u8; 16],
@@ -226,25 +328,46 @@ pub struct FastfetchSnapshot {
     pub ws_name_len: usize,
     pub ws_id: u32,
     pub ws_count: u8,
-    pub interactive_ws_count: u8,
+    pub ws_fg_count: u8,
+    pub ws_daemon_count: u8,
+    pub ws_frozen_count: u8,
+    pub ws_compute_count: u8,
+    pub ws_mode: WsRunMode,
+    pub ws_eff_weight: u16,
+    /// `0..64` 表示当前/最近运行物理 hart 编号，`0xff` 表示尚未绑定（`h-`）。
+    pub ws_last_hart: u8,
+    pub ws_migrations: u32,
     pub via_dtb: bool,
     pub cpu_count: u8,
     pub host_ram_mib: u32,
     pub timebase_hz: u32,
     pub dev_count: u8,
+    pub total_irqs: u64,
     pub uptime_ticks: u64,
     pub shell_override: [u8; 24],
     pub shell_override_len: usize,
-    pub term: [u8; 24],
-    pub term_len: usize,
+    /// ADR-T3 `/bin` 动态 `ActionView` 绑定数。
+    pub action_count: u8,
+    /// ADR-T1 `/pkg/@env` 三层版本化工作区基线环境变量 CAS 修订号。
+    pub env_base_rev: u32,
     /// 当前工作区已用物理内存（字节：2MiB 内核区 + `service-mm` 已分配 2MiB 块与 4KiB 页）。
     pub mem_used_bytes: u64,
     /// 当前工作区内存配额总量（字节：来自 `WS_OP_QUOTA`）。
     pub mem_total_bytes: u64,
-    /// `/`（Lore CAS 活跃平衡区）已用字节数。
+    /// ADR-T7 显式零超售 4KiB 物理页承诺账本已承诺字节数。
+    pub commit_used_bytes: u64,
+    /// ADR-T7 4KiB 物理页池总可承诺字节容量。
+    pub commit_total_bytes: u64,
+    /// Phase 3 E2 分级可丢弃只读缓存页当前占用（KiB）。
+    pub discardable_kib: u64,
+    /// Lore CAS 当前活跃区已用字节数。
     pub disk_used_bytes: u64,
-    /// `/`（Lore CAS 活跃平衡区）总容量字节数。
+    /// Lore CAS 当前活跃区总容量字节数。
     pub disk_total_bytes: u64,
+    /// Lore 双区卷总容量字节数（`total_sectors * 512`）。
+    pub lore_vol_total_bytes: u64,
+    /// Lore CAS 存活不可变对象数。
+    pub lore_live_objects: u32,
     pub disk_available: bool,
     pub branch: [u8; 24],
     pub branch_len: usize,
@@ -252,16 +375,30 @@ pub struct FastfetchSnapshot {
     pub active_arena: u8,
     /// 活跃进程数（非 idle）。
     pub proc_count: u16,
-    /// 活跃 1:1 内核线程数（非 idle）。
+    /// 活跃 1:1 内核线程总数（非 idle）。
     pub thread_count: u16,
-    /// 当前激活的 Cordis 包数量。
+    /// ADR-T10 异构 `IsaTag` 线程分布计数。
+    pub isa_rv64gc: u16,
+    pub isa_rv64v: u16,
+    pub isa_wasm32: u16,
+    pub isa_accel: u16,
+    /// 当前激活的 Cordis 包数量与跨 `@realm` 命名空间数量。
     pub active_pkgs: u16,
-    /// 可选网络快照（`-a` / `--all` 时填充）。
+    pub active_realms: u8,
+    /// `-a` / `--all` 深度遥测：E2 分级缓存命中统计、网络微栈与 ADR-T5 能力摘要。
+    pub cache_slots_used: u16,
+    pub cache_slots_cap: u16,
+    pub cache_hits: u32,
+    pub cache_misses: u32,
+    pub cache_evictions: u32,
     pub net_present: bool,
     pub net_up: bool,
     pub net_virtio: bool,
     pub ipv4: [u8; 4],
     pub prefix_len: u8,
+    pub base_caps: u32,
+    pub grant_count: u8,
+    pub allow_experimental: bool,
 }
 
 impl FastfetchSnapshot {
@@ -273,21 +410,34 @@ impl FastfetchSnapshot {
             ws_name_len: 0,
             ws_id: 0,
             ws_count: 1,
-            interactive_ws_count: 1,
+            ws_fg_count: 1,
+            ws_daemon_count: 0,
+            ws_frozen_count: 0,
+            ws_compute_count: 0,
+            ws_mode: WsRunMode::Foreground,
+            ws_eff_weight: 400,
+            ws_last_hart: 0,
+            ws_migrations: 0,
             via_dtb: true,
             cpu_count: 4,
             host_ram_mib: 512,
             timebase_hz: 10_000_000,
             dev_count: 8,
+            total_irqs: 0,
             uptime_ticks: 0,
             shell_override: [0; 24],
             shell_override_len: 0,
-            term: [0; 24],
-            term_len: 0,
+            action_count: 0,
+            env_base_rev: 0,
             mem_used_bytes: 0,
             mem_total_bytes: 32 * 1024 * 1024,
+            commit_used_bytes: 0,
+            commit_total_bytes: 2 * 1024 * 1024,
+            discardable_kib: 0,
             disk_used_bytes: 0,
             disk_total_bytes: 16 * 1024 * 1024,
+            lore_vol_total_bytes: 32 * 1024 * 1024,
+            lore_live_objects: 0,
             disk_available: true,
             branch: [0; 24],
             branch_len: 0,
@@ -295,12 +445,25 @@ impl FastfetchSnapshot {
             active_arena: 0,
             proc_count: 10,
             thread_count: 10,
+            isa_rv64gc: 10,
+            isa_rv64v: 0,
+            isa_wasm32: 0,
+            isa_accel: 0,
             active_pkgs: 0,
+            active_realms: 0,
+            cache_slots_used: 0,
+            cache_slots_cap: 256,
+            cache_hits: 0,
+            cache_misses: 0,
+            cache_evictions: 0,
             net_present: false,
             net_up: false,
             net_virtio: true,
             ipv4: [10, 0, 2, 15],
             prefix_len: 24,
+            base_caps: 0x03,
+            grant_count: 2,
+            allow_experimental: false,
         }
     }
 }
@@ -378,15 +541,85 @@ impl<'a> BufWriter<'a> {
         self.push_byte(b'0' + tens);
         self.push_byte(b'0' + ones);
     }
+
+    pub fn push_hex_min2(&mut self, mut v: u32) {
+        let mut tmp = [0u8; 8];
+        let mut n = 0usize;
+        while v > 0 || n < 2 {
+            let nib = (v & 0x0f) as u8;
+            tmp[7 - n] = if nib < 10 {
+                b'0' + nib
+            } else {
+                b'a' + (nib - 10)
+            };
+            v >>= 4;
+            n += 1;
+        }
+        self.push_bytes(&tmp[8 - n..]);
+    }
 }
 
-/// 按 fastfetch 风格将字节容量格式化为两位小数 IEC 单位（`KiB` / `MiB` / `GiB`，四舍五入到百分位）。
+/// 紧凑无符号整数格式化（任意 `u64` 恒定 `<= 4` 可见字符：`0..=9999` 原样，`10k..999k`，`1M..999M`，`1G..999G`，`1T..999T`）。
+pub fn push_compact_u64(v: u64, w: &mut BufWriter<'_>) {
+    if v < 10_000 {
+        w.push_u64(v);
+    } else if v < 1_000_000 {
+        w.push_u64(v / 1_000);
+        w.push_byte(b'k');
+    } else if v < 1_000_000_000 {
+        w.push_u64(v / 1_000_000);
+        w.push_byte(b'M');
+    } else if v < 1_000_000_000_000 {
+        w.push_u64(v / 1_000_000_000);
+        w.push_byte(b'G');
+    } else {
+        w.push_u64((v / 1_000_000_000_000).min(999));
+        w.push_byte(b'T');
+    }
+}
+
+fn push_host_ram_mib(mib: u32, w: &mut BufWriter<'_>) {
+    if mib < 10_000 {
+        w.push_u64(u64::from(mib));
+        w.push_str(" MiB");
+    } else if mib < 1_024_000 {
+        w.push_u64(u64::from(mib / 1024));
+        w.push_str(" GiB");
+    } else {
+        w.push_u64(u64::from(mib / (1024 * 1024)));
+        w.push_str(" TiB");
+    }
+}
+
+fn push_compact_kib(kib: u64, w: &mut BufWriter<'_>) {
+    if kib < 10_000 {
+        w.push_u64(kib);
+        w.push_byte(b'K');
+    } else if kib < 10_240_000 {
+        w.push_u64(kib / 1024);
+        w.push_byte(b'M');
+    } else {
+        w.push_u64((kib / (1024 * 1024)).min(9999));
+        w.push_byte(b'G');
+    }
+}
+
+/// 按 fastfetch 风格将字节容量格式化为两位小数 IEC 单位（`KiB`..`EiB`，四舍五入到百分位，全 `u64` 域恒 `<= 11` 字符）。
 pub fn format_bytes_iec_2dec(bytes: u64, w: &mut BufWriter<'_>) {
     const KIB: u64 = 1024;
-    const MIB: u64 = 1024 * 1024;
-    const GIB: u64 = 1024 * 1024 * 1024;
+    const MIB: u64 = 1024 * KIB;
+    const GIB: u64 = 1024 * MIB;
+    const TIB: u64 = 1024 * GIB;
+    const PIB: u64 = 1024 * TIB;
+    const EIB: u64 = 1024 * PIB;
 
-    let (unit_div, suffix) = if bytes >= GIB {
+    let (unit_div, suffix) = if bytes >= EIB {
+        (EIB, " EiB")
+    } else if bytes >= PIB {
+        (PIB, " PiB")
+    } else if bytes >= TIB {
+        (TIB, " TiB")
+    } else if bytes >= GIB {
         (GIB, " GiB")
     } else if bytes >= MIB {
         (MIB, " MiB")
@@ -476,8 +709,29 @@ fn push_unit(w: &mut BufWriter<'_>, val: u64, singular: &str, plural: &str) {
     w.push_str(if val == 1 { singular } else { plural });
 }
 
-const MAX_INFO_ROWS: usize = 20;
-const ROW_CAP: usize = 192;
+/// 剥离 CSI ANSI 转义序列后统计可见 ASCII 列宽。
+pub fn visible_columns(bytes: &[u8]) -> usize {
+    let mut cols = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+        } else {
+            cols += 1;
+            i += 1;
+        }
+    }
+    cols
+}
+
+const MAX_INFO_ROWS: usize = 24;
+const ROW_CAP: usize = 224;
 
 struct InfoLines {
     rows: [[u8; ROW_CAP]; MAX_INFO_ROWS],
@@ -517,17 +771,7 @@ fn push_key(w: &mut BufWriter<'_>, key: &str, accent: AccentColor, color: bool) 
     }
 }
 
-fn push_usage_pair(
-    w: &mut BufWriter<'_>,
-    used_bytes: u64,
-    total_bytes: u64,
-    color: bool,
-) {
-    format_bytes_iec_2dec(used_bytes, w);
-    w.push_str(" / ");
-    format_bytes_iec_2dec(total_bytes, w);
-    let pct = usage_percent(used_bytes, total_bytes);
-    w.push_str(" (");
+fn push_colored_pct(w: &mut BufWriter<'_>, pct: u8, color: bool) {
     if color {
         w.push_bytes(pct_ansi_color(pct));
     }
@@ -536,10 +780,19 @@ fn push_usage_pair(
     if color {
         w.push_bytes(b"\x1b[0m");
     }
+}
+
+fn push_usage_pair(w: &mut BufWriter<'_>, used_bytes: u64, total_bytes: u64, color: bool) {
+    format_bytes_iec_2dec(used_bytes, w);
+    w.push_str(" / ");
+    format_bytes_iec_2dec(total_bytes, w);
+    let pct = usage_percent(used_bytes, total_bytes);
+    w.push_str(" (");
+    push_colored_pct(w, pct, color);
     w.push_byte(b')');
 }
 
-/// 将 `FastfetchSnapshot` 渲染为完整的终端字节流（并排双色 Logo + 右栏键值面板 + 2x8 调色板）。
+/// 将 `FastfetchSnapshot` 渲染为完整的终端字节流（并排 ScriptOS 双色 Logo + 原生架构键值面板 + 2x8 调色板）。
 pub fn render_fastfetch(
     snap: &FastfetchSnapshot,
     opts: &FastfetchOpts,
@@ -551,7 +804,7 @@ pub fn render_fastfetch(
     } else {
         b"user"
     };
-    let mut fallback_ws = [0u8; 8];
+    let mut fallback_ws = [0u8; 16];
     let ws_name: &[u8] = if snap.ws_name_len > 0 {
         &snap.ws_name[..snap.ws_name_len.min(16)]
     } else {
@@ -562,9 +815,15 @@ pub fn render_fastfetch(
         &fallback_ws[..n]
     };
 
+    let col_budget = if opts.logo == LogoStyle::None {
+        80
+    } else {
+        RIGHT_COL_BUDGET
+    };
+
     let mut info = InfoLines::new();
 
-    // 1. Title: user@ws0
+    // 1. Title: <user>@<ws_name>
     info.add_with(|w| {
         if color {
             w.push_bytes(opts.accent.ansi_bold());
@@ -586,13 +845,13 @@ pub fn render_fastfetch(
         w.push_repeat(b'-', sep_len);
     });
 
-    // 3. OS
+    // 3. OS: ScriptOS 0.2 riscv64 (M/HS/VS/VU)
     info.add_with(|w| {
         push_key(w, "OS", opts.accent, color);
-        w.push_str("ScriptOS 0.2 riscv64");
+        w.push_str("ScriptOS 0.2 riscv64 (M/HS/VS/VU)");
     });
 
-    // 4. Host
+    // 4. Host: QEMU Virt FDT (<ram> MiB, <devs> devs, <irqs> IRQs)
     info.add_with(|w| {
         push_key(w, "Host", opts.accent, color);
         w.push_str(if snap.via_dtb {
@@ -600,35 +859,75 @@ pub fn render_fastfetch(
         } else {
             "QEMU Virt ("
         });
-        w.push_u64(u64::from(snap.host_ram_mib));
-        w.push_str(" MiB, ");
-        w.push_u64(u64::from(snap.dev_count));
-        w.push_str(" devs)");
-    });
-
-    // 5. Platform
-    info.add_with(|w| {
-        push_key(w, "Platform", opts.accent, color);
-        w.push_str("HiveBase HS/VS (");
-        w.push_bytes(ws_name);
+        push_host_ram_mib(snap.host_ram_mib, w);
         w.push_str(", ");
-        w.push_u64(u64::from(snap.ws_count));
-        w.push_str(" ws)");
+        w.push_u64(u64::from(snap.dev_count));
+        w.push_str(" devs, ");
+        push_compact_u64(snap.total_irqs, w);
+        w.push_str(" IRQs)");
     });
 
-    // 6. Kernel
+    // 5. Hypervisor: HiveBase hgatp (<n>ws: <fg>fg[/<dmn>dmn][/<frz>frz][/<cmp>c])
+    info.add_with(|w| {
+        push_key(w, "Hypervisor", opts.accent, color);
+        w.push_str("HiveBase hgatp (");
+        w.push_u64(u64::from(snap.ws_count.clamp(1, 8)));
+        w.push_str("ws: ");
+        w.push_u64(u64::from(snap.ws_fg_count.min(8)));
+        w.push_str("fg");
+        if snap.ws_daemon_count > 0 {
+            w.push_byte(b'/');
+            w.push_u64(u64::from(snap.ws_daemon_count.min(8)));
+            w.push_str("dmn");
+        }
+        if snap.ws_frozen_count > 0 {
+            w.push_byte(b'/');
+            w.push_u64(u64::from(snap.ws_frozen_count.min(8)));
+            w.push_str("frz");
+        }
+        if snap.ws_compute_count > 0 {
+            w.push_byte(b'/');
+            w.push_u64(u64::from(snap.ws_compute_count.min(8)));
+            w.push_byte(b'c');
+        }
+        w.push_byte(b')');
+    });
+
+    // 6. Workspace: <ws> [<MODE>] (wt=<eff>, h<0..63|->, mig=<mig>)
+    info.add_with(|w| {
+        push_key(w, "Workspace", opts.accent, color);
+        let ws_short = &ws_name[..ws_name.len().min(7)];
+        w.push_bytes(ws_short);
+        w.push_str(" [");
+        w.push_str(snap.ws_mode.label());
+        w.push_str("] (wt=");
+        w.push_u64(u64::from(snap.ws_eff_weight));
+        w.push_str(", h");
+        if snap.ws_last_hart < 64 {
+            w.push_u64(u64::from(snap.ws_last_hart));
+        } else {
+            w.push_byte(b'-');
+        }
+        w.push_str(", mig=");
+        push_compact_u64(u64::from(snap.ws_migrations), w);
+        w.push_byte(b')');
+    });
+
+    // 7. Kernel: sos-kernel 0.2 (28 syscalls, Sv39 W^X)
     info.add_with(|w| {
         push_key(w, "Kernel", opts.accent, color);
-        w.push_str("sos-kernel 0.2 (Sv39 W^X)");
+        w.push_str("sos-kernel 0.2 (");
+        w.push_u64(u64::from(shared::SYSCALL_FUTEX));
+        w.push_str(" syscalls, Sv39 W^X)");
     });
 
-    // 7. Uptime
+    // 8. Uptime
     info.add_with(|w| {
         push_key(w, "Uptime", opts.accent, color);
         format_fastfetch_uptime(snap.uptime_ticks, snap.timebase_hz, w);
     });
 
-    // 8. Shell
+    // 9. Shell: sos-shell 0.2 (56 PIEs, <act> act, env r<rev>)
     info.add_with(|w| {
         push_key(w, "Shell", opts.accent, color);
         if snap.shell_override_len > 0 {
@@ -636,87 +935,221 @@ pub fn render_fastfetch(
         } else {
             w.push_str("sos-shell 0.2 (");
             w.push_u64(BIN_APPS.len() as u64);
-            w.push_str(" PIEs)");
+            w.push_str(" PIEs, ");
+            push_compact_u64(u64::from(snap.action_count), w);
+            w.push_str(" act, env r");
+            push_compact_u64(u64::from(snap.env_base_rev), w);
+            w.push_byte(b')');
         }
     });
 
-    // 9. Terminal
-    info.add_with(|w| {
-        push_key(w, "Terminal", opts.accent, color);
-        if snap.term_len > 0 {
-            w.push_bytes(&snap.term[..snap.term_len.min(24)]);
-        } else {
-            w.push_str("vt100");
-        }
-    });
-
-    // 10. CPU
+    // 10. CPU: RV64GC (<cores> harts, Attention SMP) @ <mhz> MHz
     info.add_with(|w| {
         push_key(w, "CPU", opts.accent, color);
-        w.push_str("RISC-V RV64GC (");
-        w.push_u64(u64::from(snap.cpu_count.max(1)));
-        w.push_byte(b')');
+        let cores = snap.cpu_count.clamp(1, 64);
+        w.push_str("RV64GC (");
+        w.push_u64(u64::from(cores));
+        w.push_str(if cores == 1 {
+            " hart, Attention SMP)"
+        } else {
+            " harts, Attention SMP)"
+        });
         let mhz = snap.timebase_hz / 1_000_000;
         if mhz > 0 {
             w.push_str(" @ ");
-            w.push_u64(u64::from(mhz));
+            push_compact_u64(u64::from(mhz), w);
             w.push_str(" MHz");
         }
     });
 
-    // 11. Memory
+    // 11. Memory: <used> / <quota> (<pct>%)
     info.add_with(|w| {
         push_key(w, "Memory", opts.accent, color);
         push_usage_pair(w, snap.mem_used_bytes, snap.mem_total_bytes, color);
     });
 
-    // 12. Disk (/)
+    // 12. Commit: <committed> / <capacity> (<pct>%, E2 <disc>K)
     info.add_with(|w| {
-        push_key(w, "Disk (/)", opts.accent, color);
+        push_key(w, "Commit", opts.accent, color);
+        format_bytes_iec_2dec(snap.commit_used_bytes, w);
+        w.push_str(" / ");
+        format_bytes_iec_2dec(snap.commit_total_bytes, w);
+        let pct = usage_percent(snap.commit_used_bytes, snap.commit_total_bytes);
+        w.push_str(" (");
+        push_colored_pct(w, pct, color);
+        w.push_str(", E2 ");
+        push_compact_kib(snap.discardable_kib, w);
+        w.push_byte(b')');
+    });
+
+    // 13. Lore CAS: <used> / <arena> (<pct>%) [<br>@a<0|1> +<dirty>]
+    info.add_with(|w| {
+        push_key(w, "Lore CAS", opts.accent, color);
         if snap.disk_available && snap.disk_total_bytes > 0 {
             push_usage_pair(w, snap.disk_used_bytes, snap.disk_total_bytes, color);
-            w.push_str(" - lore");
+            let used_cols = visible_columns(w.as_bytes());
+            let rem = col_budget.saturating_sub(used_cols);
+            let br: &[u8] = if snap.branch_len > 0 {
+                &snap.branch[..snap.branch_len.min(24)]
+            } else {
+                b"main"
+            };
+            let arena_digit = snap.active_arena.min(9);
+
+            let mut full_tail_buf = [0u8; 20];
+            let full_tail_len = {
+                let mut tw = BufWriter::new(&mut full_tail_buf);
+                tw.push_str("@a");
+                tw.push_u64(u64::from(arena_digit));
+                tw.push_str(" +");
+                push_compact_u64(u64::from(snap.branch_dirty), &mut tw);
+                tw.push_byte(b']');
+                tw.len()
+            };
+            if rem > 2 + full_tail_len {
+                let take = (rem - 2 - full_tail_len).min(br.len());
+                w.push_str(" [");
+                w.push_bytes(&br[..take]);
+                w.push_bytes(&full_tail_buf[..full_tail_len]);
+            } else if rem > 6 {
+                let take = (rem - 6).min(br.len());
+                w.push_str(" [");
+                w.push_bytes(&br[..take]);
+                w.push_str("@a");
+                w.push_u64(u64::from(arena_digit));
+                w.push_byte(b']');
+            }
         } else {
-            w.push_str("ephemeral overlay - lore");
+            w.push_str("ephemeral overlay [ramfs]");
         }
     });
 
-    // 13. Processes
+    // 14. Threads: <procs> procs / <threads> thr (<gc>gc [<v>v] [<w>wasm] [<a>acc])
     info.add_with(|w| {
-        push_key(w, "Processes", opts.accent, color);
-        w.push_u64(u64::from(snap.proc_count));
-        w.push_str(" (");
-        w.push_u64(u64::from(snap.thread_count));
-        w.push_str(if snap.thread_count == 1 {
-            " thread)"
+        push_key(w, "Threads", opts.accent, color);
+        push_compact_u64(u64::from(snap.proc_count), w);
+        w.push_str(" procs / ");
+        push_compact_u64(u64::from(snap.thread_count), w);
+        w.push_str(" thr");
+
+        let used_cols = visible_columns(w.as_bytes());
+        let rem = col_budget.saturating_sub(used_cols);
+        let gc = if snap.isa_rv64gc == 0
+            && snap.isa_rv64v == 0
+            && snap.isa_wasm32 == 0
+            && snap.isa_accel == 0
+        {
+            snap.thread_count
         } else {
-            " threads)"
-        });
+            snap.isa_rv64gc
+        };
+
+        let mut isa_buf = [0u8; 40];
+        let full_len = {
+            let mut iw = BufWriter::new(&mut isa_buf);
+            iw.push_str(" (");
+            let mut first = true;
+            for (cnt, tag) in [
+                (gc, "gc"),
+                (snap.isa_rv64v, "v"),
+                (snap.isa_wasm32, "wasm"),
+                (snap.isa_accel, "acc"),
+            ] {
+                if cnt > 0 {
+                    if !first {
+                        iw.push_byte(b' ');
+                    }
+                    first = false;
+                    push_compact_u64(u64::from(cnt), &mut iw);
+                    iw.push_str(tag);
+                }
+            }
+            iw.push_byte(b')');
+            iw.len()
+        };
+        if full_len <= rem {
+            w.push_bytes(&isa_buf[..full_len]);
+        } else {
+            let short_len = {
+                let mut iw = BufWriter::new(&mut isa_buf);
+                iw.push_str(" (");
+                let mut first = true;
+                for (cnt, tag) in [
+                    (gc, "g"),
+                    (snap.isa_rv64v, "v"),
+                    (snap.isa_wasm32, "w"),
+                    (snap.isa_accel, "a"),
+                ] {
+                    if cnt > 0 {
+                        if !first {
+                            iw.push_byte(b'/');
+                        }
+                        first = false;
+                        push_compact_u64(u64::from(cnt), &mut iw);
+                        iw.push_str(tag);
+                    }
+                }
+                iw.push_byte(b')');
+                iw.len()
+            };
+            if short_len <= rem {
+                w.push_bytes(&isa_buf[..short_len]);
+            }
+        }
     });
 
-    // Extra ScriptOS-native modules when `-a` / `--all` is requested.
+    // 15. Packages: <active> cordis (<realms> realms), 8 svc, 56 bin
+    info.add_with(|w| {
+        push_key(w, "Packages", opts.accent, color);
+        push_compact_u64(u64::from(snap.active_pkgs), w);
+        w.push_str(" cordis (");
+        let realms = if snap.active_pkgs == 0 {
+            0
+        } else {
+            snap.active_realms.clamp(1, 16)
+        };
+        w.push_u64(u64::from(realms));
+        w.push_str(if realms == 1 { " realm), " } else { " realms), " });
+        w.push_u64(shared::SERVICE_PID_MAX as u64);
+        w.push_str(" svc, ");
+        w.push_u64(BIN_APPS.len() as u64);
+        w.push_str(" bin");
+    });
+
+    // Extended ScriptOS deep architectural telemetry (`-a` / `--all`).
     if opts.show_all {
+        // 16. Lore Vol: <total> dual-arena (<objs> live CAS)
         info.add_with(|w| {
-            push_key(w, "Packages", opts.accent, color);
-            w.push_u64(u64::from(snap.active_pkgs));
-            w.push_str(" (cordis), ");
-            w.push_u64(BIN_APPS.len() as u64);
-            w.push_str(" (bin)");
+            push_key(w, "Lore Vol", opts.accent, color);
+            if snap.disk_available && snap.lore_vol_total_bytes > 0 {
+                format_bytes_iec_2dec(snap.lore_vol_total_bytes, w);
+                w.push_str(" dual-arena (");
+                push_compact_u64(u64::from(snap.lore_live_objects), w);
+                w.push_str(" live CAS)");
+            } else {
+                w.push_str("ephemeral ramfs (no block volume)");
+            }
         });
-        if snap.branch_len > 0 {
-            info.add_with(|w| {
-                push_key(w, "Branch", opts.accent, color);
-                w.push_bytes(&snap.branch[..snap.branch_len.min(20)]);
-                w.push_str(" (dirty=");
-                w.push_u64(u64::from(snap.branch_dirty));
-                w.push_str(", a");
-                w.push_u64(u64::from(snap.active_arena));
-                w.push_byte(b')');
-            });
-        }
-        if snap.net_present {
-            info.add_with(|w| {
-                push_key(w, "Local IP", opts.accent, color);
+
+        // 17. Tier Cache: <used>/<cap>p (hit=<h> miss=<m> ev=<e>)
+        info.add_with(|w| {
+            push_key(w, "Tier Cache", opts.accent, color);
+            push_compact_u64(u64::from(snap.cache_slots_used), w);
+            w.push_byte(b'/');
+            push_compact_u64(u64::from(snap.cache_slots_cap), w);
+            w.push_str("p (hit=");
+            push_compact_u64(u64::from(snap.cache_hits), w);
+            w.push_str(" miss=");
+            push_compact_u64(u64::from(snap.cache_misses), w);
+            w.push_str(" ev=");
+            push_compact_u64(u64::from(snap.cache_evictions), w);
+            w.push_byte(b')');
+        });
+
+        // 18. Network: <ip>/<pfx> (eth0 <up|down>, <virtio|sim>)
+        info.add_with(|w| {
+            push_key(w, "Network", opts.accent, color);
+            if snap.net_present {
                 for (idx, &oct) in snap.ipv4.iter().enumerate() {
                     if idx > 0 {
                         w.push_byte(b'.');
@@ -724,23 +1157,34 @@ pub fn render_fastfetch(
                     w.push_u64(u64::from(oct));
                 }
                 w.push_byte(b'/');
-                w.push_u64(u64::from(snap.prefix_len));
-                if !snap.net_up {
-                    w.push_str(" (down)");
-                } else if snap.net_virtio {
-                    w.push_str(" (virtio)");
+                w.push_u64(u64::from(snap.prefix_len.min(32)));
+                w.push_str(if snap.net_up {
+                    " (eth0 up, "
                 } else {
-                    w.push_str(" (sim)");
-                }
-            });
-        }
+                    " (eth0 down, "
+                });
+                w.push_str(if snap.net_virtio { "virtio)" } else { "sim)" });
+            } else {
+                w.push_str("isolated (no virtual NIC)");
+            }
+        });
+
+        // 19. Security: W^X ASLR, caps=0x<hex> grants=<n> exp=<on|off>
         info.add_with(|w| {
             push_key(w, "Security", opts.accent, color);
-            w.push_str("W^X PIE + ASLR + CapTable");
+            w.push_str("W^X ASLR, caps=0x");
+            w.push_hex_min2(snap.base_caps & 0xffff);
+            w.push_str(" grants=");
+            w.push_u64(u64::from(snap.grant_count));
+            w.push_str(if snap.allow_experimental {
+                " exp=on"
+            } else {
+                " exp=off"
+            });
         });
     }
 
-    // 14..16. Blank row + 2x8 ANSI background color swatches (shown in color mode).
+    // Blank row + 2x8 ANSI background color swatches (shown in color mode).
     if color {
         info.add_with(|_| {});
         info.add_with(|w| {
@@ -762,8 +1206,8 @@ pub fn render_fastfetch(
     }
 
     let logo_slice: &[LogoLine] = match opts.logo {
-        LogoStyle::Orb => &LOGO_ORB,
-        LogoStyle::Hive => &LOGO_HIVE,
+        LogoStyle::ScriptOs => &LOGO_SCRIPTOS,
+        LogoStyle::Small => &LOGO_SMALL,
         LogoStyle::None => &[],
     };
 
@@ -814,14 +1258,45 @@ fn render_logo_line(
         w.push_bytes(&line.text[..effective_len]);
         return;
     }
-    let split = (line.white_cols as usize).min(effective_len);
-    if split > 0 {
-        w.push_bytes(b"\x1b[1;37m");
-        w.push_bytes(&line.text[..split]);
+
+    // 合并相邻同色列区间（空格继承当前活跃颜色以避免冗余 ANSI 切换，首段按掩码落色）。
+    let mut col = 0usize;
+    let mut cur_white: Option<bool> = None;
+    let mut run_start = 0usize;
+
+    while col < effective_len {
+        let ch = line.text[col];
+        let want_white = if ch == b' ' {
+            cur_white.unwrap_or(((line.white_mask >> col) & 1) != 0)
+        } else {
+            ((line.white_mask >> col) & 1) != 0
+        };
+        match cur_white {
+            None => {
+                cur_white = Some(want_white);
+                run_start = col;
+            }
+            Some(prev) if prev != want_white => {
+                w.push_bytes(if prev {
+                    b"\x1b[1;37m"
+                } else {
+                    accent.ansi_bold()
+                });
+                w.push_bytes(&line.text[run_start..col]);
+                cur_white = Some(want_white);
+                run_start = col;
+            }
+            Some(_) => {}
+        }
+        col += 1;
     }
-    if split < effective_len {
-        w.push_bytes(accent.ansi_bold());
-        w.push_bytes(&line.text[split..effective_len]);
+    if let Some(last_white) = cur_white {
+        w.push_bytes(if last_white {
+            b"\x1b[1;37m"
+        } else {
+            accent.ansi_bold()
+        });
+        w.push_bytes(&line.text[run_start..effective_len]);
+        w.push_bytes(b"\x1b[0m");
     }
-    w.push_bytes(b"\x1b[0m");
 }
