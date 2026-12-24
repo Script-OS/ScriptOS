@@ -62,33 +62,13 @@
 
 ScriptOS 借助 RISC-V H 扩展将系统划分为职责严格正交的四个硬件特权层：
 
-```mermaid
-flowchart TB
-    subgraph VU["VU 态 · 全栈 4 KiB W^X PIE 用户空间（65 个 PIE + WASM）"]
-        APPS["应用与会话：可重入 /bin/shell · 56 个 /bin 原生工具 · PIE ELF / WASM & WASI"]
-        ROOT["根账本服务：PM (PID 1) · MM (PID 2：统一页帧 / 零超售承诺 / E2 分级缓存)"]
-        TREE["PM 监督服务树：IPC-Reg (3) · Store (4) · Blk (5) · VFS (6) · Assembler (7) · Net (8) · 按需 Exec"]
-        APPS --> ROOT
-        APPS --> TREE
-    end
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/scriptos-architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/scriptos-architecture-light.svg">
+  <img alt="ScriptOS 四特权级系统架构（M / HS / VS / VU）" src="docs/assets/scriptos-architecture-dark.svg" width="100%">
+</picture>
 
-    subgraph VS["VS 态 · sos-kernel 极简微内核（28 系统调用 · 零外设驱动）"]
-        KRN["Sv39 4 KiB W^X 页表 · 32 进程 × 64 线程 (Futex / IsaTag) · 注意力 vtime 调度 · 流式管道 · SYSCALL_IRQ · 防 ABA 句柄"]
-    end
-
-    subgraph HS["HS 态 · hivebase 虚拟化资源底座（RISC-V H 扩展）"]
-        HB["FDT 拓扑发现 · hgatp G 阶段隔离与扩缩容 · 4 核对称注意力 SMP · PLIC 路由 + Tickless wfi · 跨 WS 通道 · 检疫沙盒"]
-    end
-
-    subgraph M["M 态 · RustSBI Prototyper 固件"]
-        SBI["可复现源码构建 (SHA-256 锁定) · 4 核 HSM 启动 · 10 MHz 时钟 · SBI SRST"]
-    end
-
-    ROOT --> KRN
-    TREE --> KRN
-    KRN -->|"WS_OP_* 超调用 / HVIP.VSEIP"| HB
-    HB -->|"SBI"| SBI
-```
+<p align="right"><sub>独立预览：<a href="docs/assets/scriptos-architecture-dark.html">Terminal 深色 HTML</a> · <a href="docs/assets/scriptos-architecture-light.html">Editorial 亮色 HTML</a></sub></p>
 
 | 特权级 | 核心组件 | 职责边界 |
 |---|---|---|
@@ -117,6 +97,14 @@ flowchart TB
 
 ### 3. 原生七根命名空间、五对象 VFS 与 Lore CAS 存储
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/scriptos-storage-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/scriptos-storage-light.svg">
+  <img alt="ScriptOS 存储架构：七根 VFS、WorkspaceOverlay、Lore CAS 与 OCI-EROFS" src="docs/assets/scriptos-storage-dark.svg" width="100%">
+</picture>
+
+<p align="right"><sub>独立预览：<a href="docs/assets/scriptos-storage-dark.html">Terminal 深色 HTML</a> · <a href="docs/assets/scriptos-storage-light.html">Editorial 亮色 HTML</a></sub></p>
+
 - **原生七根命名空间（`ADR-T2`）**：摒弃 Unix FHS 杂糅目录树，收束为正交的 `/bin`（系统命令与 `ActionView`）、`/app`（运行包自身只读根）、`/deps`（直接依赖投影）、`/data`（持久业务数据）、`/safe`（限时高敏区）、`/tmp`（瞬态内存树）、`/mnt`（显式外部卷挂载，如 `/mnt/disk`），辅以只读 `/pkg`、`/trash`、`/shadow`。
 - **五对象解耦用户态 VFS 与动态挂载**：`SuperBlock` / `MountNamespace` / `Inode` / `OpenFile` / `FdTable` 完全解耦，配合独立 `512 KiB` Store DMA 数据面解除传统传输窗限制，支持受控运行时 `mount` / `umount`（含 `/mnt/disk` 在线 `ro`/`rw` 重挂与活跃 FD 占用保护）。
 - **LayerFS 式 `WorkspaceOverlay` 与双区压缩 GC**：`lore-store` 基于 FastCDC + BLAKE3 实现内容寻址、零拷贝 `PutRef`、Whiteout 墓碑、分支快照/回滚、三模式模板初始化、`fork` / `handoff`、只读 `/trash`、`.lww` 确定性合并、可达根集 Mark-and-Sweep 双区乒乓压缩 GC（`lore gc`）以及卷扩容后透明双区重平衡（实机验证 `32 MiB -> 48 MiB` 零丢数）。
@@ -124,6 +112,14 @@ flowchart TB
 - **纯 `no_std` OCI Tar → LZ4 + EROFS v1 稀疏引擎**：`crates/oci-erofs` 零外部压缩库依赖，单遍流式将多层 OCI `tar` 消解白障与 `usrmerge` 软链后写入 `Lore CAS`（4 KiB / 64 KiB LZ4 簇级去重），生成符合 Linux `erofs_fs.h`（`0xE0F5_E1E2`）的前置头与 `.ocim` 清单，支持 `/bin/lore oci` 单簇按需稀疏读取且原生纳入 GC 与跨机同步根可达性。
 
 ### 4. 分层能力安全、Cordis 包装配与原生检疫沙盒
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/scriptos-security-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/scriptos-security-light.svg">
+  <img alt="ScriptOS 安全隔离与能力体系：硬件边界、service-pm PDP 与 QBox 检疫沙盒" src="docs/assets/scriptos-security-dark.svg" width="100%">
+</picture>
+
+<p align="right"><sub>独立预览：<a href="docs/assets/scriptos-security-dark.html">Terminal 深色 HTML</a> · <a href="docs/assets/scriptos-security-light.html">Editorial 亮色 HTML</a></sub></p>
 
 - **代际句柄与零 HPA 租约（`ADR-T4`）**：微内核为每进程维护 16 槽 4 字节代数绑定 `CapHandle`，由 `service-ipc-reg` 委托单调收窄的 `EndpointHandle` 并在 8B `OpcodeSpec` 内表达 `Invoke`/`Send`/`Stream` 三态与 `Stable`/`Experimental`/`Deprecated` 通道治理；数据面采用零物理地址 `BlockLease` 并强制校验发送方归属，阻断外部 HPA 伪造。
 - **正交主体与作用域化 `GrantTable`（`ADR-T5`）**：身份由 `Principal(uid, ws, pkg, pid)` 构成，`service-pm` 维护 96 槽定长 `GrantTable`（`Any` / `PathPrefix` / `ServiceTag`、`deadline`、`max_depth` 单调收窄），且安全策略与授权表完全脱离 `/data` 文件快照回滚，已撤销权限不会“回滚复活”。
@@ -277,6 +273,7 @@ ScriptOS/
 │   └── virtio-blk/            # 零静态状态的 virtio-blk legacy MMIO 块驱动
 ├── docs/                      # 权威架构文档、ADR 决策集、路线图与远期研究笔记
 │   ├── index.md               # 文档总导航与工程准则
+│   ├── assets/                # 架构 / 存储 / 安全双主题独立 HTML 与自适应 SVG 图表
 │   ├── architecture/          # 已落地的 5 篇分主题权威架构说明
 │   ├── decisions/             # MVP 安全治理红线、基础决策（Foundations）与目标演进 ADR（ADR-T1..T10）
 │   ├── roadmap.md             # 渐进式演进路线图与已验收基线

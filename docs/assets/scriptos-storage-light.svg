@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="scriptos-storage-light-title scriptos-storage-light-desc">
+  <title id="scriptos-storage-light-title">ScriptOS Lore CAS, WorkspaceOverlay &amp; OCI-EROFS Storage</title>
+  <desc id="scriptos-storage-light-desc">Storage architecture diagram showing the seven-root userland VFS and discardable page cache feeding WorkspaceOverlay, the FastCDC BLAKE3 Lore CAS store, the no_std OCI-EROFS engine, dual-arena ping-pong GC volume, and cross-VM or UDP delta sync.</desc>
+  <defs>
+    <style>@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;display=swap');</style>
+    <marker id="scriptos-storage-light-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/>
+    </marker>
+    <marker id="scriptos-storage-light-arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/>
+    </marker>
+    <marker id="scriptos-storage-light-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+      <polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/>
+    </marker>
+  </defs>
+  <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+  <!-- Zones (3 columns) -->
+  <rect x="40" y="28" width="208" height="484" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.12)" stroke-width="0.8"/>
+  <rect x="52" y="32" width="152" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="128" y="44" fill="#7a8399" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">7-ROOT VFS &amp; CACHE</text>
+  <rect x="340" y="28" width="256" height="484" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.12)" stroke-width="0.8"/>
+  <rect x="352" y="32" width="160" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="432" y="44" fill="#7a8399" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">OVERLAY &amp; CAS ENGINE</text>
+  <rect x="684" y="28" width="236" height="484" rx="8" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.12)" stroke-width="0.8"/>
+  <rect x="696" y="32" width="152" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="772" y="44" fill="#7a8399" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.12em">PERSISTENCE &amp; SYNC</text>
+
+  <!-- Connectors (orthogonal only, zero crossings) -->
+  <line x1="144" y1="148" x2="144" y2="212" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#scriptos-storage-light-arrow)"/>
+  <line x1="144" y1="300" x2="144" y2="372" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#scriptos-storage-light-arrow)"/>
+  <path d="M 236,236 H 264 Q 272,236 272,228 V 116 Q 272,108 280,108 H 352" fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#scriptos-storage-light-arrow)"/>
+  <line x1="236" y1="268" x2="352" y2="268" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#scriptos-storage-light-arrow-accent)"/>
+  <line x1="468" y1="152" x2="468" y2="216" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#scriptos-storage-light-arrow-accent)"/>
+  <line x1="468" y1="372" x2="468" y2="304" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#scriptos-storage-light-arrow)"/>
+  <path d="M 584,240 H 604 Q 612,240 612,232 V 172 Q 612,164 620,164 H 696" fill="none" stroke="#eb6c36" stroke-width="1.2" marker-end="url(#scriptos-storage-light-arrow-accent)"/>
+  <path d="M 584,280 H 604 Q 612,280 612,288 V 368 Q 612,376 620,376 H 696" fill="none" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#scriptos-storage-light-arrow-link)"/>
+  <line x1="800" y1="324" x2="800" y2="216" stroke="#4f5d75" stroke-width="1" stroke-dasharray="4,3" marker-end="url(#scriptos-storage-light-arrow)"/>
+
+  <!-- Arrow Labels (opaque masks with >=8px clearance) -->
+  <rect x="152" y="172" width="80" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="192" y="184" fill="#4f5d75" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">FD / MOUNT</text>
+  <rect x="152" y="328" width="88" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="196" y="340" fill="#4f5d75" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">4K HIT / EVICT</text>
+  <rect x="280" y="164" width="56" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="308" y="176" fill="#4f5d75" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">RW DELTA</text>
+  <rect x="264" y="276" width="64" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="296" y="288" fill="#eb6c36" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">512K DMA</text>
+  <rect x="476" y="176" width="88" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="520" y="188" fill="#eb6c36" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">COMMIT / SNAP</text>
+  <rect x="476" y="332" width="72" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="512" y="344" fill="#4f5d75" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">LZ4 CHUNKS</text>
+  <rect x="620" y="196" width="56" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="648" y="208" fill="#eb6c36" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">GC/FLUSH</text>
+  <rect x="620" y="320" width="56" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="648" y="332" fill="#2e5aa8" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">CAS SYNC</text>
+  <rect x="720" y="264" width="72" height="16" rx="2" fill="#f5f5f5"/>
+  <text x="756" y="276" fill="#4f5d75" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">/shadow RO</text>
+
+  <!-- Nodes (all widths divisible by 8) -->
+  <rect x="52" y="64" width="184" height="84" rx="6" fill="#f5f5f5"/>
+  <rect x="52" y="64" width="184" height="84" rx="6" fill="rgba(79,93,117,0.10)" stroke="#7a8399" stroke-width="1"/>
+  <rect x="60" y="72" width="48" height="16" rx="2" fill="none" stroke="#7a8399" stroke-opacity="0.45" stroke-width="0.8"/>
+  <text x="84" y="84" fill="#4f5d75" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">ADR-T2</text>
+  <text x="144" y="108" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">7-Root Namespace</text>
+  <text x="144" y="136" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle">/bin /app /deps /data /safe</text>
+  <rect x="52" y="212" width="184" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="52" y="212" width="184" height="88" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+  <rect x="60" y="220" width="48" height="16" rx="2" fill="none" stroke="#2d3142" stroke-opacity="0.45" stroke-width="0.8"/>
+  <text x="84" y="232" fill="#2d3142" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PID 6</text>
+  <text x="144" y="260" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">5-Object User VFS</text>
+  <text x="144" y="288" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle">SuperBlock · MountNS · Fd</text>
+  <rect x="52" y="372" width="184" height="84" rx="6" fill="#f5f5f5"/>
+  <rect x="52" y="372" width="184" height="84" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+  <rect x="60" y="380" width="48" height="16" rx="2" fill="none" stroke="#4f5d75" stroke-opacity="0.45" stroke-width="0.8"/>
+  <text x="84" y="392" fill="#4f5d75" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">MM·E2</text>
+  <text x="144" y="416" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">E2 Tier Cache</text>
+  <text x="144" y="444" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle">256×4KiB BLAKE3 · Clock</text>
+  <rect x="352" y="64" width="232" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="352" y="64" width="232" height="88" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1.2"/>
+  <rect x="360" y="72" width="56" height="16" rx="2" fill="none" stroke="#eb6c36" stroke-opacity="0.45" stroke-width="0.8"/>
+  <text x="388" y="84" fill="#eb6c36" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">LAYERFS</text>
+  <text x="468" y="112" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">WorkspaceOverlay</text>
+  <text x="468" y="140" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle">Delta · PutRef · Whiteout · @env</text>
+  <rect x="352" y="216" width="232" height="88" rx="6" fill="#f5f5f5"/>
+  <rect x="352" y="216" width="232" height="88" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1.2"/>
+  <rect x="360" y="224" width="48" height="16" rx="2" fill="none" stroke="#eb6c36" stroke-opacity="0.45" stroke-width="0.8"/>
+  <text x="384" y="236" fill="#eb6c36" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">PID 4</text>
+  <text x="468" y="264" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">Lore CAS Store</text>
+  <text x="468" y="292" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle">FastCDC + BLAKE3 · 512K DMA</text>
+  <rect x="352" y="372" width="232" height="84" rx="6" fill="#f5f5f5"/>
+  <rect x="352" y="372" width="232" height="84" rx="6" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+  <rect x="360" y="380" width="48" height="16" rx="2" fill="none" stroke="#2d3142" stroke-opacity="0.45" stroke-width="0.8"/>
+  <text x="384" y="392" fill="#2d3142" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">NO_STD</text>
+  <text x="468" y="416" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">OCI-EROFS Engine</text>
+  <text x="468" y="444" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle">Tar -&gt; LZ4 + EROFS v1 (.ocim)</text>
+  <rect x="696" y="112" width="208" height="104" rx="6" fill="#f5f5f5"/>
+  <rect x="696" y="112" width="208" height="104" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+  <rect x="704" y="120" width="64" height="16" rx="2" fill="none" stroke="#4f5d75" stroke-opacity="0.45" stroke-width="0.8"/>
+  <text x="736" y="132" fill="#4f5d75" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">LOREseg1</text>
+  <text x="800" y="168" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">Dual-Arena Volume</text>
+  <text x="800" y="204" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle">Arena 0/1 GC · Policy · DynPkg</text>
+  <rect x="696" y="324" width="208" height="104" rx="6" fill="#f5f5f5"/>
+  <rect x="696" y="324" width="208" height="104" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+  <rect x="704" y="332" width="56" height="16" rx="2" fill="none" stroke="rgba(45,49,66,0.30)" stroke-opacity="0.45" stroke-width="0.8"/>
+  <text x="732" y="344" fill="#4f5d75" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle" letter-spacing="0.06em">SOSDLT</text>
+  <text x="800" y="380" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif" text-anchor="middle">Peer Sync Engine</text>
+  <text x="800" y="416" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" text-anchor="middle">32B WS Chan · UDP 0x88B6</text>
+
+  <!-- Legend -->
+  <line x1="40" y1="540" x2="920" y2="540" stroke="rgba(45,49,66,0.12)" stroke-width="0.8"/>
+  <text x="40" y="556" fill="#4f5d75" font-size="8" font-weight="500" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace" letter-spacing="0.16em">LEGEND</text>
+  <rect x="40" y="568" width="16" height="8" rx="2" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1.2"/>
+  <text x="64" y="576" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace">Core CAS &amp; Overlay Engine</text>
+  <rect x="252" y="568" width="16" height="8" rx="2" fill="#ffffff" stroke="#2d3142" stroke-width="1"/>
+  <text x="276" y="576" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace">VFS &amp; OCI Ingestion</text>
+  <rect x="436" y="568" width="16" height="8" rx="2" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+  <text x="460" y="576" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace">Persistent / Cached Tiers</text>
+  <line x1="652" y1="572" x2="672" y2="572" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="4,3"/>
+  <text x="680" y="576" fill="#4f5d75" font-size="8" font-family="'Geist Mono', 'SF Mono', Menlo, 'PingFang SC', ui-monospace, monospace">Cache Evict / Read-Only Shadow</text>
+</svg>
